@@ -163,27 +163,36 @@ public final class ArmorPlateCombatEvents {
         if (!(victim.level() instanceof ServerLevel server) || maxWear <= 0) {
             return;
         }
+        float prevFrac = (float) prevWear / (float) maxWear;
+        float nowFrac = (float) nowWear / (float) maxWear;
+        boolean thresholdCrossed = (prevFrac < 0.50F && nowFrac >= 0.50F)
+                || (prevFrac < 0.80F && nowFrac >= 0.80F);
+        long nowTick = server.getGameTime();
+        long lastFxTick = victim.getPersistentData().getLong("semcs_plate_fx_tick");
+        if (!thresholdCrossed && nowTick - lastFxTick < 4L) {
+            return;
+        }
+        victim.getPersistentData().putLong("semcs_plate_fx_tick", nowTick);
+
         double fxY = victim.getY() + (isHelmet ? victim.getEyeHeight() : victim.getBbHeight() * 0.60D);
         double spreadXZ = isHelmet ? 0.22D : 0.30D;
         double spreadY = isHelmet ? 0.12D : 0.20D;
 
         ItemParticleOption shardParticle = new ItemParticleOption(ParticleTypes.ITEM, new ItemStack(plate));
-        float prevFrac = (float) prevWear / (float) maxWear;
-        float nowFrac = (float) nowWear / (float) maxWear;
 
-        int shardCount = bullet ? (nowFrac >= 0.50F ? 8 : 5) : 3;
+        int shardCount = bullet ? (nowFrac >= 0.50F ? 4 : 3) : 2;
         server.sendParticles(shardParticle, victim.getX(), fxY, victim.getZ(),
                 shardCount, spreadXZ, spreadY, spreadXZ, 0.14D);
 
         if (bullet) {
             server.sendParticles(SemcsRegistries.SPARK_PARTICLE.get(),
                     victim.getX(), fxY, victim.getZ(),
-                    nowFrac >= 0.70F ? 10 : 6, spreadXZ, spreadY, spreadXZ, 0.18D);
+                    nowFrac >= 0.70F ? 4 : 3, spreadXZ, spreadY, spreadXZ, 0.18D);
         }
 
         if (nowFrac >= 0.50F) {
             server.sendParticles(ParticleTypes.SMOKE, victim.getX(), fxY, victim.getZ(),
-                    nowFrac >= 0.80F ? 4 : 2, spreadXZ, spreadY, spreadXZ, 0.02D);
+                    nowFrac >= 0.80F ? 2 : 1, spreadXZ, spreadY, spreadXZ, 0.02D);
         }
 
         // Threshold fracture crack when plate integrity crosses 50% or 20% remaining

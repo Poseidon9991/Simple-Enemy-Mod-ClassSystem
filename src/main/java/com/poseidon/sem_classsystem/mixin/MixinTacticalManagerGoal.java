@@ -4,7 +4,9 @@ package com.poseidon.sem_classsystem.mixin;
 // Our helpers: read the unit's effective class + per-class tactical tuning
 import com.poseidon.sem_classsystem.config.ClassSystemConfig;
 import com.poseidon.sem_classsystem.entity.VdfUnitEntity;
+import com.poseidon.sem_classsystem.entity.ai.UnitChunkDutyGoal;
 import com.poseidon.sem_classsystem.entity.ai.UnitMeleeAttackGoal;
+import com.poseidon.sem_classsystem.entity.ai.UnitRaidDefenseGoal;
 import com.poseidon.sem_classsystem.entity.ai.UnitSelfHealGoal;
 import com.poseidon.sem_classsystem.entity.ai.UnitWeaponFallbackGoal;
 import com.poseidon.sem_classsystem.event.NightRaidEvents;
@@ -96,6 +98,20 @@ public abstract class MixinTacticalManagerGoal {
             ci.cancel();
             return;
         }
+        // Keep Guard Post units anchored: release cover locks & suppress cover/flank wander off-post.
+        if (semcs$isPostAnchored()) {
+            if (this.unit.isMovementLockedByManager()) {
+                this.unit.releaseMovementLock();
+            }
+            if (this.unit.isFlankingActive()) {
+                this.unit.setFlankingActive(false);
+            }
+            SoldierState curSt = this.unit.getSoldierState();
+            if (curSt == SoldierState.SEEK_COVER || curSt == SoldierState.HOLD_COVER) {
+                LivingEntity t = this.unit.getTarget();
+                this.unit.setSoldierState((t != null && t.isAlive()) ? SoldierState.ENGAGE : SoldierState.IDLE);
+            }
+        }
         WeaponClass cls = semcs$applyTuning();
         if (cls == null) {
             return;
@@ -103,7 +119,7 @@ public abstract class MixinTacticalManagerGoal {
         if (this.isForcedRush && !ClassSystemConfig.classForcedRush(cls)) {
             this.isForcedRush = false;
             this.unit.releaseMovementLock();
-            if (!this.unit.isFlankingActive()) {
+            if (!semcs$isPostAnchored() && !this.unit.isFlankingActive()) {
                 this.unit.setFlankingActive(true);
             }
             this.unit.setFlankingStartTick(this.unit.level().getGameTime());
@@ -114,6 +130,27 @@ public abstract class MixinTacticalManagerGoal {
         semcs$strafeAndSpread(cls);
     }
 
+    @Unique
+    private boolean semcs$isPostAnchored() {
+        return this.unit instanceof PmcUnitEntity pmc
+                && UnitChunkDutyGoal.dutyOf(pmc) == UnitChunkDutyGoal.DUTY_POST
+                && !UnitRaidDefenseGoal.isRaidActiveFor(pmc);
+    }
+
+    @Unique
+    private boolean semcs$isHoldOrPost() {
+        if (this.unit instanceof PmcUnitEntity pmc) {
+            if (pmc.getOrder() == OrderType.HOLD_POSITION) {
+                return true;
+            }
+            if (UnitChunkDutyGoal.dutyOf(pmc) == UnitChunkDutyGoal.DUTY_POST
+                    && !UnitRaidDefenseGoal.isRaidActiveFor(pmc)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // TAIL of tick(): dynamic CQB movement for Sweeper (SHOTGUN) and
     // Breacher (SMG) so shotguns serpentine-rush and circle-strafe in CQB,
     // and SMGs actively flank broken LoS instead of stalling in cover.
@@ -122,7 +159,7 @@ public abstract class MixinTacticalManagerGoal {
         if (this.unit.level().isClientSide || this.unit.isUsingItem()) {
             return;
         }
-        if (this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() == OrderType.HOLD_POSITION) {
+        if (semcs$isHoldOrPost()) {
             return;
         }
         WeaponClass cls = WeaponClassSupport.getEffective(this.unit);
@@ -135,7 +172,7 @@ public abstract class MixinTacticalManagerGoal {
         }
         float hpPct = this.unit.getHealth() / this.unit.getMaxHealth();
         if (hpPct < (cls == WeaponClass.SHOTGUN ? 0.18F : 0.30F)
-                && UnitSelfHealGoal.hasAnyConsumable(this.unit)) {
+                && semcs$hasConsumableCached()) {
             return;
         }
 
@@ -237,8 +274,8 @@ public abstract class MixinTacticalManagerGoal {
     // SEM's cover/flank/patrol strategies keep full control otherwise.
     @Unique
     private void semcs$kiteIfTooClose(WeaponClass cls) {
-        if (semcs$isProneStance()) {
-            return;   // prone units hold their ground - no kiting flat
+        if (semcs$isProneStance() || semcs$isHoldOrPost()) {
+            return;   // prone or holding post/position - no kiting away
         }
         double kiteDistance = ClassSystemConfig.classKiteDistance(cls);
         int interval = cls == WeaponClass.SNIPER ? 12 : 4;
@@ -352,11 +389,28 @@ public abstract class MixinTacticalManagerGoal {
     //    sidestep laterally instead of standing frozen.
     // -------------------------------------------------------------------
     @Unique
+    private long semcs$lastConsumableCheckTick = Long.MIN_VALUE;
+    @Unique
+    private boolean semcs$cachedHasConsumable = false;
+
+    @Unique
+    private boolean semcs$hasConsumableCached() {
+        long now = this.unit.level().getGameTime();
+        if (this.semcs$lastConsumableCheckTick == Long.MIN_VALUE
+                || now < this.semcs$lastConsumableCheckTick
+                || now - this.semcs$lastConsumableCheckTick >= 10L) {
+            this.semcs$lastConsumableCheckTick = now;
+            this.semcs$cachedHasConsumable = UnitSelfHealGoal.hasAnyConsumable(this.unit);
+        }
+        return this.semcs$cachedHasConsumable;
+    }
+
+    @Unique
     private void semcs$evasiveReload() {
         if (semcs$isProneStance()) {
             return;   // reloading flat is fine - don't sidestep out of prone
         }
-        if (this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() == OrderType.HOLD_POSITION) {
+        if (semcs$isHoldOrPost()) {
             return;
         }
         LivingEntity target = this.unit.getTarget();
@@ -367,7 +421,7 @@ public abstract class MixinTacticalManagerGoal {
         ReloadState rs = operator != null ? operator.getSynReloadState() : null;
         boolean reloading = rs != null && rs.getStateType() != null && rs.getStateType().isReloading();
         boolean needsCoverToHeal = this.unit.getHealth() <= this.unit.getMaxHealth() * 0.65F
-                && UnitSelfHealGoal.hasAnyConsumable(this.unit);
+                && semcs$hasConsumableCached();
         if (!reloading && !needsCoverToHeal) {
             return;
         }
@@ -519,6 +573,7 @@ public abstract class MixinTacticalManagerGoal {
         if (last == null || last.isAlive() || target != null
                 || WeaponClassSupport.getEffective(this.unit) != WeaponClass.SNIPER
                 || semcs$isProneStance()
+                || semcs$isHoldOrPost()
                 || (this.unit.tickCount + this.unit.getId()) % 10 != 0) {
             return;
         }
@@ -560,36 +615,65 @@ public abstract class MixinTacticalManagerGoal {
     private double semcs$stuckAnchorX = 0.0D, semcs$stuckAnchorZ = 0.0D;
     @Unique
     private int semcs$stuckChecks = 0;
+    @Unique
+    private LivingEntity semcs$unseenWatchTarget = null;
+    @Unique
+    private int semcs$unseenTicks = 0;
 
     @Unique
     private void semcs$watchStuckTarget() {
-        if ((this.unit.tickCount + this.unit.getId()) % 40 != 11) {
+        if ((this.unit.tickCount + this.unit.getId()) % 10 != 1) {
             return;
         }
         if (this.unit.getPersistentData().contains(NightRaidEvents.RAID_TARGET_KEY)) {
             return;
         }
         LivingEntity target = this.unit.getTarget();
+        if (target != this.semcs$unseenWatchTarget) {
+            this.semcs$unseenWatchTarget = target;
+            this.semcs$unseenTicks = 0;
+            this.semcs$stuckChecks = 0;
+        }
         if (target == null || !target.isAlive()
                 || this.unit.getSensing().hasLineOfSight(target)) {
+            this.semcs$unseenTicks = 0;
             this.semcs$stuckChecks = 0;
             this.semcs$stuckAnchorTick = this.unit.tickCount;
             this.semcs$stuckAnchorX = this.unit.getX();
             this.semcs$stuckAnchorZ = this.unit.getZ();
             return;
         }
-        // Blind pursuit - measure progress since the last sample.
-        double moved2 = (this.unit.getX() - this.semcs$stuckAnchorX)
-                * (this.unit.getX() - this.semcs$stuckAnchorX)
-                + (this.unit.getZ() - this.semcs$stuckAnchorZ)
-                * (this.unit.getZ() - this.semcs$stuckAnchorZ);
-        this.semcs$stuckAnchorX = this.unit.getX();
-        this.semcs$stuckAnchorZ = this.unit.getZ();
-        this.semcs$stuckChecks = moved2 < 0.81D ? this.semcs$stuckChecks + 1 : 0;
-        if (this.semcs$stuckChecks < 3) {
-            return;
+        this.semcs$unseenTicks += 10;
+
+        // Underground / hidden non-player monsters (e.g. cave zombies below the unit):
+        // drop fixation quickly so Demolishers and other units don't track/shoot the floor.
+        boolean isUnseenMonster = target instanceof net.minecraft.world.entity.monster.Monster
+                && !(target instanceof AbstractUnit);
+        boolean underground = isUnseenMonster
+                && target.getY() < this.unit.getY() - 2.0D
+                && !this.unit.level().canSeeSky(net.minecraft.core.BlockPos.containing(
+                        target.getX(), target.getEyeY() + 1.0D, target.getZ()));
+        boolean dropForUnseen = (underground && this.semcs$unseenTicks >= 40)
+                || (isUnseenMonster && this.semcs$unseenTicks >= 100);
+
+        if (!dropForUnseen) {
+            if ((this.unit.tickCount + this.unit.getId()) % 40 != 1) {
+                return;
+            }
+            // Blind pursuit - measure progress since the last sample.
+            double moved2 = (this.unit.getX() - this.semcs$stuckAnchorX)
+                    * (this.unit.getX() - this.semcs$stuckAnchorX)
+                    + (this.unit.getZ() - this.semcs$stuckAnchorZ)
+                    * (this.unit.getZ() - this.semcs$stuckAnchorZ);
+            this.semcs$stuckAnchorX = this.unit.getX();
+            this.semcs$stuckAnchorZ = this.unit.getZ();
+            this.semcs$stuckChecks = moved2 < 0.81D ? this.semcs$stuckChecks + 1 : 0;
+            if (this.semcs$stuckChecks < 3) {
+                return;
+            }
         }
         this.semcs$stuckChecks = 0;
+        this.semcs$unseenTicks = 0;
         // Repick: nearest living hostile we can actually see & may attack.
         var candidates = this.unit.level().getEntitiesOfClass(
                 LivingEntity.class,
@@ -625,7 +709,7 @@ public abstract class MixinTacticalManagerGoal {
                 || (this.unit.tickCount + this.unit.getId()) % 12 != 9) {
             return;
         }
-        if (this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() == OrderType.HOLD_POSITION) {
+        if (semcs$isHoldOrPost()) {
             return;
         }
         LivingEntity target = this.unit.getTarget();
@@ -696,7 +780,10 @@ public abstract class MixinTacticalManagerGoal {
                     other -> other != this.unit && other.isAlive() && semcs$isSameTeam(this.unit, other));
             for (AbstractUnit ally : allies) {
                 LivingEntity allyTarget = ally.getTarget();
-                if (allyTarget != null && allyTarget.isAlive() && !semcs$isSameTeam(this.unit, allyTarget)) {
+                if (allyTarget != null && allyTarget.isAlive()
+                        && !semcs$isSameTeam(this.unit, allyTarget)
+                        && (ally.getSensing().hasLineOfSight(allyTarget)
+                                || this.unit.getSensing().hasLineOfSight(allyTarget))) {
                     LivingEntity picked = semcs$pickEnemyFromSquad(this.unit, allyTarget,
                             semcs$enemySquadMembers(allyTarget));
                     semcs$alertAndAdvance(this.unit, picked);
@@ -706,7 +793,12 @@ public abstract class MixinTacticalManagerGoal {
             return;
         }
 
-        // We have a live target: broadcast it (and any nearby members of its squad)
+        // Only broadcast a target we currently see so underground/stale targets don't spread.
+        if (!this.unit.getSensing().hasLineOfSight(myTarget)) {
+            return;
+        }
+
+        // We have a live visible target: broadcast it (and any nearby members of its squad)
         // to all allied units within 48 blocks.
         var allies = this.unit.level().getEntitiesOfClass(
                 AbstractUnit.class,
@@ -736,7 +828,9 @@ public abstract class MixinTacticalManagerGoal {
     private static void semcs$alertAndAdvance(AbstractUnit ally, LivingEntity enemy) {
         ally.setTarget(enemy);
         ally.getEntityData().set(AbstractUnit.IS_IN_COMBAT, true);
-        if (ally instanceof PmcUnitEntity pmc && pmc.getOrder() == OrderType.HOLD_POSITION) {
+        if (ally instanceof PmcUnitEntity pmc && (pmc.getOrder() == OrderType.HOLD_POSITION
+                || (UnitChunkDutyGoal.dutyOf(pmc) == UnitChunkDutyGoal.DUTY_POST
+                        && !UnitRaidDefenseGoal.isRaidActiveFor(pmc)))) {
             return;
         }
         if (!ally.getSensing().hasLineOfSight(enemy) && !ally.isMovementLockedByManager()) {

@@ -146,28 +146,33 @@ public class VdfUnitModel extends HierarchicalModel<VdfUnitEntity> {
         UnitProceduralPoses.applyUseItem(animState, ageInTicks,
                 this.head, this.rightArm, this.leftArm);
 
-        float prone = animState.smoothProneBlend();
-        if (prone > 0.001F) {
-            UnitProceduralPoses.applyPronePose(prone, this.head,
-                    this.rightArm, this.leftArm, this.rightLeg, this.leftLeg);
-        }
-        if (prone <= 0.5F) {
-            // Crouch (firing stance or night-watch sneak) -> smooth kneel,
-            // same catalogue the PMC classes use. The militia's ASSIGNED
-            // class drives the pick through getEffective (gun subclasses
-            // like a pistol still override, same as SEM units).
-            float crouch = animState.smoothCrouchBlend() * (1.0F - prone);
-            if (crouch > 0.001F) {
-                com.poseidon.sem_classsystem.faction.WeaponClass cls =
-                        UnitProceduralPoses.effectiveClass(entity);
-                if (cls == null) {
-                    cls = com.poseidon.sem_classsystem.faction.WeaponClass.RIFLE;
-                }
-                UnitProceduralPoses.applyCrouchStance(crouch, cls, this.body, this.head,
+        TanyaFlightAnim.State flightState = TanyaFlightAnim.update(entity, ageInTicks);
+        float flightBlend = flightState.flightBlend;
+        if (flightBlend < 0.5F) {
+            float prone = animState.smoothProneBlend() * (1.0F - flightBlend);
+            if (prone > 0.001F) {
+                UnitProceduralPoses.applyPronePose(prone, this.head,
                         this.rightArm, this.leftArm, this.rightLeg, this.leftLeg);
-                UnitProceduralPoses.applyUseItem(animState, ageInTicks,
-                        this.head, this.rightArm, this.leftArm);
             }
+            if (prone <= 0.5F) {
+                float crouch = animState.smoothCrouchBlend() * (1.0F - prone) * (1.0F - flightBlend);
+                if (crouch > 0.001F) {
+                    com.poseidon.sem_classsystem.faction.WeaponClass cls =
+                            UnitProceduralPoses.effectiveClass(entity);
+                    if (cls == null) {
+                        cls = com.poseidon.sem_classsystem.faction.WeaponClass.RIFLE;
+                    }
+                    UnitProceduralPoses.applyCrouchStance(crouch, cls, this.body, this.head,
+                            this.rightArm, this.leftArm, this.rightLeg, this.leftLeg);
+                    UnitProceduralPoses.applyUseItem(animState, ageInTicks,
+                            this.head, this.rightArm, this.leftArm);
+                }
+            }
+        }
+        if (flightBlend > 0.001F) {
+            UnitProceduralPoses.applyUnitFlightPose(entity, ageInTicks, holdsGun,
+                    this.unit, this.head, this.body,
+                    this.rightArm, this.leftArm, this.rightLeg, this.leftLeg);
         }
     }
 

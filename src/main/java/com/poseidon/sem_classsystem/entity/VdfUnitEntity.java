@@ -46,8 +46,6 @@ import com.poseidon.sem_classsystem.faction.ClassLoadouts;            // gun-id 
 import com.poseidon.sem_classsystem.faction.UnitClassAttributes;       // configured stat application
 import com.poseidon.sem_classsystem.faction.WeaponClassSupport;        // NBT save/restore + last-resort class roll
 import com.poseidon.sem_classsystem.entity.ai.UnitWeaponFallbackGoal;  // shared sidearm/primary swap keys
-import com.poseidon.sem_classsystem.item.ArmorPlateItem;
-import com.poseidon.sem_classsystem.item.BhqArmorItem;
 import com.poseidon.sem_classsystem.menu.ArmorPlateMenu;
 import com.poseidon.sem_classsystem.registry.SemcsRegistries;          // vdf_* militia armor set
 import com.poseidon.sem_classsystem.faction.WeaponClass;              // militia loadout roll categories
@@ -55,7 +53,6 @@ import com.tacz.guns.api.item.IGun;                                    // held-g
 import com.tacz.guns.api.item.builder.AttachmentItemBuilder;           // sidearm attachments
 import com.tacz.guns.api.item.builder.GunItemBuilder;                  // militia gun construction
 import com.tacz.guns.api.item.gun.FireMode;                            // SEMI/AUTO
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import org.jetbrains.annotations.Nullable;                             // Nullable marker for the anchor
@@ -294,23 +291,10 @@ public class VdfUnitEntity extends PathfinderMob implements IClassifiedUnit {
 
     @Override
     public InteractionResult mobInteract(Player player, InteractionHand hand) {
-        if (player.isShiftKeyDown() && player.getItemInHand(hand).isEmpty()
-                && (player.isCreative() || isWearingFullVdfSet(player))) {
-            ItemStack chest = this.getItemBySlot(EquipmentSlot.CHEST);
-            EquipmentSlot targetSlot = null;
-            if (chest.getItem() instanceof BhqArmorItem && ArmorPlateItem.maxPlateSlots(chest) > 0) {
-                targetSlot = EquipmentSlot.CHEST;
-            } else {
-                ItemStack head = this.getItemBySlot(EquipmentSlot.HEAD);
-                if (head.getItem() instanceof BhqArmorItem && ArmorPlateItem.maxPlateSlots(head) > 0) {
-                    targetSlot = EquipmentSlot.HEAD;
-                }
-            }
-            if (targetSlot != null) {
-                if (!this.level().isClientSide && player instanceof ServerPlayer sp) {
-                    ArmorPlateMenu.openForEntity(sp, this, targetSlot);
-                }
-                return InteractionResult.sidedSuccess(this.level().isClientSide);
+        if (player.isCreative() || isWearingFullVdfSet(player)) {
+            InteractionResult res = ArmorPlateMenu.tryOpenEntityPlateMenu(player, this, hand);
+            if (res != null) {
+                return res;
             }
         }
         return super.mobInteract(player, hand);

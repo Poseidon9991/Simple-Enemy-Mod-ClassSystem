@@ -6,6 +6,7 @@ import com.poseidon.sem_classsystem.client.UiSounds;
 import com.poseidon.sem_classsystem.client.xaero.LineOrder;
 import com.poseidon.sem_classsystem.client.xaero.RoutePlot;
 import com.poseidon.sem_classsystem.client.xaero.SemcsOrderOption;
+import com.poseidon.sem_classsystem.client.xaero.UnitMarkerElements;
 import com.poseidon.sem_classsystem.map.UnitMarker;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
@@ -375,12 +376,72 @@ public abstract class MixinSemcsGuiMap extends Screen {
         boolean claimed = owner != null;
         boolean mine = me.equals(owner);
 
+        // Allow direct right-click on any hostile unit marker to issue an immediate attack order
+        // without requiring a prior left-click designation.
+        UnitMarker clickedHostile = null;
+        if (this.viewed != null
+                && this.viewed.getElement() instanceof UnitMarker m
+                && m.allegiance() == UnitMarker.Allegiance.HOSTILE) {
+            clickedHostile = m;
+        }
+        if (clickedHostile == null) {
+            int[] rcScreen = this.semcs$toScreenXZ(this.rightClickX + 0.5, this.rightClickZ + 0.5);
+            clickedHostile = this.semcs$hostileMarkerAt(rcScreen[0], rcScreen[1]);
+        }
+        int attackId;
+        String attackLabel = "";
+        if (clickedHostile != null) {
+            attackId = clickedHostile.entityId();
+            attackLabel = this.semcs$markerDisplayName(clickedHostile);
+        } else {
+            attackId = UnitMarkerStore.selectedHostileTargetId();
+            if (attackId >= 0) {
+                UnitMarker designated = UnitMarkerStore.marker(attackId);
+                if (designated != null) {
+                    attackLabel = this.semcs$markerDisplayName(designated);
+                }
+            }
+        }
+
         options.addAll(SemcsOrderOption.allFor(
                 options.size(), (GuiMap) (Object) this,
                 this.rightClickX, this.rightClickY, this.rightClickZ, this.rightClickDim,
                 UnitMarkerStore.selectedUnitIds().size(),
-                UnitMarkerStore.selectedHostileTargetId(),
+                attackId, attackLabel,
                 claimed, mine));
+    }
+
+    @Unique
+    private UnitMarker semcs$hostileMarkerAt(double screenX, double screenY) {
+        UnitMarker best = null;
+        double bestDist = 18.0 * 18.0;
+        String dim = this.rightClickDim != null
+                ? this.rightClickDim.location().toString()
+                : this.semcs$viewedDimId();
+        for (UnitMarker marker : UnitMarkerStore.markers()) {
+            if (marker.allegiance() != UnitMarker.Allegiance.HOSTILE
+                    || !marker.dimension().equals(dim)) {
+                continue;
+            }
+            int[] at = this.semcs$toScreenXZ(marker.x(), marker.z());
+            double dx = at[0] - screenX;
+            double dy = at[1] - screenY;
+            double d2 = dx * dx + dy * dy;
+            if (d2 <= bestDist) {
+                bestDist = d2;
+                best = marker;
+            }
+        }
+        return best;
+    }
+
+    @Unique
+    private String semcs$markerDisplayName(UnitMarker m) {
+        if (m.name() != null && !m.name().isEmpty()) {
+            return m.name();
+        }
+        return UnitMarkerElements.factionName(m.factionOrd()) + " "
+                + UnitMarkerElements.className(m.classOrd());
     }
 
     // ENTER confirms the plot, ESC drops it - never while a text box
@@ -420,29 +481,91 @@ public abstract class MixinSemcsGuiMap extends Screen {
             return;
         }
         UUID me = mc.player.getUUID();
+        String viewedDim = this.semcs$viewedDimId();
 
-        for (Map.Entry<UUID, Set<Long>> entry : UnitMarkerStore.claims().entrySet()) {
-            boolean mine = me.equals(entry.getKey());
-            int frame = mine ? 0xFF55FF55 : 0xFFFFAA00;
-            int fill = mine ? 0x3355FF55 : 0x33FFAA00;
-            for (Long pos : entry.getValue()) {
-                int[] a = this.semcs$toScreenXZ(ChunkPos.getX(pos) << 4,
-                        ChunkPos.getZ(pos) << 4);
-                int[] b = this.semcs$toScreenXZ((ChunkPos.getX(pos) << 4) + 16,
-                        (ChunkPos.getZ(pos) << 4) + 16);
-                int x0 = Math.min(a[0], b[0]);
-                int y0 = Math.min(a[1], b[1]);
-                int x1 = Math.max(a[0], b[0]);
-                int y1 = Math.max(a[1], b[1]);
-                if (x1 <= x0 || y1 <= y0
-                        || x1 < 0 || y1 < 0 || x0 > this.width || y0 > this.height) {
-                    continue;
+        if (!viewedDim.isEmpty() && viewedDim.equals(UnitMarkerStore.claimsDimension())) {
+            for (Map.Entry<UUID, Set<Long>> entry : UnitMarkerStore.claims().entrySet()) {
+                boolean mine = me.equals(entry.getKey());
+                Set<Long> ownedSet = entry.getValue();
+                int fill = mine ? 0x262CE898 : 0x24FFAA33;
+                int outerEdge = mine ? 0xEE3BF5A4 : 0xEEFFB23A;
+                int innerGrid = mine ? 0x3C3BF5A4 : 0x3CFFB23A;
+                int cornerAccent = mine ? 0xDDAAFFDD : 0xDDFFE599;
+                int shadowEdge = 0x55000000;
+
+                for (Long pos : ownedSet) {
+                    int cx = ChunkPos.getX(pos);
+                    int cz = ChunkPos.getZ(pos);
+                    int[] a = this.semcs$toScreenXZ(cx << 4, cz << 4);
+                    int[] b = this.semcs$toScreenXZ((cx << 4) + 16, (cz << 4) + 16);
+                    int x0 = Math.min(a[0], b[0]);
+                    int y0 = Math.min(a[1], b[1]);
+                    int x1 = Math.max(a[0], b[0]);
+                    int y1 = Math.max(a[1], b[1]);
+                    if (x1 <= x0 || y1 <= y0
+                            || x1 < 0 || y1 < 0 || x0 > this.width || y0 > this.height) {
+                        continue;
+                    }
+
+                    // Translucent territory wash
+                    guiGraphics.fill(x0, y0, x1, y1, fill);
+
+                    boolean hasN = ownedSet.contains(ChunkPos.asLong(cx, cz - 1));
+                    boolean hasS = ownedSet.contains(ChunkPos.asLong(cx, cz + 1));
+                    boolean hasW = ownedSet.contains(ChunkPos.asLong(cx - 1, cz));
+                    boolean hasE = ownedSet.contains(ChunkPos.asLong(cx + 1, cz));
+
+                    int chunkW = x1 - x0;
+                    int chunkH = y1 - y0;
+                    int borderT = (chunkW >= 14 && chunkH >= 14) ? 2 : 1;
+
+                    // Outer merged territory border (crisp 2px + subtle outer shadow) vs delicate 1px inner chunk grid
+                    if (!hasN) {
+                        guiGraphics.fill(x0, y0 - 1, x1, y0, shadowEdge);
+                        guiGraphics.fill(x0, y0, x1, y0 + borderT, outerEdge);
+                    } else if (chunkH >= 10) {
+                        guiGraphics.fill(x0, y0, x1, y0 + 1, innerGrid);
+                    }
+                    if (!hasS) {
+                        guiGraphics.fill(x0, y1, x1, y1 + 1, shadowEdge);
+                        guiGraphics.fill(x0, y1 - borderT, x1, y1, outerEdge);
+                    }
+                    if (!hasW) {
+                        guiGraphics.fill(x0 - 1, y0, x0, y1, shadowEdge);
+                        guiGraphics.fill(x0, y0, x0 + borderT, y1, outerEdge);
+                    } else if (chunkW >= 10) {
+                        guiGraphics.fill(x0, y0, x0 + 1, y1, innerGrid);
+                    }
+                    if (!hasE) {
+                        guiGraphics.fill(x1, y0, x1 + 1, y1, shadowEdge);
+                        guiGraphics.fill(x1 - borderT, y0, x1, y1, outerEdge);
+                    }
+
+                    // Bright tactical corner L-brackets at outer convex corners
+                    if (chunkW >= 14 && chunkH >= 14) {
+                        int tick = Math.min(4, Math.min(chunkW, chunkH) / 4);
+                        if (!hasN && !hasW) {
+                            guiGraphics.fill(x0, y0, x0 + tick, y0 + borderT, cornerAccent);
+                            guiGraphics.fill(x0, y0, x0 + borderT, y0 + tick, cornerAccent);
+                        }
+                        if (!hasN && !hasE) {
+                            guiGraphics.fill(x1 - tick, y0, x1, y0 + borderT, cornerAccent);
+                            guiGraphics.fill(x1 - borderT, y0, x1, y0 + tick, cornerAccent);
+                        }
+                        if (!hasS && !hasW) {
+                            guiGraphics.fill(x0, y1 - borderT, x0 + tick, y1, cornerAccent);
+                            guiGraphics.fill(x0, y1 - tick, x0 + borderT, y1, cornerAccent);
+                        }
+                        if (!hasS && !hasE) {
+                            guiGraphics.fill(x1 - tick, y1 - borderT, x1, y1, cornerAccent);
+                            guiGraphics.fill(x1 - borderT, y1 - tick, x1, y1, cornerAccent);
+                        }
+                        // Tiny inner grid crosshair intersection dot
+                        if (hasN && hasW) {
+                            guiGraphics.fill(x0 - 1, y0 - 1, x0 + 2, y0 + 2, innerGrid);
+                        }
+                    }
                 }
-                guiGraphics.fill(x0, y0, x1, y1, fill);
-                guiGraphics.fill(x0, y0, x1, y0 + 1, frame);
-                guiGraphics.fill(x0, y1 - 1, x1, y1, frame);
-                guiGraphics.fill(x0, y0, x0 + 1, y1, frame);
-                guiGraphics.fill(x1 - 1, y0, x1, y1, frame);
             }
         }
 
@@ -484,31 +607,34 @@ public abstract class MixinSemcsGuiMap extends Screen {
             }
         }
 
-        this.semcs$drawRaidPing(guiGraphics);
+        this.semcs$drawPing(guiGraphics,
+                UnitMarkerStore.raidPing(this.semcs$viewedDimId(), Minecraft.getInstance().level.getGameTime()),
+                "semcs.raid_ping", 0xFF3333, 0xFFFF5555);
+        this.semcs$drawPing(guiGraphics,
+                UnitMarkerStore.airdropPing(this.semcs$viewedDimId(), Minecraft.getInstance().level.getGameTime()),
+                "semcs.airdrop_ping", 0xFFD700, 0xFFFFDD55);
     }
 
-    // Night raid ping: a pulsing red marker over the spawn point when it is
-    // on-screen, a red edge chevron pointing at it when it is not. Only on
-    // the map's own dimension.
     @Unique
-    private void semcs$drawRaidPing(GuiGraphics guiGraphics) {
-        Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.level == null) {
-            return;
-        }
+    private String semcs$viewedDimId() {
         ResourceKey<Level> viewed = this.semcs$viewedDim();
-        String dim = viewed == null ? "" : viewed.location().toString();
-        double[] ping = UnitMarkerStore.raidPing(dim, mc.level.getGameTime());
-        if (ping == null) {
+        return viewed == null ? "" : viewed.location().toString();
+    }
+
+    // Pulsing map ping marker (on-screen) or edge chevron (off-screen).
+    @Unique
+    private void semcs$drawPing(GuiGraphics guiGraphics, double[] ping, String labelKey,
+                                int pulseRgb, int solidColor) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.level == null || ping == null) {
             return;
         }
         int pulse = 140 + (int) (90.0 * (0.5 + 0.5
                 * Math.sin(System.currentTimeMillis() / 1000.0 * Math.PI * 2.0)));
-        int color = (pulse << 24) | 0xFF3333;
+        int color = (pulse << 24) | (pulseRgb & 0x00FFFFFF);
         int dist = (int) Math.round(Math.hypot(
                 ping[0] - mc.player.getX(), ping[1] - mc.player.getZ()));
-        String label = Component.translatable("semcs.raid_ping").getString()
-                + " " + dist + "m";
+        String label = Component.translatable(labelKey).getString() + " " + dist + "m";
         int[] at = this.semcs$toScreenXZ(ping[0], ping[1]);
 
         if (at[0] >= 12 && at[0] <= this.width - 12
@@ -517,7 +643,7 @@ public abstract class MixinSemcsGuiMap extends Screen {
                     (color & 0x00FFFFFF) | 0x66000000);
             LineOrder.node(guiGraphics, at[0], at[1], color);
             guiGraphics.drawCenteredString(this.font, label,
-                    at[0], at[1] + 8, 0xFFFF5555);
+                    at[0], at[1] + 8, solidColor);
             return;
         }
         // Off-screen: pin a chevron to the screen edge along the bearing.
@@ -537,16 +663,15 @@ public abstract class MixinSemcsGuiMap extends Screen {
         int tipX = (int) Math.round(this.width / 2.0 + ux * t);
         int tipY = (int) Math.round(this.height / 2.0 + uy * t);
         double px = -uy, py = ux;
-        int solid = 0xFFFF5555;
         this.semcs$leg(guiGraphics, tipX, tipY,
                 (int) Math.round(tipX - ux * 10 + px * 6),
-                (int) Math.round(tipY - uy * 10 + py * 6), solid);
+                (int) Math.round(tipY - uy * 10 + py * 6), solidColor);
         this.semcs$leg(guiGraphics, tipX, tipY,
                 (int) Math.round(tipX - ux * 10 - px * 6),
-                (int) Math.round(tipY - uy * 10 - py * 6), solid);
+                (int) Math.round(tipY - uy * 10 - py * 6), solidColor);
         guiGraphics.drawCenteredString(this.font, label,
                 (int) Math.round(tipX - ux * 22),
-                (int) Math.round(tipY - uy * 22) - 4, solid);
+                (int) Math.round(tipY - uy * 22) - 4, solidColor);
     }
 
     // A solid 2px screen-space line segment - chevron wings.
@@ -563,7 +688,7 @@ public abstract class MixinSemcsGuiMap extends Screen {
     @Unique
     private void semcs$drawRoutePlot(GuiGraphics guiGraphics) {
         List<BlockPos> nodes = RoutePlot.nodes();
-        int color = 0xFFFFD75F;
+        int color = RoutePlot.isFlyMode() ? 0xFF55EEFF : 0xFFFFD75F;
         for (int i = 0; i < nodes.size(); i++) {
             if (i + 1 < nodes.size()) {
                 int[] a = this.semcs$toScreenXZ(nodes.get(i).getX() + 0.5,
@@ -579,13 +704,15 @@ public abstract class MixinSemcsGuiMap extends Screen {
                     at[0] + 5, at[1] - 4, 0xFFFFFFFF, false);
         }
         guiGraphics.drawCenteredString(this.font, Component.translatable(
-                        "message.sem_classsystem.map.route_status", nodes.size()),
+                        RoutePlot.isFlyMode()
+                                ? "message.sem_classsystem.map.fly_route_status"
+                                : "message.sem_classsystem.map.route_status", nodes.size()),
                 this.width / 2, this.height - 42, 0xFFFFFFFF);
     }
 
     // Duty tethers: a dashed line from each posted own unit to its chunk
-    // centre, or the waypoint polyline for route duty. Bright while the unit
-    // is selected, faint otherwise - standing orders, not the focus.
+    // centre, or the waypoint polyline for route / fly-patrol duty. Bright while
+    // selected, faint otherwise. Sky-cyan for aerial Fly Patrol routes, gold for ground.
     @Unique
     private void semcs$drawDutyLines(GuiGraphics guiGraphics) {
         ResourceKey<Level> viewed = this.semcs$viewedDim();
@@ -597,9 +724,10 @@ public abstract class MixinSemcsGuiMap extends Screen {
                 continue;
             }
             int alpha = UnitMarkerStore.isSelected(marker) ? 0xFF : 0x59;
-            int color = (alpha << 24) | 0xFFD75F;
+            boolean isFly = marker.dutyMode() == 5 || marker.dutyMode() == 6;
+            int color = (alpha << 24) | (isFly ? 0x55EEFF : 0xFFD75F);
             int[] from = this.semcs$toScreenXZ(marker.x(), marker.z());
-            if (marker.dutyMode() == 3 && marker.route().length > 0) {
+            if ((marker.dutyMode() == 3 || isFly) && marker.route().length > 0) {
                 int[] prev = from;
                 for (long wp : marker.route()) {
                     BlockPos p = BlockPos.of(wp);

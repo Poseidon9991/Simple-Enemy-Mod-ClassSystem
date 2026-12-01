@@ -1,19 +1,18 @@
 // Client.xaero package - hangs the unit renderer on Xaero's Minimap
 package com.poseidon.sem_classsystem.client.xaero;
 
+import com.poseidon.sem_classsystem.client.UnitMarkerStore;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import xaero.common.HudMod;
+import xaero.hud.minimap.BuiltInHudModules;
 
 // Soft compat with Xaero's Minimap. The element door is
 // HudMod.INSTANCE.getMinimap().getOverMapRendererHandler().add(...) - the same
-// shape as the world map's mapElementRenderHandler, no mixin needed.
-// Registration is lazy: getMinimap() is null until Xaero finishes its own
-// init, so a client tick hook waits for the handler to exist.
-//
-// Only reached when xaerominimap is present (ModList gate in the client
-// setup).
+// shape as the world map's mapElementRenderHandler. Claim highlights ride on
+// SemcsMinimapClaimHighlighter via MixinSemcsMinimapHighlighters, refreshed
+// whenever PacketSyncClaims arrives.
 public final class SemcsMinimapCompat {
 
     public static final String MODID = "xaerominimap";
@@ -24,7 +23,23 @@ public final class SemcsMinimapCompat {
     }
 
     public static void register() {
+        UnitMarkerStore.setOnClaimsUpdated(SemcsMinimapCompat::refreshClaims);
         MinecraftForge.EVENT_BUS.register(SemcsMinimapCompat.class);
+    }
+
+    public static void refreshClaims() {
+        try {
+            var session = BuiltInHudModules.MINIMAP.getCurrentSession();
+            if (session == null || session.getProcessor() == null
+                    || session.getProcessor().getMinimapWriter() == null) {
+                return;
+            }
+            var handler = session.getProcessor().getMinimapWriter().getDimensionHighlightHandler();
+            if (handler != null) {
+                handler.requestRefresh();
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     @SubscribeEvent
@@ -38,6 +53,7 @@ public final class SemcsMinimapCompat {
         }
         HudMod.INSTANCE.getMinimap().getOverMapRendererHandler()
                 .add(UnitMinimapElements.INSTANCE);
+        refreshClaims();
         hung = true;
     }
 }

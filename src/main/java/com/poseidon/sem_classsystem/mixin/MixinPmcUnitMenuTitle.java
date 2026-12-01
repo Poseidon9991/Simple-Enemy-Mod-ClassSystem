@@ -5,17 +5,12 @@ import com.poseidon.sem_classsystem.config.ClassSystemConfig;
 import com.poseidon.sem_classsystem.entity.BhqUnitEntity;
 import com.poseidon.sem_classsystem.faction.WeaponClass;
 import com.poseidon.sem_classsystem.faction.WeaponClassSupport;
-import com.poseidon.sem_classsystem.item.ArmorPlateItem;
-import com.poseidon.sem_classsystem.item.BhqArmorItem;
 import com.poseidon.sem_classsystem.menu.ArmorPlateMenu;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
-import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.item.ItemStack;
 import net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -34,27 +29,13 @@ public abstract class MixinPmcUnitMenuTitle {
 
     @Inject(method = "mobInteract", at = @At("HEAD"), cancellable = true)
     private void semcs$openUnitVestPlates(Player player, InteractionHand hand, CallbackInfoReturnable<InteractionResult> cir) {
-        if (player.isShiftKeyDown() && player.getItemInHand(hand).isEmpty()) {
-            PmcUnitEntity self = (PmcUnitEntity) (Object) this;
-            if (!self.isOwnedBy(player)) {
-                return;
-            }
-            ItemStack chest = self.getItemBySlot(EquipmentSlot.CHEST);
-            EquipmentSlot targetSlot = null;
-            if (chest.getItem() instanceof BhqArmorItem && ArmorPlateItem.maxPlateSlots(chest) > 0) {
-                targetSlot = EquipmentSlot.CHEST;
-            } else {
-                ItemStack head = self.getItemBySlot(EquipmentSlot.HEAD);
-                if (head.getItem() instanceof BhqArmorItem && ArmorPlateItem.maxPlateSlots(head) > 0) {
-                    targetSlot = EquipmentSlot.HEAD;
-                }
-            }
-            if (targetSlot != null) {
-                if (!self.level().isClientSide && player instanceof ServerPlayer sp) {
-                    ArmorPlateMenu.openForEntity(sp, self, targetSlot);
-                }
-                cir.setReturnValue(InteractionResult.sidedSuccess(self.level().isClientSide));
-            }
+        PmcUnitEntity self = (PmcUnitEntity) (Object) this;
+        if (!self.isOwnedBy(player)) {
+            return;
+        }
+        InteractionResult res = ArmorPlateMenu.tryOpenEntityPlateMenu(player, self, hand);
+        if (res != null) {
+            cir.setReturnValue(res);
         }
     }
 

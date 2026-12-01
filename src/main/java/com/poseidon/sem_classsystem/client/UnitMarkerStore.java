@@ -29,6 +29,12 @@ public final class UnitMarkerStore {
     // dimension -> owner -> chunk longs, from PacketSyncClaims
     private static String claimsDimension = "";
     private static final Map<UUID, Set<Long>> CLAIMS = new HashMap<>();
+    @Nullable
+    private static Runnable onClaimsUpdated;
+
+    public static void setOnClaimsUpdated(@Nullable Runnable callback) {
+        onClaimsUpdated = callback;
+    }
 
     // Night raid ping (PacketRaidPing): dimension + centre + the client
     // level game time it stops being drawn at. pingExpiry -1 = no ping.
@@ -36,6 +42,12 @@ public final class UnitMarkerStore {
     private static double pingX;
     private static double pingZ;
     private static long pingExpiry = -1;
+
+    // Supply airdrop ping (PacketRaidPing with airdrop=true)
+    private static String airdropDimension = "";
+    private static double airdropX;
+    private static double airdropZ;
+    private static long airdropExpiry = -1;
 
     private UnitMarkerStore() {
     }
@@ -142,6 +154,9 @@ public final class UnitMarkerStore {
             CLAIMS.computeIfAbsent(e.owner(), o -> new HashSet<>())
                     .add(ChunkPos.asLong(e.chunkX(), e.chunkZ()));
         }
+        if (onClaimsUpdated != null) {
+            onClaimsUpdated.run();
+        }
     }
 
     public static String claimsDimension() {
@@ -194,6 +209,23 @@ public final class UnitMarkerStore {
         return new double[]{pingX, pingZ};
     }
 
+    public static void acceptAirdropPing(String dimension, double x, double z,
+                                         long expiryGameTime) {
+        airdropDimension = dimension;
+        airdropX = x;
+        airdropZ = z;
+        airdropExpiry = expiryGameTime;
+    }
+
+    @Nullable
+    public static double[] airdropPing(String dimension, long gameTime) {
+        if (airdropExpiry < 0 || gameTime >= airdropExpiry
+                || !airdropDimension.equals(dimension)) {
+            return null;
+        }
+        return new double[]{airdropX, airdropZ};
+    }
+
     // ---- session teardown ---------------------------------------------------
 
     public static void clear() {
@@ -204,6 +236,8 @@ public final class UnitMarkerStore {
         CLAIMS.clear();
         pingDimension = "";
         pingExpiry = -1;
+        airdropDimension = "";
+        airdropExpiry = -1;
         casualtyLines = List.of();
     }
 }

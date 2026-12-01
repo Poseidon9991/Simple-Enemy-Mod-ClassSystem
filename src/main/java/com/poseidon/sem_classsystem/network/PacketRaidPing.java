@@ -16,6 +16,7 @@ public class PacketRaidPing {
     private final String dimension;
     private final double x;
     private final double z;
+    private final boolean airdrop;
 
     public String dimension() {
         return this.dimension;
@@ -29,20 +30,34 @@ public class PacketRaidPing {
         return this.z;
     }
 
+    public boolean airdrop() {
+        return this.airdrop;
+    }
+
     public PacketRaidPing(String dimension, double x, double z) {
+        this(dimension, x, z, false);
+    }
+
+    public PacketRaidPing(String dimension, double x, double z, boolean airdrop) {
         this.dimension = dimension;
         this.x = x;
         this.z = z;
+        this.airdrop = airdrop;
     }
 
     public static void encode(PacketRaidPing msg, FriendlyByteBuf buf) {
         buf.writeUtf(msg.dimension, 64);
         buf.writeDouble(msg.x);
         buf.writeDouble(msg.z);
+        buf.writeBoolean(msg.airdrop);
     }
 
     public static PacketRaidPing decode(FriendlyByteBuf buf) {
-        return new PacketRaidPing(buf.readUtf(64), buf.readDouble(), buf.readDouble());
+        String dim = buf.readUtf(64);
+        double x = buf.readDouble();
+        double z = buf.readDouble();
+        boolean airdrop = buf.isReadable() && buf.readBoolean();
+        return new PacketRaidPing(dim, x, z, airdrop);
     }
 
     public static void handle(PacketRaidPing msg, Supplier<NetworkEvent.Context> ctx) {

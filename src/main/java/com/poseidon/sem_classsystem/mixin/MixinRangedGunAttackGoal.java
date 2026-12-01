@@ -17,6 +17,7 @@ import com.tacz.guns.api.item.IGun;
 import com.tacz.guns.entity.EntityKineticBullet;
 import com.tacz.guns.resource.index.CommonGunIndex;
 import com.tacz.guns.resource.pojo.data.gun.BulletData;
+import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
@@ -65,8 +66,15 @@ public abstract class MixinRangedGunAttackGoal {
     private boolean cachedHasLoS;
 
     @Shadow(remap = false)
+    private int attackDelay;
+
+    @Shadow(remap = false)
     private boolean hasLineOfSightToTarget(LivingEntity target) {
         return false;
+    }
+
+    @Shadow(remap = false)
+    private void resetGoalStates() {
     }
 
     // SEM's constructor-set burst/cooldown values. @Mutable removes "final" at
@@ -220,6 +228,7 @@ public abstract class MixinRangedGunAttackGoal {
                 && java.util.Objects.equals(gunType, this.semcs$tunedGunType)) {
             return;   // already tuned for this class (+ gun, for Jack)
         }
+        boolean wasTuned = this.semcs$tunedClass != null;
         this.semcs$tunedClass = cls;
         this.semcs$tunedGunType = gunType;
 
@@ -248,6 +257,13 @@ public abstract class MixinRangedGunAttackGoal {
                 ? WeaponClassSupport.jackShootDistance(gunType)
                 : ClassSystemConfig.classShootDistance(cls);
         this.MAX_SHOOT_DISTANCE_SQR = (float) (this.semcs$origShootSqr * shootMult * shootMult);
+
+        // Live mid-fight swap (e.g. Demolisher HEAVY -> PISTOL sidearm): clear any
+        // leftover launcher BURST_COOLDOWN / single-shot target so the sidearm fires immediately.
+        if (wasTuned) {
+            this.resetGoalStates();
+            this.attackDelay = 0;
+        }
     }
 
     // @Redirect replaces a CALL to another method with a call to OUR method.
@@ -489,9 +505,25 @@ public abstract class MixinRangedGunAttackGoal {
         }
     }
 
+    @Unique
+    private LivingEntity semcs$seenTarget = null;
+
     // ---- camper scoped aim & close-range responsiveness --------------------
     @Inject(method = "tick", at = @At("HEAD"))
     private void semcs$assertAim(CallbackInfo ci) {
+        // Keep burst/cooldown/distance tuned live when swapping weapons mid-combat (e.g. launcher -> pistol).
+        semcs$applyTuning();
+
+        if (this.target != this.semcs$seenTarget) {
+            this.semcs$seenTarget = this.target;
+            this.semcs$lastSeenTick = Long.MIN_VALUE;
+        }
+        boolean seesTarget = this.target != null && this.target.isAlive()
+                && this.mob.getSensing().hasLineOfSight(this.target);
+        if (seesTarget) {
+            this.semcs$lastSeenTick = this.mob.level().getGameTime();
+        }
+
         if (this.semcs$proneCooldownTicks > 0) {
             this.semcs$proneCooldownTicks--;
         }
@@ -511,25 +543,32 @@ public abstract class MixinRangedGunAttackGoal {
             this.semcs$proneHoldTicks = 0;
         }
 
+        // Clear residual sprint flag so TaCZ never stalls on ShootResult.IS_SPRINTING while firing.
+        if (this.mob.isSprinting()) {
+            this.mob.setSprinting(false);
+        }
+
         // Fix SEM's 5-tick cachedHasLoS stall: if Sensing sees the target and cachedHasLoS
         // is still false (e.g., right after goal start()), update cachedHasLoS immediately.
-        if (this.target != null && this.target.isAlive()
-                && !this.cachedHasLoS && this.mob.getSensing().hasLineOfSight(this.target)) {
+        if (seesTarget && !this.cachedHasLoS) {
             this.cachedHasLoS = this.hasLineOfSightToTarget(this.target);
         }
 
         WeaponClass eff = WeaponClassSupport.getEffective(this.mob);
         if ((eff == WeaponClass.SNIPER || eff == WeaponClass.HEAVY)
-                && this.target != null && this.target.isAlive()) {
+                && this.target != null && this.target.isAlive()
+                && (seesTarget || this.cachedHasLoS)) {
             IGunOperator.fromLivingEntity(this.mob).aim(true);
             this.semcs$aiming = true;
+        } else if (this.semcs$aiming) {
+            IGunOperator.fromLivingEntity(this.mob).aim(false);
+            this.semcs$aiming = false;
         }
 
         // Shotgun partial-reload combat interrupt: if caught mid-reload with >= 1 shell in
         // the tube and a visible enemy within 12 blocks, cancel reload and fire immediately.
-        if (eff == WeaponClass.SHOTGUN && this.target != null && this.target.isAlive()
-                && this.mob.distanceToSqr(this.target) <= 144.0D
-                && this.mob.getSensing().hasLineOfSight(this.target)) {
+        if (eff == WeaponClass.SHOTGUN && seesTarget
+                && this.mob.distanceToSqr(this.target) <= 144.0D) {
             IGunOperator op = IGunOperator.fromLivingEntity(this.mob);
             if (op != null && op.getSynReloadState().getStateType().isReloading()) {
                 ItemStack held = this.mob.getMainHandItem();
@@ -543,15 +582,23 @@ public abstract class MixinRangedGunAttackGoal {
         // Demolisher blast-standoff immediate sidearm switch: draw pistol without delay.
         if ((eff == WeaponClass.HEAVY || eff == WeaponClass.JACK)
                 && this.target != null && this.target.isAlive()
-                && this.mob instanceof PathfinderMob pm
-                && semcs$insideBlastRadius()) {
-            WeaponClass assigned = WeaponClassSupport.get(this.mob);
-            long now = this.mob.level().getGameTime();
-            if (assigned != null && assigned != WeaponClass.PISTOL
-                    && UnitWeaponFallbackGoal.canSwapNow(pm, now)
-                    && UnitWeaponFallbackGoal.hasUsableBackup(pm, assigned)) {
-                UnitWeaponFallbackGoal.swapToBackup(pm, assigned, now);
-                return;
+                && this.mob instanceof PathfinderMob pm) {
+            double drawRange = eff == WeaponClass.HEAVY
+                    ? Math.max(11.0D, ClassSystemConfig.classSidearmDrawDistance(WeaponClass.HEAVY))
+                    : 0.0D;
+            boolean inCqbDraw = drawRange > 0.0D && seesTarget
+                    && this.mob.distanceToSqr(this.target) <= drawRange * drawRange;
+            if (semcs$insideBlastRadius() || inCqbDraw) {
+                WeaponClass assigned = WeaponClassSupport.get(this.mob);
+                long now = this.mob.level().getGameTime();
+                if (assigned != null && assigned != WeaponClass.PISTOL
+                        && UnitWeaponFallbackGoal.canSwapNow(pm, now)
+                        && UnitWeaponFallbackGoal.hasUsableBackup(pm, assigned)) {
+                    if (UnitWeaponFallbackGoal.swapToBackup(pm, assigned, now)) {
+                        semcs$applyTuning();
+                        return;
+                    }
+                }
             }
         }
 
@@ -775,22 +822,43 @@ public abstract class MixinRangedGunAttackGoal {
         if (entity != this.target) {
             return;
         }
+        long now = this.mob.level().getGameTime();
+        boolean sees = this.mob.getSensing().hasLineOfSight(entity);
+        if (sees) {
+            this.semcs$lastSeenTick = now;
+        }
         // Suppressor stagger: the machine-gunner keeps hosing the target's
         // last-known position for ~5s after losing sight - rounds bite into
         // whatever the target ducked behind, pinning it while the squad
         // pushes up. Past the window the goal's real LoS check returns.
+        boolean recentlySeen = this.semcs$lastSeenTick != Long.MIN_VALUE
+                && now >= this.semcs$lastSeenTick
+                && now - this.semcs$lastSeenTick <= 100L;
         if (WeaponClassSupport.getEffective(this.mob) == WeaponClass.HEAVY_MG) {
-            long now = this.mob.level().getGameTime();
-            if (this.mob.getSensing().hasLineOfSight(entity)) {
-                this.semcs$lastSeenTick = now;
-            } else if (now - this.semcs$lastSeenTick <= 100L) {
+            if (!sees && recentlySeen) {
                 cir.setReturnValue(true);
                 return;
             }
         }
-        if (semcs$heldIsLobber()) {
+        // Lobber indirect fire: only allow blind arcing when the shooter
+        // actually spotted the target recently AND both shooter and target
+        // are in open sky (not underground in caves or under a solid roof).
+        if (semcs$heldIsLobber() && !sees && recentlySeen && semcs$hasOpenSkyArc(entity)) {
             cir.setReturnValue(true);
         }
+    }
+
+    @Unique
+    private boolean semcs$hasOpenSkyArc(LivingEntity entity) {
+        if (entity.getY() < this.mob.getY() - 6.0D) {
+            return false;
+        }
+        BlockPos shooterHead = BlockPos.containing(
+                this.mob.getX(), this.mob.getEyeY() + 1.0D, this.mob.getZ());
+        BlockPos targetHead = BlockPos.containing(
+                entity.getX(), entity.getEyeY() + 1.0D, entity.getZ());
+        return this.mob.level().canSeeSky(shooterHead)
+                && this.mob.level().canSeeSky(targetHead);
     }
 
     // Is the held weapon a LOBBER - an rpg-typed gun with enough gravity and
@@ -827,6 +895,11 @@ public abstract class MixinRangedGunAttackGoal {
     // inside 10 blocks Campers snap/hip-fire immediately; 10-20 blocks quick-scope;
     // past 20 blocks require full steady scope aim.
     // remap=false: both the method and the target are mod classes.
+    @Unique
+    private long semcs$lastAllyCheckTick = Long.MIN_VALUE;
+    @Unique
+    private boolean semcs$lastAllyBlocked = false;
+
     @Redirect(method = "handleBurstFiringState", remap = false,
             at = @At(value = "INVOKE",
                     target = "Lcom/tacz/guns/api/entity/IGunOperator;shoot(Ljava/util/function/Supplier;Ljava/util/function/Supplier;)Lcom/tacz/guns/api/entity/ShootResult;"))
@@ -836,10 +909,22 @@ public abstract class MixinRangedGunAttackGoal {
         if (this.mob.isUsingItem()) {
             return ShootResult.COOL_DOWN;
         }
-        // Friendly-fire line-of-sight hold: if an allied unit or friendly player
-        // is standing in our firing line, hold the trigger and step laterally.
-        if (this.target != null && semcs$allyInFireLine()) {
+        // Fast-skip expensive AABB entity ray-checks when TaCZ gun is still on fire-rate cooldown.
+        if (operator.getSynShootCoolDown() > 0L) {
             return ShootResult.COOL_DOWN;
+        }
+        // Friendly-fire line-of-sight hold (cached briefly to cut per-tick entity queries in large fights).
+        if (this.target != null) {
+            long now = this.mob.level().getGameTime();
+            if (this.semcs$lastAllyCheckTick == Long.MIN_VALUE
+                    || now < this.semcs$lastAllyCheckTick
+                    || now - this.semcs$lastAllyCheckTick >= 2L) {
+                this.semcs$lastAllyCheckTick = now;
+                this.semcs$lastAllyBlocked = semcs$allyInFireLine();
+            }
+            if (this.semcs$lastAllyBlocked) {
+                return ShootResult.COOL_DOWN;
+            }
         }
         WeaponClass cls = WeaponClassSupport.getEffective(this.mob);
         // Blast standoff: if holding an explosive launcher inside its danger zone,
@@ -1050,14 +1135,18 @@ public abstract class MixinRangedGunAttackGoal {
     // (commands, NBT edits, another mod), the unit simply will not fire it.
     // remap stays default (true): canUse is a vanilla Goal method, the refmap
     // translates it to the obfuscated name in production.
+    @Inject(method = "canUse", at = @At("HEAD"))
+    private void semcs$retuneBeforeCanUse(CallbackInfoReturnable<Boolean> cir) {
+        semcs$applyTuning();
+    }
+
     @Inject(method = "canUse", at = @At("RETURN"), cancellable = true)
     private void semcs$enforceClassWeapon(CallbackInfoReturnable<Boolean> cir) {
         // SEM already said no -> nothing to do
         if (!cir.getReturnValue()) {
             return;
         }
-        // Retune burst/cooldown if the unit's class changed since the ctor
-        // (e.g. the /semcs class command re-classed a living unit)
+        // Refresh tuning again in case another hook altered state
         semcs$applyTuning();
         // No class -> no restriction. JACK is the generalist - it fires
         // anything it can hold.
@@ -1076,9 +1165,9 @@ public abstract class MixinRangedGunAttackGoal {
         ResourceLocation gunId = iGun != null ? iGun.getGunId(this.mob.getMainHandItem()) : null;
         WeaponClass gunClass = gunId == null ? null : ClassLoadouts.inferClass(gunId);
         // Known gun of another MAIN class -> goal cannot run (unit holds fire).
-        // Subclass guns (pistols) are exempt - they are universal sidearms,
-        // and getEffective() already retuned this goal for pistol cadence.
-        if (gunClass != null && gunClass != cls && !gunClass.isSubclass()) {
+        // Subclass guns (pistols) and valid CQB backup weapons are exempt.
+        if (gunClass != null && gunClass != cls && !gunClass.isSubclass()
+                && !UnitWeaponFallbackGoal.isCqbBackupItem(this.mob.getMainHandItem(), cls)) {
             cir.setReturnValue(false);
         }
     }

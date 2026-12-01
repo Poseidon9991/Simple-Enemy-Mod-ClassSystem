@@ -76,8 +76,9 @@ public class UnitSleepGoal extends Goal {
         if (!UnitNeeds.canSleepNow(this.unit)) {
             return false;
         }
-        // No sleeping mid-fight or mid-order.
-        if (this.unit.getTarget() != null || BUSY_ORDERS.contains(this.unit.getOrder())) {
+        // No sleeping mid-fight, mid-order, or during an active raid.
+        if (this.unit.getTarget() != null || BUSY_ORDERS.contains(this.unit.getOrder())
+                || UnitRaidDefenseGoal.isRaidActiveFor(this.unit)) {
             return false;
         }
         this.bed = findBed();
@@ -88,6 +89,7 @@ public class UnitSleepGoal extends Goal {
     public boolean canContinueToUse() {
         if (!this.unit.isAlive() || this.unit.getTarget() != null
                 || BUSY_ORDERS.contains(this.unit.getOrder())
+                || UnitRaidDefenseGoal.isRaidActiveFor(this.unit)
                 || UnitNeeds.energy(this.unit) >= UnitNeeds.WAKE_AT) {
             return false;
         }

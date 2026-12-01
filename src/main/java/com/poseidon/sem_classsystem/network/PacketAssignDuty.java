@@ -2,6 +2,7 @@
 package com.poseidon.sem_classsystem.network;
 
 import com.poseidon.sem_classsystem.entity.ai.UnitChunkDutyGoal;
+import com.poseidon.sem_classsystem.event.TanyaFlightEvents;
 import com.poseidon.sem_classsystem.world.PlayerChunkClaims;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.FriendlyByteBuf;
@@ -29,6 +30,7 @@ public class PacketAssignDuty {
     public static final int MODE_GUARD = 1;
     public static final int MODE_PATROL = 2;
     public static final int MODE_PERIMETER = 3;
+    public static final int MODE_FLY_PATROL = 4;
 
     // A perimeter route caps at this many waypoints - bigger patches get a
     // thinned-out loop rather than an unbounded waypoint list.
@@ -95,22 +97,33 @@ public class PacketAssignDuty {
             long[] region = claims.connectedRegion(
                     sender.getUUID(), dim, msg.chunkX, msg.chunkZ);
 
-            // PERIMETER converts the patch into a route around its boundary
-            // chunks and lands on the existing route-duty machinery.
-            long[] route = msg.mode == MODE_PERIMETER
-                    ? perimeterRoute(level, region) : null;
+            // PERIMETER / FLY_PATROL converts the patch into a loop around its boundary chunks.
+            boolean flyPatrol = msg.mode == MODE_FLY_PATROL;
+            long[] route = (msg.mode == MODE_PERIMETER || flyPatrol)
+                    ? (flyPatrol ? flyPerimeterRoute(level, region) : perimeterRoute(level, region))
+                    : null;
 
             int assigned = 0;
+            int skippedNonMage = 0;
             for (int entityId : msg.unitIds) {
                 Entity e = level.getEntity(entityId);
                 if (!(e instanceof PmcUnitEntity unit) || !unit.isOwnedBy(sender)) {
+                    continue;
+                }
+                if (flyPatrol && !TanyaFlightEvents.hasFullTanyaSet(unit)) {
+                    skippedNonMage++;
                     continue;
                 }
                 unit.setTarget(null);
                 unit.releaseMovementLock();
                 unit.setOrder(OrderType.HOLD_POSITION);   // also clears stale duty via mixin
                 unit.resetCommanderGoalCooldown();
-                if (route != null) {
+                if (flyPatrol) {
+                    if (route == null || route.length == 0) {
+                        continue;
+                    }
+                    UnitChunkDutyGoal.assignFlyPatrol(unit, dim, msg.chunkX, msg.chunkZ, region, route);
+                } else if (route != null) {
                     if (route.length == 0) {
                         continue;
                     }
@@ -120,17 +133,24 @@ public class PacketAssignDuty {
                 }
                 assigned++;
             }
+            if (flyPatrol && assigned == 0) {
+                sender.displayClientMessage(Component.literal(
+                        "§cFly Patrol requires units wearing full Imperial Aerial Mage (Tanya) armor."), true);
+                return;
+            }
             String label = switch (msg.mode) {
                 case MODE_PATROL -> "patrolling";
                 case MODE_PERIMETER -> "patrolling the perimeter of";
+                case MODE_FLY_PATROL -> "fly-patrolling";
                 default -> "guarding";
             };
             String area = region.length > 1
                     ? "region of " + region.length + " chunks"
                     : "chunk [" + msg.chunkX + ", " + msg.chunkZ + "]";
+            String extra = skippedNonMage > 0 ? " (" + skippedNonMage + " non-mage skipped)" : "";
             sender.displayClientMessage(Component.literal(
-                    "§aDuty assigned: " + assigned + " unit(s) " + label
-                            + " " + area), true);
+                    (flyPatrol ? "§bFly Patrol assigned: " : "§aDuty assigned: ")
+                            + assigned + " unit(s) " + label + " " + area + extra), true);
         });
         ctx.get().setPacketHandled(true);
     }
@@ -183,5 +203,25 @@ public class PacketAssignDuty {
             route[i] = surface.asLong();
         }
         return route;
+    }
+
+    // Aerial patrol loop: uses the perimeter loop for multi-chunk regions, or a clean
+    // 4-corner flight orbit around a single claimed chunk so a 1-chunk base still gets
+    // continuous aerial coverage.
+    private static long[] flyPerimeterRoute(ServerLevel level, long[] region) {
+        if (region.length == 1) {
+            int cx = ChunkPos.getX(region[0]) << 4;
+            int cz = ChunkPos.getZ(region[0]) << 4;
+            int[][] corners = {{cx + 2, cz + 2}, {cx + 14, cz + 2}, {cx + 14, cz + 14}, {cx + 2, cz + 14}};
+            long[] route = new long[4];
+            for (int i = 0; i < 4; i++) {
+                BlockPos surface = level.getHeightmapPos(
+                        Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+                        new BlockPos(corners[i][0], 64, corners[i][1]));
+                route[i] = surface.asLong();
+            }
+            return route;
+        }
+        return perimeterRoute(level, region);
     }
 }

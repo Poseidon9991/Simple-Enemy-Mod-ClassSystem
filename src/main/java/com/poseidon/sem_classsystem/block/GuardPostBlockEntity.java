@@ -111,6 +111,12 @@ public class GuardPostBlockEntity extends BlockEntity {
         }
         PmcUnitEntity reserve = findUnit(level, this.reserve);
         if (reserve != null) {
+            if (UnitChunkDutyGoal.dutyOf(reserve) == 0) {
+                reserve.setOrder(net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.HOLD_POSITION);
+            }
+            reserve.releaseMovementLock();
+            reserve.setFlankingActive(false);
+            reserve.resetCommanderGoalCooldown();
             UnitChunkDutyGoal.assignPost(reserve,
                     level.dimension().location().toString(), getBlockPos());
         }

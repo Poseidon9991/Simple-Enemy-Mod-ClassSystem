@@ -31,9 +31,10 @@ mixin {
     add sourceSets.main, "${mod_id}.refmap.json"
     // Our mixin config json in resources - defines which classes get patched
     config "${mod_id}.mixins.json"
-    // Xaero World Map soft-compat mixins - gated by XaeroSemcsMixinPlugin so a
-    // missing map mod never even queues them
+    // Xaero World Map & Minimap soft-compat mixins - gated so missing map mods
+    // never queue them
     config "${mod_id}.xaero.mixins.json"
+    config "${mod_id}.xaerominimap.mixins.json"
 }
 
 // ==================== MINECRAFT / FORGE SETUP ====================
@@ -202,7 +203,7 @@ tasks.named('jar', Jar).configure {
                 'Implementation-Vendor'   : mod_authors,
                 'Implementation-Timestamp': new Date().format("yyyy-MM-dd'T'HH:mm:ssZ"),
                 // Extra safety net: some loaders read mixin config from the manifest too
-                'MixinConfigs'            : "${mod_id}.mixins.json,${mod_id}.xaero.mixins.json"
+                'MixinConfigs'            : "${mod_id}.mixins.json,${mod_id}.xaero.mixins.json,${mod_id}.xaerominimap.mixins.json"
         ])
     }
 

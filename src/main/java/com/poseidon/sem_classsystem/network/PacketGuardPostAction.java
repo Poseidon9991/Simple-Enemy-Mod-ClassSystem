@@ -8,6 +8,7 @@ import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType;
 import net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity;
 import net.minecraftforge.network.NetworkEvent;
 
@@ -107,6 +108,12 @@ public class PacketGuardPostAction {
         }
         UnitChunkDutyGoal.bindPost(unit, msg.pos);
         if (slot == 1) {
+            if (UnitChunkDutyGoal.dutyOf(unit) == 0) {
+                unit.setOrder(OrderType.HOLD_POSITION);
+            }
+            unit.releaseMovementLock();
+            unit.setFlankingActive(false);
+            unit.resetCommanderGoalCooldown();
             UnitChunkDutyGoal.assignPost(unit,
                     level.dimension().location().toString(), msg.pos);
             post.standDownReserve(level);

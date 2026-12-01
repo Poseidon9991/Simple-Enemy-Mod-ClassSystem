@@ -22,7 +22,9 @@ import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ArmorItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.minecraftforge.network.NetworkHooks;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -237,6 +239,42 @@ public class ArmorPlateMenu extends AbstractContainerMenu {
         });
         player.level().playSound(null, player.getX(), player.getY(), player.getZ(),
                 SoundEvents.ARMOR_EQUIP_GENERIC, SoundSource.PLAYERS, 0.9F, 1.1F);
+    }
+
+    /**
+     * Opens the plate carrier GUI for {@code target}'s chest vest (or helmet) when
+     * {@code player} sneak-right-clicks while holding an {@link ArmorPlateItem}.
+     * Returns {@code null} so empty-hand sneak-right-click still opens unit inventory.
+     */
+    @Nullable
+    public static InteractionResult tryOpenEntityPlateMenu(Player player, LivingEntity target, InteractionHand hand) {
+        if (!player.isShiftKeyDown()) {
+            return null;
+        }
+        if (!(player.getItemInHand(hand).getItem() instanceof ArmorPlateItem)) {
+            return null;
+        }
+        EquipmentSlot targetSlot = resolveEntityPlateSlot(target);
+        if (targetSlot == null) {
+            return null;
+        }
+        if (!target.level().isClientSide && player instanceof ServerPlayer sp) {
+            openForEntity(sp, target, targetSlot);
+        }
+        return InteractionResult.sidedSuccess(target.level().isClientSide);
+    }
+
+    @Nullable
+    private static EquipmentSlot resolveEntityPlateSlot(LivingEntity target) {
+        ItemStack chest = target.getItemBySlot(EquipmentSlot.CHEST);
+        if (chest.getItem() instanceof BhqArmorItem && ArmorPlateItem.maxPlateSlots(chest) > 0) {
+            return EquipmentSlot.CHEST;
+        }
+        ItemStack head = target.getItemBySlot(EquipmentSlot.HEAD);
+        if (head.getItem() instanceof BhqArmorItem && ArmorPlateItem.maxPlateSlots(head) > 0) {
+            return EquipmentSlot.HEAD;
+        }
+        return null;
     }
 
     public ItemStack getArmorStack() {

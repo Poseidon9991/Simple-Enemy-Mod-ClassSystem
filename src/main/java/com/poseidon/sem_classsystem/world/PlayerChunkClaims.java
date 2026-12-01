@@ -1,10 +1,12 @@
 // World package - per-player chunk claims, persisted on the overworld
 package com.poseidon.sem_classsystem.world;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.LongTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.saveddata.SavedData;
@@ -29,10 +31,28 @@ public class PlayerChunkClaims extends SavedData {
 
     // dimLocation -> owner -> chunk longs
     private final Map<String, Map<UUID, Set<Long>>> claims = new HashMap<>();
+    // dimLocation -> all claimed chunk longs (O(1) spawn-protection lookup)
+    private final Map<String, Set<Long>> claimedIndex = new HashMap<>();
 
     public static PlayerChunkClaims get(ServerLevel overworld) {
         return overworld.getDataStorage().computeIfAbsent(
                 PlayerChunkClaims::load, PlayerChunkClaims::new, DATA_NAME);
+    }
+
+    public static boolean isClaimedAt(ServerLevel level, BlockPos pos) {
+        return isClaimedAt(level, pos.getX() >> 4, pos.getZ() >> 4);
+    }
+
+    public static boolean isClaimedAt(ServerLevel level, int chunkX, int chunkZ) {
+        MinecraftServer server = level.getServer();
+        if (server == null) {
+            return false;
+        }
+        ServerLevel overworld = server.overworld();
+        if (overworld == null) {
+            return false;
+        }
+        return get(overworld).isClaimed(level.dimension().location().toString(), chunkX, chunkZ);
     }
 
     private static PlayerChunkClaims load(CompoundTag tag) {
@@ -42,12 +62,15 @@ public class PlayerChunkClaims extends SavedData {
             CompoundTag dimTag = (CompoundTag) t;
             String dim = dimTag.getString("name");
             Map<UUID, Set<Long>> owners = new HashMap<>();
+            Set<Long> allDimChunks = data.claimedIndex.computeIfAbsent(dim, d -> new HashSet<>());
             ListTag ownerList = dimTag.getList("owners", Tag.TAG_COMPOUND);
             for (Tag ot : ownerList) {
                 CompoundTag ownerTag = (CompoundTag) ot;
                 Set<Long> chunks = new HashSet<>();
                 for (Tag ct : ownerTag.getList("chunks", Tag.TAG_LONG)) {
-                    chunks.add(((LongTag) ct).getAsLong());
+                    long c = ((LongTag) ct).getAsLong();
+                    chunks.add(c);
+                    allDimChunks.add(c);
                 }
                 owners.put(ownerTag.getUUID("uuid"), chunks);
             }
@@ -107,17 +130,32 @@ public class PlayerChunkClaims extends SavedData {
             return ClaimResult.NOT_ADJACENT;
         }
         mine.add(key);
+        this.claimedIndex.computeIfAbsent(dimension, d -> new HashSet<>()).add(key);
         setDirty();
         return ClaimResult.OK;
     }
 
     public boolean unclaim(UUID owner, String dimension, int chunkX, int chunkZ) {
+        long key = ChunkPos.asLong(chunkX, chunkZ);
         Set<Long> mine = dim(dimension).get(owner);
-        if (mine != null && mine.remove(ChunkPos.asLong(chunkX, chunkZ))) {
+        if (mine != null && mine.remove(key)) {
+            Set<Long> allDim = this.claimedIndex.get(dimension);
+            if (allDim != null) {
+                allDim.remove(key);
+            }
             setDirty();
             return true;
         }
         return false;
+    }
+
+    public boolean isClaimed(String dimension, int chunkX, int chunkZ) {
+        return isClaimed(dimension, ChunkPos.asLong(chunkX, chunkZ));
+    }
+
+    public boolean isClaimed(String dimension, long chunkLong) {
+        Set<Long> allDim = this.claimedIndex.get(dimension);
+        return allDim != null && allDim.contains(chunkLong);
     }
 
     public boolean isClaimedBy(UUID owner, String dimension, int chunkX, int chunkZ) {

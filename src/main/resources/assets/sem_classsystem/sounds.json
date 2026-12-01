@@ -2,29 +2,79 @@
   "voice_pmc_alert": {
     "subtitle": "subtitles.sem_classsystem.voice_pmc_alert",
     "sounds": [
-      "simpleenemymod:entity/us_unit/sound_us_unit_alert",
-      "simpleenemymod:entity/us_unit/sound_us_unit_alert1",
-      "simpleenemymod:entity/us_unit/sound_us_unit_alert2"
+      "sem_classsystem:voice/pmc/alert_1",
+      "sem_classsystem:voice/pmc/alert_2",
+      "sem_classsystem:voice/pmc/alert_3"
     ]
   },
   "voice_pmc_warning": {
     "subtitle": "subtitles.sem_classsystem.voice_pmc_warning",
     "sounds": [
-      "simpleenemymod:entity/us_unit/sound_us_unit_warning"
+      "sem_classsystem:voice/pmc/warning_1"
+    ]
+  },
+  "voice_pmc_hurt": {
+    "subtitle": "subtitles.sem_classsystem.voice_pmc_hurt",
+    "sounds": [
+      "sem_classsystem:voice/pmc/hurt_1",
+      "sem_classsystem:voice/pmc/hurt_2"
+    ]
+  },
+  "voice_pmc_death": {
+    "subtitle": "subtitles.sem_classsystem.voice_pmc_death",
+    "sounds": [
+      "sem_classsystem:voice/pmc/death_1",
+      "sem_classsystem:voice/pmc/death_2"
     ]
   },
   "voice_bhq_alert": {
     "subtitle": "subtitles.sem_classsystem.voice_bhq_alert",
     "sounds": [
-      "simpleenemymod:entity/us_unit/sound_us_unit_alert",
-      "simpleenemymod:entity/us_unit/sound_us_unit_alert1",
-      "simpleenemymod:entity/us_unit/sound_us_unit_alert2"
+      "sem_classsystem:voice/bhq/alert_1",
+      "sem_classsystem:voice/bhq/alert_2",
+      "sem_classsystem:voice/bhq/alert_3"
     ]
   },
   "voice_bhq_warning": {
     "subtitle": "subtitles.sem_classsystem.voice_bhq_warning",
     "sounds": [
-      "simpleenemymod:entity/us_unit/sound_us_unit_warning"
+      "sem_classsystem:voice/bhq/warning_1"
+    ]
+  },
+  "voice_bhq_hurt": {
+    "subtitle": "subtitles.sem_classsystem.voice_bhq_hurt",
+    "sounds": [
+      "sem_classsystem:voice/bhq/hurt_1",
+      "sem_classsystem:voice/bhq/hurt_2"
+    ]
+  },
+  "voice_bhq_death": {
+    "subtitle": "subtitles.sem_classsystem.voice_bhq_death",
+    "sounds": [
+      "sem_classsystem:voice/bhq/death_1",
+      "sem_classsystem:voice/bhq/death_2"
+    ]
+  },
+  "voice_terrorist_alert": {
+    "subtitle": "subtitles.sem_classsystem.voice_terrorist_alert",
+    "sounds": [
+      "sem_classsystem:voice/terrorist/alert_1",
+      "sem_classsystem:voice/terrorist/alert_2",
+      "sem_classsystem:voice/terrorist/alert_3"
+    ]
+  },
+  "voice_terrorist_hurt": {
+    "subtitle": "subtitles.sem_classsystem.voice_terrorist_hurt",
+    "sounds": [
+      "sem_classsystem:voice/terrorist/hurt_1",
+      "sem_classsystem:voice/terrorist/hurt_2"
+    ]
+  },
+  "voice_terrorist_death": {
+    "subtitle": "subtitles.sem_classsystem.voice_terrorist_death",
+    "sounds": [
+      "sem_classsystem:voice/terrorist/death_1",
+      "sem_classsystem:voice/terrorist/death_2"
     ]
   },
   "tanya_barrier_deploy": {
@@ -61,6 +111,48 @@
     "subtitle": "subtitles.sem_classsystem.tanya_flight_activate",
     "sounds": [
       "sem_classsystem:tanya/flight_activate"
+    ]
+  },
+  "tanya_flight_loop": {
+    "subtitle": "subtitles.sem_classsystem.tanya_flight_loop",
+    "sounds": [
+      "sem_classsystem:tanya/flight_loop"
+    ]
+  },
+  "tanya_flight_boost": {
+    "subtitle": "subtitles.sem_classsystem.tanya_flight_boost",
+    "sounds": [
+      "sem_classsystem:tanya/flight_boost"
+    ]
+  },
+  "tanya_artillery_charge_start": {
+    "subtitle": "subtitles.sem_classsystem.tanya_artillery_charge_start",
+    "sounds": [
+      "sem_classsystem:tanya/artillery_charge_start"
+    ]
+  },
+  "tanya_artillery_charge_pulse": {
+    "subtitle": "subtitles.sem_classsystem.tanya_artillery_charge_pulse",
+    "sounds": [
+      "sem_classsystem:tanya/artillery_charge_pulse"
+    ]
+  },
+  "tanya_artillery_armed": {
+    "subtitle": "subtitles.sem_classsystem.tanya_artillery_armed",
+    "sounds": [
+      "sem_classsystem:tanya/artillery_armed"
+    ]
+  },
+  "tanya_artillery_fire": {
+    "subtitle": "subtitles.sem_classsystem.tanya_artillery_fire",
+    "sounds": [
+      "sem_classsystem:tanya/artillery_fire"
+    ]
+  },
+  "tanya_artillery_explosion": {
+    "subtitle": "subtitles.sem_classsystem.tanya_artillery_explosion",
+    "sounds": [
+      "sem_classsystem:tanya/artillery_explosion"
     ]
   }
 }

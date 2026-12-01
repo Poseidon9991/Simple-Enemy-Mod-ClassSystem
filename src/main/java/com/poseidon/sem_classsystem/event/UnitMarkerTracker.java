@@ -216,7 +216,7 @@ public final class UnitMarkerTracker {
                     dutyCx = UnitChunkDutyGoal.dutyChunkX(pmc);
                     dutyCz = UnitChunkDutyGoal.dutyChunkZ(pmc);
                 }
-                if (duty == UnitChunkDutyGoal.DUTY_ROUTE
+                if ((duty == UnitChunkDutyGoal.DUTY_ROUTE || UnitChunkDutyGoal.isFlyDuty(duty))
                         && allegiance == UnitMarker.Allegiance.OWN) {
                     route = UnitChunkDutyGoal.dutyRoute(pmc);
                 }

@@ -506,16 +506,35 @@ public class UnitSelfHealGoal extends Goal {
         return null;
     }
 
-    private static FoundConsumable scanCurios(LivingEntity entity, java.util.function.BiPredicate<ItemStack, LivingEntity> accepts) {
+    private static final java.lang.reflect.Method CURIOS_GET_INVENTORY;
+    private static final java.lang.reflect.Method CURIOS_GET_EQUIPPED;
+
+    static {
+        java.lang.reflect.Method getInv = null;
+        java.lang.reflect.Method getEq = null;
         try {
             Class<?> apiCls = Class.forName("top.theillusivec4.curios.api.CuriosApi");
-            var mGet = apiCls.getMethod("getCuriosInventory", LivingEntity.class);
-            Object lazyOpt = mGet.invoke(null, entity);
+            getInv = apiCls.getMethod("getCuriosInventory", LivingEntity.class);
+            Class<?> handlerCls = Class.forName("top.theillusivec4.curios.api.type.capability.ICuriosItemHandler");
+            getEq = handlerCls.getMethod("getEquippedCurios");
+        } catch (Throwable ignored) {
+        }
+        CURIOS_GET_INVENTORY = getInv;
+        CURIOS_GET_EQUIPPED = getEq;
+    }
+
+    private static FoundConsumable scanCurios(LivingEntity entity, java.util.function.BiPredicate<ItemStack, LivingEntity> accepts) {
+        if (CURIOS_GET_INVENTORY == null) {
+            return null;
+        }
+        try {
+            Object lazyOpt = CURIOS_GET_INVENTORY.invoke(null, entity);
             if (lazyOpt instanceof net.minecraftforge.common.util.LazyOptional<?> lo && lo.isPresent()) {
                 Object curiosHandler = lo.orElse(null);
                 if (curiosHandler != null) {
-                    var mEquipped = curiosHandler.getClass().getMethod("getEquippedCurios");
-                    Object equipped = mEquipped.invoke(curiosHandler);
+                    Object equipped = CURIOS_GET_EQUIPPED != null
+                            ? CURIOS_GET_EQUIPPED.invoke(curiosHandler)
+                            : curiosHandler.getClass().getMethod("getEquippedCurios").invoke(curiosHandler);
                     if (equipped instanceof IItemHandler itemHandler) {
                         return scanHandler(itemHandler, entity, false, accepts);
                     }

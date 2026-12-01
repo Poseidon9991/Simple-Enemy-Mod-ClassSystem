@@ -1,6 +1,8 @@
 // Entity package - our own soldier types (BHQ starts here)
 package com.poseidon.sem_classsystem.entity;
 
+import com.poseidon.sem_classsystem.registry.SemcsRegistries;
+import net.minecraft.sounds.SoundEvent;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.level.Level;
@@ -31,5 +33,20 @@ public class BhqUnitEntity extends PmcUnitEntity {
         super(entityType, level);
         // Parent constructor rolled 0..5 for SEM's PMC skins - re-roll ours
         setVariant(this.random.nextInt(VARIANT_COUNT));
+    }
+
+    @Override
+    protected SoundEvent getCustomHurtSound() {
+        return SemcsRegistries.VOICE_BHQ_HURT.get();
+    }
+
+    @Override
+    protected SoundEvent getCustomDeathSound() {
+        return SemcsRegistries.VOICE_BHQ_DEATH.get();
+    }
+
+    @Override
+    protected SoundEvent getCustomAlertSound() {
+        return SemcsRegistries.VOICE_BHQ_ALERT.get();
     }
 }

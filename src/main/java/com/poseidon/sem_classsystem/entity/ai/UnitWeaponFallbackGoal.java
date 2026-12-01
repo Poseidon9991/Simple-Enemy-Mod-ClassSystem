@@ -264,10 +264,17 @@ public class UnitWeaponFallbackGoal extends Goal {
                     }
                 }
                 if (bestSlot >= 0) {
+                    IGunOperator op = IGunOperator.fromLivingEntity(mob);
+                    if (op != null && op.getSynReloadState().getStateType().isReloading()) {
+                        op.cancelReload();
+                    }
                     ItemStack replacement = handler.getStackInSlot(bestSlot).copy();
                     handler.setStackInSlot(bestSlot, currentMain.copy());
                     handler.setStackInSlot(0, replacement);
                     mob.setItemSlot(EquipmentSlot.MAINHAND, replacement);
+                    if (op != null) {
+                        op.draw(() -> mob.getMainHandItem());
+                    }
                     mob.getPersistentData().putLong(NEXT_SWAP_NBT, now + 60L);
                     return true;
                 }
@@ -280,10 +287,13 @@ public class UnitWeaponFallbackGoal extends Goal {
         if (data.contains(SIDEARM_NBT)) {
             ItemStack sidearm = ItemStack.of(data.getCompound(SIDEARM_NBT));
             if (!sidearm.isEmpty() && (UnitMeleeAttackGoal.isMeleeWeapon(sidearm) || hasUsableAmmo(mob, sidearm))) {
+                IGunOperator op = IGunOperator.fromLivingEntity(mob);
+                if (op != null && op.getSynReloadState().getStateType().isReloading()) {
+                    op.cancelReload();
+                }
                 data.put(PRIMARY_NBT, currentMain.copy().save(new CompoundTag()));
                 data.remove(SIDEARM_NBT);
                 mob.setItemInHand(InteractionHand.MAIN_HAND, sidearm);
-                IGunOperator op = IGunOperator.fromLivingEntity(mob);
                 if (op != null) {
                     op.draw(() -> mob.getMainHandItem());
                 }
@@ -322,10 +332,17 @@ public class UnitWeaponFallbackGoal extends Goal {
                     }
                 }
                 if (bestSlot >= 0) {
+                    IGunOperator op = IGunOperator.fromLivingEntity(mob);
+                    if (op != null && op.getSynReloadState().getStateType().isReloading()) {
+                        op.cancelReload();
+                    }
                     ItemStack replacement = handler.getStackInSlot(bestSlot).copy();
                     handler.setStackInSlot(bestSlot, mob.getMainHandItem().copy());
                     handler.setStackInSlot(0, replacement);
                     mob.setItemSlot(EquipmentSlot.MAINHAND, replacement);
+                    if (op != null) {
+                        op.draw(() -> mob.getMainHandItem());
+                    }
                     mob.getPersistentData().putLong(NEXT_SWAP_NBT, now + 60L);
                     maybeTriggerOutOfCombatReload(mob, replacement);
                     return true;
@@ -339,11 +356,14 @@ public class UnitWeaponFallbackGoal extends Goal {
         if (data.contains(PRIMARY_NBT)) {
             ItemStack primary = ItemStack.of(data.getCompound(PRIMARY_NBT));
             if (!primary.isEmpty() && (allowDryFallback || hasUsableAmmo(mob, primary))) {
+                IGunOperator op = IGunOperator.fromLivingEntity(mob);
+                if (op != null && op.getSynReloadState().getStateType().isReloading()) {
+                    op.cancelReload();
+                }
                 ItemStack prevBackup = mob.getMainHandItem().copy();
                 data.put(SIDEARM_NBT, prevBackup.save(new CompoundTag()));
                 data.remove(PRIMARY_NBT);
                 mob.setItemInHand(InteractionHand.MAIN_HAND, primary);
-                IGunOperator op = IGunOperator.fromLivingEntity(mob);
                 if (op != null) {
                     op.draw(() -> mob.getMainHandItem());
                     maybeTriggerOutOfCombatReload(mob, primary);

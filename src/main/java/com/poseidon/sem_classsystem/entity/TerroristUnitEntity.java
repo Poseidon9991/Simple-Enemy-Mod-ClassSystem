@@ -2,6 +2,7 @@ package com.poseidon.sem_classsystem.entity;
 
 import com.poseidon.sem_classsystem.config.ClassSystemConfig;
 import com.poseidon.sem_classsystem.entity.ai.UnitWeaponFallbackGoal;
+import com.poseidon.sem_classsystem.event.NightRaidEvents;
 import com.poseidon.sem_classsystem.faction.ClassLoadouts;
 import com.poseidon.sem_classsystem.faction.WeaponClass;
 import com.poseidon.sem_classsystem.faction.WeaponClassSupport;
@@ -15,6 +16,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.DifficultyInstance;
 import net.minecraft.world.entity.Entity;
@@ -37,7 +39,6 @@ import net.nekoyuni.SimpleEnemyMod.data.UnitLoadout;
 import net.nekoyuni.SimpleEnemyMod.entity.ai.goals.VerticalAwareTargetGoal;
 import net.nekoyuni.SimpleEnemyMod.entity.ai.roles.utils.UnitRole;
 import net.nekoyuni.SimpleEnemyMod.entity.unit.AbstractUnit;
-import net.nekoyuni.SimpleEnemyMod.registry.ModSounds;
 
 import javax.annotation.Nullable;
 import java.util.List;
@@ -78,8 +79,11 @@ public class TerroristUnitEntity extends AbstractUnit {
         if (!ClassSystemConfig.terroristNaturalSpawnsEnabled()) {
             return false;
         }
-        // Surface desert patrols only — keep them out of underground caves.
+        // Surface desert patrols only — keep them out of underground caves and player bases.
         if (!level.canSeeSky(pos)) {
+            return false;
+        }
+        if (com.poseidon.sem_classsystem.world.PlayerChunkClaims.isClaimedAt(level.getLevel(), pos)) {
             return false;
         }
         return Monster.checkMonsterSpawnRules(type, level, reason, pos, random);
@@ -98,9 +102,11 @@ public class TerroristUnitEntity extends AbstractUnit {
             @Nullable SpawnGroupData spawnData,
             @Nullable CompoundTag dataTag) {
         SpawnGroupData result = super.finalizeSpawn(level, difficulty, reason, spawnData, dataTag);
-        if (reason == MobSpawnType.NATURAL || reason == MobSpawnType.CHUNK_GENERATION) {
+        if (reason == MobSpawnType.NATURAL
+                || reason == MobSpawnType.CHUNK_GENERATION
+                || reason == MobSpawnType.EVENT) {
             // AbstractUnit.finalizeSpawn marks units persistent by default; let
-            // ambient desert patrols despawn cleanly once players leave the area.
+            // ambient desert patrols and event squads despawn cleanly once players leave.
             this.naturalDespawnable = true;
         }
         return result;
@@ -108,7 +114,8 @@ public class TerroristUnitEntity extends AbstractUnit {
 
     @Override
     public boolean isPersistenceRequired() {
-        if (this.naturalDespawnable && !this.hasCustomName()) {
+        if (this.naturalDespawnable && !this.hasCustomName()
+                && !this.getPersistentData().contains(NightRaidEvents.RAID_TARGET_KEY)) {
             return false;
         }
         return super.isPersistenceRequired();
@@ -116,7 +123,9 @@ public class TerroristUnitEntity extends AbstractUnit {
 
     @Override
     public boolean removeWhenFarAway(double distanceToClosestPlayer) {
-        return this.naturalDespawnable && !this.hasCustomName();
+        return this.naturalDespawnable
+                && !this.hasCustomName()
+                && !this.getPersistentData().contains(NightRaidEvents.RAID_TARGET_KEY);
     }
 
     public static boolean isAllowedClass(@Nullable WeaponClass cls) {
@@ -420,17 +429,26 @@ public class TerroristUnitEntity extends AbstractUnit {
 
     @Override
     protected SoundEvent getCustomHurtSound() {
-        return ModSounds.SOUND_RU_UNIT_HURT.get();
+        return com.poseidon.sem_classsystem.registry.SemcsRegistries.VOICE_TERRORIST_HURT.get();
     }
 
     @Override
     protected SoundEvent getCustomDeathSound() {
-        return ModSounds.SOUND_RU_UNIT_DEATH.get();
+        return com.poseidon.sem_classsystem.registry.SemcsRegistries.VOICE_TERRORIST_DEATH.get();
     }
 
     @Override
+    @Nullable
     protected SoundEvent getCustomAlertSound() {
-        return ModSounds.SOUND_RU_UNIT_ALERT.get();
+        return com.poseidon.sem_classsystem.registry.SemcsRegistries.VOICE_TERRORIST_ALERT.get();
+    }
+
+    @Override
+    public void playSound(@Nullable SoundEvent sound, float volume, float pitch) {
+        if (sound == null) {
+            return;
+        }
+        super.playSound(sound, volume, pitch);
     }
 
     @Override

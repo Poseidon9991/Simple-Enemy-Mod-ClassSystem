@@ -42,6 +42,20 @@ public final class SemcsClientKeyHandler {
             GLFW.GLFW_KEY_N,
             "key.categories.sem_classsystem");
 
+    public static final KeyMapping KEY_TANYA_ARTILLERY = new KeyMapping(
+            "key.sem_classsystem.tanya_artillery",
+            KeyConflictContext.IN_GAME,
+            InputConstants.Type.KEYSYM,
+            GLFW.GLFW_KEY_H,
+            "key.categories.sem_classsystem");
+
+    public static final KeyMapping KEY_TANYA_BOOST = new KeyMapping(
+            "key.sem_classsystem.tanya_boost",
+            KeyConflictContext.IN_GAME,
+            InputConstants.Type.KEYSYM,
+            GLFW.GLFW_KEY_X,
+            "key.categories.sem_classsystem");
+
     public static final KeyMapping KEY_TOGGLE_NVG = new KeyMapping(
             "key.sem_classsystem.toggle_nvg",
             KeyConflictContext.IN_GAME,
@@ -59,6 +73,8 @@ public final class SemcsClientKeyHandler {
             event.register(KEY_OPEN_VEST);
             event.register(KEY_TANYA_BARRIER);
             event.register(KEY_TANYA_SPELL_BULLETS);
+            event.register(KEY_TANYA_ARTILLERY);
+            event.register(KEY_TANYA_BOOST);
             event.register(KEY_TOGGLE_NVG);
         }
     }
@@ -81,6 +97,14 @@ public final class SemcsClientKeyHandler {
             if (KEY_TANYA_SPELL_BULLETS.consumeClick()) {
                 SemcsNetwork.CHANNEL.sendToServer(
                         new PacketToggleTanyaAbility(PacketToggleTanyaAbility.ABILITY_SPELL_BULLETS));
+            }
+            if (KEY_TANYA_ARTILLERY.consumeClick()) {
+                SemcsNetwork.CHANNEL.sendToServer(
+                        new PacketToggleTanyaAbility(PacketToggleTanyaAbility.ABILITY_ARTILLERY));
+            }
+            if (KEY_TANYA_BOOST.consumeClick()) {
+                SemcsNetwork.CHANNEL.sendToServer(
+                        new PacketToggleTanyaAbility(PacketToggleTanyaAbility.ABILITY_BOOST));
             }
             if (KEY_TOGGLE_NVG.consumeClick()) {
                 if (ClientNvgState.getEquippedMode(mc.player) != NvgMode.NONE) {

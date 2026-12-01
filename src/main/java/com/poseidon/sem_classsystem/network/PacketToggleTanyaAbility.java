@@ -7,12 +7,14 @@ import net.minecraftforge.network.NetworkEvent;
 
 import java.util.function.Supplier;
 
-// Client -> Server packet: toggles Type-95 Mana Barrier or Spell Sniping
-// infusion while wearing the full Imperial Aerial Mage (Tanya) armor set.
+// Client -> Server packet: toggles Type-95 Mana Barrier, Spell Sniping,
+// or initiates the Explosion Formula enchantment while wearing the full Tanya set.
 public class PacketToggleTanyaAbility {
 
     public static final byte ABILITY_BARRIER = 0;
     public static final byte ABILITY_SPELL_BULLETS = 1;
+    public static final byte ABILITY_ARTILLERY = 2;
+    public static final byte ABILITY_BOOST = 3;
 
     private final byte ability;
 
@@ -39,6 +41,10 @@ public class PacketToggleTanyaAbility {
                 TanyaFlightEvents.toggleBarrier(player);
             } else if (msg.ability == ABILITY_SPELL_BULLETS) {
                 TanyaFlightEvents.toggleSpellBullets(player);
+            } else if (msg.ability == ABILITY_ARTILLERY) {
+                TanyaFlightEvents.tryStartArtilleryCast(player);
+            } else if (msg.ability == ABILITY_BOOST) {
+                TanyaFlightEvents.toggleBoost(player);
             }
         });
         ctx.setPacketHandled(true);

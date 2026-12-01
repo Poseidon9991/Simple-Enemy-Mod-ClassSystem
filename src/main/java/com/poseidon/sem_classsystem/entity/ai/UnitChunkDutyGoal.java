@@ -1,19 +1,26 @@
 package com.poseidon.sem_classsystem.entity.ai;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.phys.Vec3;
+import com.poseidon.sem_classsystem.event.TanyaFlightEvents;
 import com.poseidon.sem_classsystem.needs.UnitNeeds;
 import net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity;
+import net.nekoyuni.SimpleEnemyMod.entity.unit.util.SoldierState;
 
+import javax.annotation.Nullable;
 import java.util.EnumSet;
 import java.util.UUID;
 
@@ -32,14 +39,17 @@ public class UnitChunkDutyGoal extends Goal {
     public static final int DUTY_PATROL = 2;
     public static final int DUTY_ROUTE = 3;
     public static final int DUTY_POST = 4;
+    public static final int DUTY_FLY_PATROL = 5;
+    public static final int DUTY_FLY_ROUTE = 6;
 
-    private static final String TAG_DUTY = "semcs_duty";        // 0 none, 1 guard, 2 patrol, 3 route, 4 post
+    private static final String TAG_DUTY = "semcs_duty";        // 0 none, 1 guard, 2 patrol, 3 route, 4 post, 5 fly patrol, 6 fly route
     private static final String TAG_X = "semcs_duty_x";         // anchor chunk coords
     private static final String TAG_Z = "semcs_duty_z";
     private static final String TAG_DIM = "semcs_duty_dim";
     private static final String TAG_CHUNKS = "semcs_duty_chunks"; // guard/patrol region (ChunkPos.asLong)
     private static final String TAG_ROUTE = "semcs_route";      // BlockPos.asLong waypoints
     private static final String TAG_ROUTE_IDX = "semcs_route_idx";
+    private static final String TAG_FLY_WAIT_UNTIL = "semcs_fly_wait_until";
     private static final String TAG_POST = "semcs_post";        // guard-post binding (BlockPos.asLong);
                                                                 // survives duty clears so "return to post" works
 
@@ -52,6 +62,7 @@ public class UnitChunkDutyGoal extends Goal {
 
     private final PmcUnitEntity unit;
     private int waitTicks = 0;
+    private int repathTicks = 0;
     private boolean routeWalking = false;
 
     public UnitChunkDutyGoal(PmcUnitEntity unit) {
@@ -100,6 +111,148 @@ public class UnitChunkDutyGoal extends Goal {
         data.putString(TAG_DIM, dimension);
         data.putLongArray(TAG_ROUTE, route);
         data.putInt(TAG_ROUTE_IDX, 0);
+        data.remove(TAG_FLY_WAIT_UNTIL);
+    }
+
+    // FLY PATROL (auto route around claimed chunks) - mage units only (Tanya set).
+    public static void assignFlyPatrol(PmcUnitEntity unit, String dimension,
+                                       int chunkX, int chunkZ, long[] region, long[] route) {
+        if (route == null || route.length == 0) {
+            return;
+        }
+        CompoundTag data = unit.getPersistentData();
+        data.putInt(TAG_DUTY, DUTY_FLY_PATROL);
+        data.putInt(TAG_X, chunkX);
+        data.putInt(TAG_Z, chunkZ);
+        data.putString(TAG_DIM, dimension);
+        if (region == null || region.length == 0) {
+            region = new long[]{ChunkPos.asLong(chunkX, chunkZ)};
+        }
+        data.putLongArray(TAG_CHUNKS, region);
+        data.putLongArray(TAG_ROUTE, route);
+        data.putInt(TAG_ROUTE_IDX, 0);
+        data.remove(TAG_FLY_WAIT_UNTIL);
+    }
+
+    // FLY ROUTE (custom plotted aerial waypoint loop) - mage units only (Tanya set).
+    public static void assignFlyRoute(PmcUnitEntity unit, String dimension, long[] route) {
+        if (route == null || route.length == 0) {
+            return;
+        }
+        CompoundTag data = unit.getPersistentData();
+        BlockPos first = BlockPos.of(route[0]);
+        data.putInt(TAG_DUTY, DUTY_FLY_ROUTE);
+        data.putInt(TAG_X, first.getX() >> 4);
+        data.putInt(TAG_Z, first.getZ() >> 4);
+        data.putString(TAG_DIM, dimension);
+        data.putLongArray(TAG_ROUTE, route);
+        data.putInt(TAG_ROUTE_IDX, 0);
+        data.remove(TAG_CHUNKS);
+        data.remove(TAG_FLY_WAIT_UNTIL);
+    }
+
+    public static boolean isFlyDuty(int duty) {
+        return duty == DUTY_FLY_PATROL || duty == DUTY_FLY_ROUTE;
+    }
+
+    /**
+     * Returns the active aerial patrol waypoint for a mage unit on Fly Patrol / Fly Route,
+     * advancing cyclically as the unit flies over each waypoint. Returns {@code null} when
+     * not on active fly duty, missing the full Tanya set, in combat, or resting.
+     */
+    @Nullable
+    public static Vec3 currentFlyPatrolTarget(PmcUnitEntity unit) {
+        CompoundTag data = unit.getPersistentData();
+        int duty = data.getInt(TAG_DUTY);
+        if (!isFlyDuty(duty) || !TanyaFlightEvents.hasFullTanyaSet(unit)) {
+            return null;
+        }
+        if (unit.getTarget() != null && unit.getTarget().isAlive()) {
+            return null;
+        }
+        if (UnitRaidDefenseGoal.isRaidActiveFor(unit)) {
+            return null;
+        }
+        if (UnitNeeds.needsRest(unit)) {
+            return null;
+        }
+        String dim = unit.level().dimension().location().toString();
+        if (!dim.equals(data.getString(TAG_DIM))) {
+            return null;
+        }
+        long[] route = data.getLongArray(TAG_ROUTE);
+        if (route.length == 0) {
+            int cx = data.getInt(TAG_X);
+            int cz = data.getInt(TAG_Z);
+            return new Vec3((cx << 4) + 8.5D, unit.getY(), (cz << 4) + 8.5D);
+        }
+        int idx = Math.floorMod(data.getInt(TAG_ROUTE_IDX), route.length);
+        BlockPos wp = BlockPos.of(route[idx]);
+        double tx = wp.getX() + 0.5D;
+        double tz = wp.getZ() + 0.5D;
+        double dx = tx - unit.getX();
+        double dz = tz - unit.getZ();
+        if (dx * dx + dz * dz <= 20.25D) { // within 4.5 blocks horizontally
+            long now = unit.level().getGameTime();
+            long waitUntil = data.getLong(TAG_FLY_WAIT_UNTIL);
+            if (waitUntil <= 0L) {
+                data.putLong(TAG_FLY_WAIT_UNTIL, now + 18L); // brief aerial scan before banking to next leg
+            } else if (now >= waitUntil) {
+                data.remove(TAG_FLY_WAIT_UNTIL);
+                int nextIdx = (idx + 1) % route.length;
+                data.putInt(TAG_ROUTE_IDX, nextIdx);
+                wp = BlockPos.of(route[nextIdx]);
+                tx = wp.getX() + 0.5D;
+                tz = wp.getZ() + 0.5D;
+            }
+        } else if (data.contains(TAG_FLY_WAIT_UNTIL)) {
+            data.remove(TAG_FLY_WAIT_UNTIL);
+        }
+        return new Vec3(tx, wp.getY(), tz);
+    }
+
+    @Nullable
+    public static Vec3 activeDutyFlyTarget(PmcUnitEntity unit) {
+        CompoundTag data = unit.getPersistentData();
+        int duty = data.getInt(TAG_DUTY);
+        if (duty == 0 || isFlyDuty(duty)) {
+            return null;
+        }
+        String dim = unit.level().dimension().location().toString();
+        if (!dim.equals(data.getString(TAG_DIM))) {
+            return null;
+        }
+        if (duty == DUTY_POST && data.contains(TAG_POST)) {
+            BlockPos post = BlockPos.of(data.getLong(TAG_POST));
+            return Vec3.atCenterOf(post.above());
+        }
+        if (duty == DUTY_ROUTE) {
+            long[] route = data.getLongArray(TAG_ROUTE);
+            if (route.length > 0) {
+                int idx = Math.floorMod(data.getInt(TAG_ROUTE_IDX), route.length);
+                BlockPos wp = BlockPos.of(route[idx]);
+                if (unit.distanceToSqr(Vec3.atCenterOf(wp)) <= ROUTE_REACH_SQR) {
+                    idx = (idx + 1) % route.length;
+                    data.putInt(TAG_ROUTE_IDX, idx);
+                    wp = BlockPos.of(route[idx]);
+                }
+                return Vec3.atCenterOf(wp);
+            }
+        }
+        if (duty == DUTY_GUARD || duty == DUTY_PATROL) {
+            Path path = unit.getNavigation().getPath();
+            if (path != null && !path.isDone() && path.getTarget() != null) {
+                return Vec3.atBottomCenterOf(path.getTarget());
+            }
+            long[] region = dutyChunks(unit);
+            if (region.length > 0) {
+                long home = region[Math.floorMod(unit.getId(), region.length)];
+                BlockPos p = new ChunkPos(home).getWorldPosition();
+                int sy = unit.level().getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, p.getX() + 8, p.getZ() + 8);
+                return new Vec3(p.getX() + 8.5D, Math.max(unit.level().getMinBuildHeight() + 1, sy), p.getZ() + 8.5D);
+            }
+        }
+        return null;
     }
 
     public static void clear(PmcUnitEntity unit) {
@@ -111,6 +264,7 @@ public class UnitChunkDutyGoal extends Goal {
         data.remove(TAG_ROUTE);
         data.remove(TAG_ROUTE_IDX);
         data.remove(TAG_CHUNKS);
+        data.remove(TAG_FLY_WAIT_UNTIL);
         // NOTE: TAG_POST (the guard-post binding) deliberately survives -
         // a normal order clears the duty, not the post the unit belongs to.
     }
@@ -203,10 +357,10 @@ public class UnitChunkDutyGoal extends Goal {
                 continue;   // posts aren't tied to claims
             }
             boolean touches;
-            if (duty == DUTY_ROUTE) {
+            if (duty == DUTY_ROUTE || duty == DUTY_FLY_ROUTE) {
                 touches = routeTouchesChunk(data.getLongArray(TAG_ROUTE), chunkKey);
             } else {
-                // Region duty: any chunk of the merged patch unclaimed frees
+                // Region duty (guard/patrol/fly-patrol): any chunk of the merged patch unclaimed frees
                 // the unit - its territory just changed shape under it.
                 touches = data.getInt(TAG_X) == chunkX && data.getInt(TAG_Z) == chunkZ;
                 if (!touches) {
@@ -216,6 +370,9 @@ public class UnitChunkDutyGoal extends Goal {
                             break;
                         }
                     }
+                }
+                if (!touches && duty == DUTY_FLY_PATROL) {
+                    touches = routeTouchesChunk(data.getLongArray(TAG_ROUTE), chunkKey);
                 }
             }
             if (touches) {
@@ -240,7 +397,13 @@ public class UnitChunkDutyGoal extends Goal {
     public boolean canUse() {
         CompoundTag data = this.unit.getPersistentData();
         int duty = data.getInt(TAG_DUTY);
-        if (duty == 0 || this.unit.level().isClientSide) {
+        // Fly duties are piloted in midair by TanyaFlightEvents - never walk them on the ground.
+        if (duty == 0 || isFlyDuty(duty) || this.unit.level().isClientSide) {
+            return false;
+        }
+        // Pause all routine duties (including Guard Post) while rallying to defend a raid;
+        // once the raid ends this goal resumes automatically and walks units back to post.
+        if (UnitRaidDefenseGoal.isRaidActiveFor(this.unit)) {
             return false;
         }
         // A posted guard NEVER yields movement, even in combat: it holds
@@ -269,6 +432,7 @@ public class UnitChunkDutyGoal extends Goal {
     @Override
     public void stop() {
         this.routeWalking = false;
+        this.repathTicks = 0;
     }
 
     @Override
@@ -283,16 +447,30 @@ public class UnitChunkDutyGoal extends Goal {
 
         if (mode == DUTY_POST) {
             // Guard post: hard 2-block tether - in or out of combat the unit
-            // always returns to the block. It can still aim and shoot while
-            // standing on it (the gun goal only needs LOOK).
+            // always returns to the block. Release any leftover cover locks
+            // from combat and hop in 24-block legs when returning from far away.
             BlockPos post = BlockPos.of(data.getLong(TAG_POST));
             Vec3 centre = Vec3.atCenterOf(post.above());
-            if (this.unit.distanceToSqr(centre) > 4.0D) {
-                if (this.unit.getNavigation().isDone()) {
-                    this.unit.getNavigation().moveTo(centre.x, centre.y, centre.z, 1.0D);
+            double distSq = this.unit.distanceToSqr(centre);
+            if (distSq > 4.0D) {
+                if (this.unit.isMovementLockedByManager()) {
+                    this.unit.releaseMovementLock();
+                }
+                if (this.unit.isFlankingActive()) {
+                    this.unit.setFlankingActive(false);
+                }
+                SoldierState st = this.unit.getSoldierState();
+                if (st == SoldierState.SEEK_COVER || st == SoldierState.HOLD_COVER) {
+                    this.unit.setSoldierState(this.unit.getTarget() != null
+                            ? SoldierState.TACTICAL_MOV : SoldierState.IDLE);
+                }
+                if (--this.repathTicks <= 0 || this.unit.getNavigation().isDone()) {
+                    this.repathTicks = 16;
+                    moveToTargetWithHops(post, centre, 1.05D);
                 }
             } else if (!this.unit.getNavigation().isDone()) {
                 this.unit.getNavigation().stop();
+                this.repathTicks = 0;
             }
             return;
         }
@@ -310,11 +488,16 @@ public class UnitChunkDutyGoal extends Goal {
             // entity id, so a squad spreads across the territory instead of
             // stacking on one centre. ~2 blocks of slack.
             long home = region[Math.floorMod(this.unit.getId(), region.length)];
-            Vec3 centre = Vec3.atCenterOf(new ChunkPos(home)
-                    .getWorldPosition().atY((int) this.unit.getY()));
-            if (this.unit.distanceToSqr(centre) > 4.0D
-                    && this.unit.getNavigation().isDone()) {
-                this.unit.getNavigation().moveTo(centre.x, centre.y, centre.z, 0.9D);
+            BlockPos base = new ChunkPos(home).getWorldPosition();
+            int sy = this.unit.level().getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+                    base.getX() + 8, base.getZ() + 8);
+            Vec3 centre = new Vec3(base.getX() + 8.5D, sy, base.getZ() + 8.5D);
+            double distSq = this.unit.distanceToSqr(centre);
+            if (distSq > 6.25D) {
+                if (--this.repathTicks <= 0 || this.unit.getNavigation().isDone()) {
+                    this.repathTicks = 20;
+                    moveToCoordWithHops(centre.x, centre.y, centre.z, 0.95D);
+                }
             }
             return;
         }
@@ -330,12 +513,51 @@ public class UnitChunkDutyGoal extends Goal {
         }
         var random = this.unit.getRandom();
         long pick = region[random.nextInt(region.length)];
-        Vec3 centre = Vec3.atCenterOf(new ChunkPos(pick)
-                .getWorldPosition().atY((int) this.unit.getY()));
-        double tx = centre.x + (random.nextDouble() - 0.5D) * 2.0D * PATROL_RADIUS;
-        double tz = centre.z + (random.nextDouble() - 0.5D) * 2.0D * PATROL_RADIUS;
-        this.unit.getNavigation().moveTo(tx, centre.y, tz, 0.8D);
+        BlockPos base = new ChunkPos(pick).getWorldPosition();
+        double tx = base.getX() + 8.5D + (random.nextDouble() - 0.5D) * 2.0D * PATROL_RADIUS;
+        double tz = base.getZ() + 8.5D + (random.nextDouble() - 0.5D) * 2.0D * PATROL_RADIUS;
+        int sy = this.unit.level().getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+                Mth.floor(tx), Mth.floor(tz));
+        moveToCoordWithHops(tx, sy, tz, 0.85D);
         this.waitTicks = WAIT_MIN + random.nextInt(WAIT_SPAN);
+    }
+
+    private void moveToTargetWithHops(BlockPos post, Vec3 centre, double speed) {
+        double distSq = this.unit.distanceToSqr(centre);
+        if (distSq > 24.0D * 24.0D) {
+            moveToCoordWithHops(centre.x, centre.y, centre.z, speed);
+            return;
+        }
+        if (this.unit.getNavigation().moveTo(centre.x, centre.y, centre.z, speed)) {
+            return;
+        }
+        // Fallback if top of post block isn't directly steppable from this side:
+        // try post height, then passable adjacent tiles so the guard walks right up to it.
+        if (this.unit.getNavigation().moveTo(post.getX() + 0.5D, post.getY(), post.getZ() + 0.5D, speed)) {
+            return;
+        }
+        for (Direction dir : Direction.Plane.HORIZONTAL) {
+            BlockPos adj = post.relative(dir);
+            if (this.unit.getNavigation().moveTo(adj.getX() + 0.5D, adj.getY(), adj.getZ() + 0.5D, speed)) {
+                return;
+            }
+        }
+    }
+
+    private void moveToCoordWithHops(double tx, double ty, double tz, double speed) {
+        double dx = tx - this.unit.getX();
+        double dz = tz - this.unit.getZ();
+        double distH = Math.sqrt(dx * dx + dz * dz);
+        if (distH > 26.0D) {
+            double wx = this.unit.getX() + (dx / distH) * 24.0D;
+            double wz = this.unit.getZ() + (dz / distH) * 24.0D;
+            int wy = this.unit.level().getHeight(
+                    Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+                    Mth.floor(wx), Mth.floor(wz));
+            this.unit.getNavigation().moveTo(wx, wy, wz, speed);
+        } else {
+            this.unit.getNavigation().moveTo(tx, ty, tz, speed);
+        }
     }
 
     // ROUTE: walk the current waypoint, dwell 20-60 ticks, advance cyclically.
@@ -353,15 +575,19 @@ public class UnitChunkDutyGoal extends Goal {
         }
         int idx = Math.floorMod(data.getInt(TAG_ROUTE_IDX), route.length);
         BlockPos wp = BlockPos.of(route[idx]);
+        double distSq = this.unit.distanceToSqr(Vec3.atCenterOf(wp));
 
         if (this.routeWalking) {
             if (!this.unit.getNavigation().isDone()) {
                 return;
             }
+            if (distSq > 26.0D * 26.0D) {
+                moveToCoordWithHops(wp.getX() + 0.5D, wp.getY(), wp.getZ() + 0.5D, 0.95D);
+                return;
+            }
             this.routeWalking = false;
-        } else if (this.unit.distanceToSqr(Vec3.atCenterOf(wp)) > ROUTE_REACH_SQR) {
-            this.unit.getNavigation().moveTo(
-                    wp.getX() + 0.5D, wp.getY(), wp.getZ() + 0.5D, 0.9D);
+        } else if (distSq > ROUTE_REACH_SQR) {
+            moveToCoordWithHops(wp.getX() + 0.5D, wp.getY(), wp.getZ() + 0.5D, 0.95D);
             this.routeWalking = true;
             return;
         }

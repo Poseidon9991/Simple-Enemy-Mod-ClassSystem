@@ -308,9 +308,10 @@ public final class UnitProceduralPoses {
             } else {
                 applyOneHandedComboSwing(swing, combo, body, rightArm, leftArm);
             }
-            if (crouchBlend > 0.001F) {
+            if (crouchBlend > 0.001F && TanyaFlightAnim.get(living).flightBlend < 0.5F) {
                 applyMeleeWatchCrouch(crouchBlend, body, head, rightArm, leftArm, rightLeg, leftLeg);
             }
+            applyUnitFlightPose(living, ageInTicks, true, unit, head, body, rightArm, leftArm, rightLeg, leftLeg);
             return;
         }
 
@@ -356,9 +357,10 @@ public final class UnitProceduralPoses {
             leftArm.zRot = Mth.lerp(combatBlend, patrolLz, guardLz);
         }
 
-        if (crouchBlend > 0.001F) {
+        if (crouchBlend > 0.001F && TanyaFlightAnim.get(living).flightBlend < 0.5F) {
             applyMeleeWatchCrouch(crouchBlend, body, head, rightArm, leftArm, rightLeg, leftLeg);
         }
+        applyUnitFlightPose(living, ageInTicks, false, unit, head, body, rightArm, leftArm, rightLeg, leftLeg);
     }
 
     private static void applyMeleeWatchCrouch(float c, ModelPart body, ModelPart head,
@@ -932,5 +934,62 @@ public final class UnitProceduralPoses {
         rightArm.z += 1.1F * c;
         leftArm.y += 3.0F * c;
         leftArm.z += 1.1F * c;
+    }
+
+    // -------------------------------------------------------------------
+    // Type-95 Aerial Mage flight pose for SEM / VDF units
+    // -------------------------------------------------------------------
+    public static void applyUnitFlightPose(LivingEntity living, float ageInTicks, boolean armsOccupied,
+                                           ModelPart unit, ModelPart head, ModelPart body,
+                                           ModelPart rightArm, ModelPart leftArm,
+                                           ModelPart rightLeg, ModelPart leftLeg) {
+        TanyaFlightAnim.State s = TanyaFlightAnim.update(living, ageInTicks);
+        float fb = s.flightBlend;
+        if (fb <= 0.001F) {
+            return;
+        }
+        float sp = s.speedBlend;
+        float pitchRad = TanyaFlightAnim.forwardPitchDeg(s) * Mth.DEG_TO_RAD;
+        float flutter = Mth.sin(ageInTicks * 0.16F) * 0.06F;
+
+        // Replace ground walk bob with calm aerial float
+        unit.y = Mth.lerp(fb, unit.y, -Mth.sin(ageInTicks * 0.14F) * 0.30F * (1.0F - 0.5F * sp));
+        unit.zRot = Mth.lerp(fb, unit.zRot, 0.0F);
+
+        // Counter-pitch head so the unit looks straight at its target while leaning forward
+        head.xRot -= pitchRad * 0.72F;
+
+        // Legs: poised aerial hover knee-tuck -> fast cruise trail (UnitModel coords: leg Y=6.0, Z=1.0616)
+        float targetRRotX = Mth.lerp(sp, 0.22F + flutter, 0.44F + flutter);
+        float targetLRotX = Mth.lerp(sp, -0.34F - flutter * 0.6F, 0.26F - flutter * 0.8F);
+        float targetLY = Mth.lerp(sp, 5.05F, 5.75F);
+        float targetLZ = Mth.lerp(sp, -0.30F, 0.85F);
+        float targetRY = 6.0F;
+        float targetRZ = Mth.lerp(sp, 1.18F, 1.35F);
+
+        rightLeg.xRot = Mth.lerp(fb, rightLeg.xRot, targetRRotX);
+        leftLeg.xRot = Mth.lerp(fb, leftLeg.xRot, targetLRotX);
+        rightLeg.yRot = Mth.lerp(fb, rightLeg.yRot, 0.0F);
+        leftLeg.yRot = Mth.lerp(fb, leftLeg.yRot, 0.0F);
+        rightLeg.zRot = Mth.lerp(fb, rightLeg.zRot, 0.07F);
+        leftLeg.zRot = Mth.lerp(fb, leftLeg.zRot, -0.07F);
+        rightLeg.y = Mth.lerp(fb, rightLeg.y, targetRY);
+        rightLeg.z = Mth.lerp(fb, rightLeg.z, targetRZ);
+        leftLeg.y = Mth.lerp(fb, leftLeg.y, targetLY);
+        leftLeg.z = Mth.lerp(fb, leftLeg.z, targetLZ);
+
+        if (armsOccupied) {
+            // Keep aimed gun / active swing pointed horizontally at target while torso leans
+            rightArm.xRot -= pitchRad * 0.72F;
+            leftArm.xRot -= pitchRad * 0.72F;
+        } else {
+            float sway = Mth.sin(ageInTicks * 0.12F) * 0.05F;
+            float targetArmX = 0.18F + sp * 0.42F + sway;
+            float targetArmZ = 0.24F + sp * 0.08F;
+            rightArm.xRot = Mth.lerp(fb, rightArm.xRot, targetArmX);
+            leftArm.xRot = Mth.lerp(fb, leftArm.xRot, targetArmX - sway * 0.5F);
+            rightArm.zRot = Mth.lerp(fb, rightArm.zRot, targetArmZ);
+            leftArm.zRot = Mth.lerp(fb, leftArm.zRot, -targetArmZ);
+        }
     }
 }

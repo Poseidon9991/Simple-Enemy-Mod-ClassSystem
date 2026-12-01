@@ -182,6 +182,59 @@ public abstract class MixinAbstractUnit implements IClassifiedUnit {
             return;
         }
 
+        // Part 0: Designated Attack Target order (from Xaero World Map right-click or designator)
+        // Ensures long-range targets (>32 blocks) are actively hunted via 24-block hops instead of stalling.
+        if (self instanceof PmcUnitEntity pmc
+                && pmc.getOrder() == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.ATTACK_THAT_TARGET) {
+            int tid = pmc.getAttackTargetId();
+            net.minecraft.world.entity.Entity raw = tid >= 0 ? self.level().getEntity(tid) : null;
+            if (raw instanceof LivingEntity orderTarget && orderTarget.isAlive()
+                    && !orderTarget.isSpectator() && orderTarget != self) {
+                if (self.isSleeping()) {
+                    self.stopSleeping();
+                }
+                if (self.getTarget() != orderTarget) {
+                    self.setTarget(orderTarget);
+                    self.getEntityData().set(AbstractUnit.IS_IN_COMBAT, true);
+                }
+                WeaponClass wcls = WeaponClassSupport.getEffective(self);
+                double engageR = (wcls == WeaponClass.SNIPER) ? 56.0D
+                        : (wcls == WeaponClass.SHOTGUN ? 11.0D
+                        : (wcls == WeaponClass.SMG || wcls == WeaponClass.PISTOL ? 18.0D : 24.0D));
+                double distSq = self.distanceToSqr(orderTarget);
+                boolean sees = self.getSensing().hasLineOfSight(orderTarget);
+                if (distSq > engageR * engageR || !sees) {
+                    if (self.isMovementLockedByManager() && distSq > 144.0D) {
+                        self.releaseMovementLock();
+                    }
+                    SoldierState st = self.getSoldierState();
+                    if ((st == SoldierState.SEEK_COVER || st == SoldierState.HOLD_COVER)
+                            && self.getHealth() > self.getMaxHealth() * 0.30F) {
+                        self.setSoldierState(SoldierState.TACTICAL_MOV);
+                    }
+                    if ((self.tickCount + self.getId()) % 20 == 0 || self.getNavigation().isDone()) {
+                        double dist = Math.sqrt(distSq);
+                        if (dist > 26.0D) {
+                            double dx = (orderTarget.getX() - self.getX()) / dist;
+                            double dz = (orderTarget.getZ() - self.getZ()) / dist;
+                            double wx = self.getX() + dx * 24.0D;
+                            double wz = self.getZ() + dz * 24.0D;
+                            int wy = self.level().getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+                                    (int) Math.floor(wx), (int) Math.floor(wz));
+                            self.getNavigation().moveTo(wx, wy, wz, 1.18D);
+                        } else {
+                            self.getNavigation().moveTo(orderTarget, 1.18D);
+                        }
+                    }
+                }
+            } else {
+                // Target neutralized or gone: cleanly stand down to FREE_FIRE
+                pmc.setAttackTargetId(-1);
+                pmc.setOrder(net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FREE_FIRE);
+            }
+            return;
+        }
+
         // Part A: Night Raid Focus
         CompoundTag pdata = self.getPersistentData();
         if (pdata.contains(NightRaidEvents.RAID_UNTIL_KEY)) {

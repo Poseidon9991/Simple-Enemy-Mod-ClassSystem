@@ -2,6 +2,7 @@
 package com.poseidon.sem_classsystem.network;
 
 import com.poseidon.sem_classsystem.entity.ai.UnitChunkDutyGoal;
+import com.poseidon.sem_classsystem.event.TanyaFlightEvents;
 import com.poseidon.sem_classsystem.world.PlayerChunkClaims;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
@@ -27,11 +28,17 @@ public class PacketAssignRoute {
     private final List<Integer> unitIds;
     private final String dimension;
     private final long[] waypoints;      // BlockPos.asLong each
+    private final boolean flyPatrol;
 
     public PacketAssignRoute(List<Integer> unitIds, String dimension, long[] waypoints) {
+        this(unitIds, dimension, waypoints, false);
+    }
+
+    public PacketAssignRoute(List<Integer> unitIds, String dimension, long[] waypoints, boolean flyPatrol) {
         this.unitIds = unitIds;
         this.dimension = dimension;
         this.waypoints = waypoints;
+        this.flyPatrol = flyPatrol;
     }
 
     public static void encode(PacketAssignRoute msg, FriendlyByteBuf buf) {
@@ -44,6 +51,7 @@ public class PacketAssignRoute {
         for (long wp : msg.waypoints) {
             buf.writeLong(wp);
         }
+        buf.writeBoolean(msg.flyPatrol);
     }
 
     // Client-supplied counts size allocations below - cap them before use so
@@ -68,7 +76,8 @@ public class PacketAssignRoute {
         for (int i = 0; i < wpCount; i++) {
             waypoints[i] = buf.readLong();
         }
-        return new PacketAssignRoute(ids, dim, waypoints);
+        boolean fly = buf.isReadable() && buf.readBoolean();
+        return new PacketAssignRoute(ids, dim, waypoints, fly);
     }
 
     public static void handle(PacketAssignRoute msg, Supplier<NetworkEvent.Context> ctx) {
@@ -95,21 +104,36 @@ public class PacketAssignRoute {
             }
 
             int assigned = 0;
+            int skippedNonMage = 0;
             for (int entityId : msg.unitIds) {
                 Entity e = level.getEntity(entityId);
                 if (!(e instanceof PmcUnitEntity unit) || !unit.isOwnedBy(sender)) {
+                    continue;
+                }
+                if (msg.flyPatrol && !TanyaFlightEvents.hasFullTanyaSet(unit)) {
+                    skippedNonMage++;
                     continue;
                 }
                 unit.setTarget(null);
                 unit.releaseMovementLock();
                 unit.setOrder(OrderType.HOLD_POSITION);   // also clears stale duty via mixin
                 unit.resetCommanderGoalCooldown();
-                UnitChunkDutyGoal.assignRoute(unit, dim, msg.waypoints);
+                if (msg.flyPatrol) {
+                    UnitChunkDutyGoal.assignFlyRoute(unit, dim, msg.waypoints);
+                } else {
+                    UnitChunkDutyGoal.assignRoute(unit, dim, msg.waypoints);
+                }
                 assigned++;
             }
+            if (msg.flyPatrol && assigned == 0) {
+                sender.displayClientMessage(Component.literal(
+                        "§cFly Patrol route requires units wearing full Imperial Aerial Mage (Tanya) armor."), true);
+                return;
+            }
+            String extra = skippedNonMage > 0 ? " (" + skippedNonMage + " non-mage skipped)" : "";
             sender.displayClientMessage(Component.literal(
-                    "§aRoute assigned: " + assigned + " unit(s), "
-                            + msg.waypoints.length + " waypoint(s)"), true);
+                    (msg.flyPatrol ? "§bFly Patrol route assigned: " : "§aRoute assigned: ")
+                            + assigned + " unit(s), " + msg.waypoints.length + " waypoint(s)" + extra), true);
         });
         ctx.get().setPacketHandled(true);
     }

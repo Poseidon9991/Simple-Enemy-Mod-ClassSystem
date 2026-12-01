@@ -25,6 +25,7 @@ import com.poseidon.sem_classsystem.item.FieldTabletItem;
 import com.poseidon.sem_classsystem.item.LaserDesignatorItem;
 import com.poseidon.sem_classsystem.item.SemcsCurioItem;
 import com.poseidon.sem_classsystem.item.SquadWhistleItem;
+import com.poseidon.sem_classsystem.item.TanyaBlastOrderItem;
 import com.poseidon.sem_classsystem.menu.ArmorPlateMenu;
 import com.poseidon.sem_classsystem.menu.ArmorerBenchMenu;
 import com.poseidon.sem_classsystem.menu.MedicalStationMenu;
@@ -107,22 +108,40 @@ public final class SemcsRegistries {
     public static final DeferredRegister<SoundEvent> SOUND_EVENTS =
             DeferredRegister.create(ForgeRegistries.SOUND_EVENTS, SemClassSystem.MODID);
 
-    // Faction voice sets for owned units. sounds.json maps each event to its
-    // audio files - currently borrowing SEM's us_unit clips as placeholders;
-    // drop real .ogg files into assets/sem_classsystem/sounds/entity/ and
-    // repoint sounds.json to swap voices without touching code.
+    // Faction voice sets (Gemini 2.5 TTS + SEM outdoor polish)
     public static final RegistryObject<SoundEvent> VOICE_PMC_ALERT =
             SOUND_EVENTS.register("voice_pmc_alert", () -> SoundEvent.createVariableRangeEvent(
                     ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_pmc_alert")));
     public static final RegistryObject<SoundEvent> VOICE_PMC_WARNING =
             SOUND_EVENTS.register("voice_pmc_warning", () -> SoundEvent.createVariableRangeEvent(
                     ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_pmc_warning")));
+    public static final RegistryObject<SoundEvent> VOICE_PMC_HURT =
+            SOUND_EVENTS.register("voice_pmc_hurt", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_pmc_hurt")));
+    public static final RegistryObject<SoundEvent> VOICE_PMC_DEATH =
+            SOUND_EVENTS.register("voice_pmc_death", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_pmc_death")));
     public static final RegistryObject<SoundEvent> VOICE_BHQ_ALERT =
             SOUND_EVENTS.register("voice_bhq_alert", () -> SoundEvent.createVariableRangeEvent(
                     ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_bhq_alert")));
     public static final RegistryObject<SoundEvent> VOICE_BHQ_WARNING =
             SOUND_EVENTS.register("voice_bhq_warning", () -> SoundEvent.createVariableRangeEvent(
                     ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_bhq_warning")));
+    public static final RegistryObject<SoundEvent> VOICE_BHQ_HURT =
+            SOUND_EVENTS.register("voice_bhq_hurt", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_bhq_hurt")));
+    public static final RegistryObject<SoundEvent> VOICE_BHQ_DEATH =
+            SOUND_EVENTS.register("voice_bhq_death", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_bhq_death")));
+    public static final RegistryObject<SoundEvent> VOICE_TERRORIST_ALERT =
+            SOUND_EVENTS.register("voice_terrorist_alert", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_terrorist_alert")));
+    public static final RegistryObject<SoundEvent> VOICE_TERRORIST_HURT =
+            SOUND_EVENTS.register("voice_terrorist_hurt", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_terrorist_hurt")));
+    public static final RegistryObject<SoundEvent> VOICE_TERRORIST_DEATH =
+            SOUND_EVENTS.register("voice_terrorist_death", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_terrorist_death")));
 
     // Imperial Aerial Mage (Tanya / Type-95) magic combat SFX
     public static final RegistryObject<SoundEvent> TANYA_BARRIER_DEPLOY =
@@ -143,6 +162,27 @@ public final class SemcsRegistries {
     public static final RegistryObject<SoundEvent> TANYA_FLIGHT_ACTIVATE =
             SOUND_EVENTS.register("tanya_flight_activate", () -> SoundEvent.createVariableRangeEvent(
                     ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "tanya_flight_activate")));
+    public static final RegistryObject<SoundEvent> TANYA_FLIGHT_LOOP =
+            SOUND_EVENTS.register("tanya_flight_loop", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "tanya_flight_loop")));
+    public static final RegistryObject<SoundEvent> TANYA_FLIGHT_BOOST =
+            SOUND_EVENTS.register("tanya_flight_boost", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "tanya_flight_boost")));
+    public static final RegistryObject<SoundEvent> TANYA_ARTILLERY_CHARGE_START =
+            SOUND_EVENTS.register("tanya_artillery_charge_start", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "tanya_artillery_charge_start")));
+    public static final RegistryObject<SoundEvent> TANYA_ARTILLERY_CHARGE_PULSE =
+            SOUND_EVENTS.register("tanya_artillery_charge_pulse", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "tanya_artillery_charge_pulse")));
+    public static final RegistryObject<SoundEvent> TANYA_ARTILLERY_ARMED =
+            SOUND_EVENTS.register("tanya_artillery_armed", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "tanya_artillery_armed")));
+    public static final RegistryObject<SoundEvent> TANYA_ARTILLERY_FIRE =
+            SOUND_EVENTS.register("tanya_artillery_fire", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "tanya_artillery_fire")));
+    public static final RegistryObject<SoundEvent> TANYA_ARTILLERY_EXPLOSION =
+            SOUND_EVENTS.register("tanya_artillery_explosion", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "tanya_artillery_explosion")));
 
     // ---- custom particles ---------------------------------------------------
     // Zero-dependency unit VFX (see client/particle + event/UnitEffectsEvents).
@@ -571,6 +611,9 @@ public final class SemcsRegistries {
             () -> new BhqArmorItem("tanya_pants", ArmorItem.Type.LEGGINGS));
     public static final RegistryObject<Item> TANYA_BOOTS = ITEMS.register("tanya_boots",
             () -> new BhqArmorItem("tanya_boots", ArmorItem.Type.BOOTS));
+    public static final RegistryObject<Item> TANYA_BLAST_ORDER = ITEMS.register("tanya_blast_order",
+            () -> new TanyaBlastOrderItem(new Item.Properties().stacksTo(16)
+                    .rarity(net.minecraft.world.item.Rarity.RARE)));
 
     // Spawn egg uses SEM's RoleSpawnEggItem so eggs spawn with the same
     // FRIENDLY_DEFAULT role SEM's own PMC egg assigns.
@@ -722,6 +765,7 @@ public final class SemcsRegistries {
                         output.accept(TANYA_VEST.get());
                         output.accept(TANYA_PANTS.get());
                         output.accept(TANYA_BOOTS.get());
+                        output.accept(TANYA_BLAST_ORDER.get());
                         output.accept(SQUAD_WHISTLE.get());
                         output.accept(LASER_DESIGNATOR.get());
                         output.accept(FIELD_TABLET.get());
@@ -792,6 +836,8 @@ public final class SemcsRegistries {
                 if (ModList.get().isLoaded("curios")) {
                     com.poseidon.sem_classsystem.compat.SemcsCurios.register();
                 }
+                net.nekoyuni.SimpleEnemyMod.procedural.events.DynamicEventManager.registerEvent(
+                        new com.poseidon.sem_classsystem.event.TerroristPatrolEvent());
             });
         }
 

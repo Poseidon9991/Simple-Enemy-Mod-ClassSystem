@@ -1,0 +1,15 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "com.poseidon.sem_classsystem.mixin.client",
+  "plugin": "com.poseidon.sem_classsystem.mixin.XaeroMinimapMixinPlugin",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "sem_classsystem.refmap.json",
+  "mixins": [],
+  "client": [
+    "MixinSemcsMinimapHighlighters"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

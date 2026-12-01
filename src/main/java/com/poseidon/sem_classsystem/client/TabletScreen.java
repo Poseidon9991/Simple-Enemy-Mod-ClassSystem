@@ -1283,6 +1283,8 @@ public class TabletScreen extends Screen {
             case UnitChunkDutyGoal.DUTY_PATROL -> "Patrol";
             case UnitChunkDutyGoal.DUTY_ROUTE -> "Route";
             case UnitChunkDutyGoal.DUTY_POST -> "On Post";
+            case UnitChunkDutyGoal.DUTY_FLY_PATROL -> "Fly Patrol";
+            case UnitChunkDutyGoal.DUTY_FLY_ROUTE -> "Fly Route";
             default -> orderLabel(m.orderOrd());
         };
     }

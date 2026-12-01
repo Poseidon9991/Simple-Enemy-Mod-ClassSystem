@@ -3,6 +3,7 @@
 // only exist on the client, so this must never load on a server.
 package com.poseidon.sem_classsystem.mixin;
 
+import com.poseidon.sem_classsystem.client.TanyaFlightAnim;
 import com.poseidon.sem_classsystem.client.UnitProceduralAnimState;
 import com.poseidon.sem_classsystem.client.UnitProceduralPoses;
 import com.poseidon.sem_classsystem.entity.ai.UnitMeleeAttackGoal;
@@ -87,10 +88,34 @@ public abstract class MixinUnitModelCrouch {
 
     @ModifyArg(
         method = "setupAnim",
-        at = @At(value = "INVOKE", target = "Lnet/minecraft/client/model/HierarchicalModel;animate(Lnet/minecraft/world/entity/AnimationState;Lnet/minecraft/client/animation/AnimationDefinition;FF)V"),
-        index = 3
+        at = @At(
+            value = "INVOKE",
+            target = "m_233385_(Lnet/minecraft/world/entity/AnimationState;Lnet/minecraft/client/animation/AnimationDefinition;FF)V",
+            remap = false
+        ),
+        index = 3,
+        require = 0
     )
-    private float semcs$scaleWalkSpeed(float originalSpeed) {
+    private float semcs$scaleWalkSpeedProd(float originalSpeed) {
+        return semcs$computeScaledWalkSpeed(originalSpeed);
+    }
+
+    @ModifyArg(
+        method = "setupAnim",
+        at = @At(
+            value = "INVOKE",
+            target = "animate(Lnet/minecraft/world/entity/AnimationState;Lnet/minecraft/client/animation/AnimationDefinition;FF)V",
+            remap = false
+        ),
+        index = 3,
+        require = 0
+    )
+    private float semcs$scaleWalkSpeedDev(float originalSpeed) {
+        return semcs$computeScaledWalkSpeed(originalSpeed);
+    }
+
+    @Unique
+    private float semcs$computeScaledWalkSpeed(float originalSpeed) {
         UnitProceduralAnimState animState = this.semcs$currentAnimState;
         if (animState != null) {
             float ratio = animState.locomotionSpeedRatio();
@@ -141,32 +166,38 @@ public abstract class MixinUnitModelCrouch {
         UnitProceduralPoses.applyUseItem(animState, ageInTicks,
                 this.head, this.rightArm, this.leftArm);
 
-        // 4. Prone firing stance (smoothly blended when Pose.SWIMMING is active).
-        // MixinUnitRenderProne tilts the whole PoseStack forward by -82 deg onto
-        // the belly; here we counter-pitch the head and arms up so the unit
-        // props on its elbows and aims straight forward instead of into the floor.
-        float prone = animState.smoothProneBlend();
-        if (prone > 0.001F) {
-            UnitProceduralPoses.applyPronePose(prone, this.head,
-                    this.rightArm, this.leftArm, this.rightLeg, this.leftLeg);
-            if (prone > 0.5F) {
-                return;
+        // 4. Type-95 Aerial Mage flight animation (overrides ground crouch/prone while airborne)
+        TanyaFlightAnim.State flightState = TanyaFlightAnim.update(living, ageInTicks);
+        float flightBlend = flightState.flightBlend;
+        if (flightBlend < 0.5F) {
+            // 5. Prone firing stance (smoothly blended when Pose.SWIMMING is active).
+            float prone = animState.smoothProneBlend() * (1.0F - flightBlend);
+            if (prone > 0.001F) {
+                UnitProceduralPoses.applyPronePose(prone, this.head,
+                        this.rightArm, this.leftArm, this.rightLeg, this.leftLeg);
+                if (prone > 0.5F) {
+                    return;
+                }
+            }
+
+            // 6. Smoothly blended class crouch/kneel stances (no 1-frame snap)
+            float crouch = animState.smoothCrouchBlend() * (1.0F - prone) * (1.0F - flightBlend);
+            if (crouch > 0.001F) {
+                WeaponClass cls = WeaponClassSupport.getEffective(living);
+                if (cls == null) cls = WeaponClass.RIFLE;
+
+                UnitProceduralPoses.applyCrouchStance(crouch, cls, this.body, this.head,
+                        this.rightArm, this.leftArm, this.rightLeg, this.leftLeg);
+                UnitProceduralPoses.applyUseItem(animState, ageInTicks,
+                        this.head, this.rightArm, this.leftArm);
             }
         }
 
-        // 5. Smoothly blended class crouch/kneel stances (no 1-frame snap)
-        float crouch = animState.smoothCrouchBlend() * (1.0F - prone);
-        if (crouch > 0.001F) {
-            // Resolve the effective class from the entity (including sidearm pistols).
-            WeaponClass cls = WeaponClassSupport.getEffective(living);
-            if (cls == null) cls = WeaponClass.RIFLE; // safe default
-
-            UnitProceduralPoses.applyCrouchStance(crouch, cls, this.body, this.head,
+        if (flightBlend > 0.001F) {
+            boolean holdsGun = main.getItem() instanceof GunItemDataAccessor;
+            UnitProceduralPoses.applyUnitFlightPose(living, ageInTicks, holdsGun,
+                    this.unit, this.head, this.body,
                     this.rightArm, this.leftArm, this.rightLeg, this.leftLeg);
-            // Re-apply use-item arm rotations after crouch shoulder offsets so
-            // a kneeling Medic's two-handed triage animation is never overwritten.
-            UnitProceduralPoses.applyUseItem(animState, ageInTicks,
-                    this.head, this.rightArm, this.leftArm);
         }
     }
 }

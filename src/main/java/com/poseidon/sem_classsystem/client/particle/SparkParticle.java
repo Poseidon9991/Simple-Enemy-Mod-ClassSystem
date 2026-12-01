@@ -22,7 +22,7 @@ public class SparkParticle extends TextureSheetParticle {
         this.lifetime = 4 + this.random.nextInt(5);
         this.gravity = 0.6F;
         this.quadSize = 0.05F + this.random.nextFloat() * 0.05F;
-        this.hasPhysics = true;
+        this.hasPhysics = false;
         this.friction = 0.75F;
         this.rCol = 1.0F;
         this.gCol = 0.85F;

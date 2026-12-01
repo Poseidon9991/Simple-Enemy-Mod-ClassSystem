@@ -27,12 +27,21 @@ public final class RoutePlot {
     private static List<Integer> units = List.of();
     private static String dimension = "";
     private static boolean armed;
+    private static boolean flyMode;
 
     private RoutePlot() {
     }
 
     // Enter plotting for the current selection. No selection, no mode.
     public static boolean arm(String mapDimension) {
+        return armInternal(mapDimension, false);
+    }
+
+    public static boolean armFly(String mapDimension) {
+        return armInternal(mapDimension, true);
+    }
+
+    private static boolean armInternal(String mapDimension, boolean fly) {
         List<Integer> sel = new ArrayList<>(UnitMarkerStore.selectedUnitIds());
         if (sel.isEmpty()) {
             return false;
@@ -41,11 +50,16 @@ public final class RoutePlot {
         dimension = mapDimension;
         NODES.clear();
         armed = true;
+        flyMode = fly;
         return true;
     }
 
     public static boolean armed() {
         return armed;
+    }
+
+    public static boolean isFlyMode() {
+        return flyMode;
     }
 
     public static List<BlockPos> nodes() {
@@ -83,6 +97,7 @@ public final class RoutePlot {
 
     public static void cancel() {
         armed = false;
+        flyMode = false;
         units = List.of();
         dimension = "";
         NODES.clear();
@@ -101,8 +116,9 @@ public final class RoutePlot {
                 waypoints[i] = NODES.get(i).asLong();
             }
             SemcsNetwork.CHANNEL.sendToServer(
-                    new PacketAssignRoute(units, dimension, waypoints));
-            hint("message.sem_classsystem.map.route_sent", units.size(), count);
+                    new PacketAssignRoute(units, dimension, waypoints, flyMode));
+            hint(flyMode ? "message.sem_classsystem.map.fly_route_sent"
+                    : "message.sem_classsystem.map.route_sent", units.size(), count);
         }
         cancel();
         return count;

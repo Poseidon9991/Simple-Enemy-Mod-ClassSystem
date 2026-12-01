@@ -38,7 +38,10 @@ public class ClassSystemConfig {
     private static ForgeConfigSpec.DoubleValue NIGHT_RAID_CHANCE;
     private static ForgeConfigSpec.IntValue NIGHT_RAID_MIN;
     private static ForgeConfigSpec.IntValue NIGHT_RAID_MAX;
+    private static ForgeConfigSpec.DoubleValue NIGHT_RAID_SIZE_MULTIPLIER;
     private static ForgeConfigSpec.DoubleValue NIGHT_RAID_DISTANCE;
+    private static ForgeConfigSpec.DoubleValue NIGHT_RAID_CLAIM_BUFFER;
+    private static ForgeConfigSpec.BooleanValue NIGHT_RAID_AIRDROP_ENABLED;
     private static ForgeConfigSpec.IntValue NIGHT_RAID_WARN_TICKS;
     // Global walk-speed nerf applied on top of every faction's speed value
     private static ForgeConfigSpec.DoubleValue GLOBAL_WALK_SPEED;
@@ -76,12 +79,26 @@ public class ClassSystemConfig {
     // ---- [tanya_armor]: Imperial Aerial Mage flight, barrier & spell bullets ----
     private static ForgeConfigSpec.DoubleValue TANYA_FLIGHT_MINUTES;
     private static ForgeConfigSpec.IntValue TANYA_RECHARGE_PER_TICK;
+    private static ForgeConfigSpec.DoubleValue TANYA_BOOST_FLIGHT_SPEED;
+    private static ForgeConfigSpec.IntValue TANYA_BOOST_DRAIN_PER_TICK;
     private static ForgeConfigSpec.IntValue TANYA_BARRIER_DRAIN_PER_TICK;
     private static ForgeConfigSpec.DoubleValue TANYA_BARRIER_DAMAGE_REDUCTION;
+    private static ForgeConfigSpec.DoubleValue TANYA_BARRIER_MANA_PER_DAMAGE;
     private static ForgeConfigSpec.IntValue TANYA_SPELL_BULLET_MANA_COST;
     private static ForgeConfigSpec.DoubleValue TANYA_SPELL_BULLET_DAMAGE_MULT;
     private static ForgeConfigSpec.DoubleValue TANYA_SPELL_BULLET_VELOCITY_MULT;
     private static ForgeConfigSpec.DoubleValue TANYA_SPELL_BULLET_BLAST_RADIUS;
+    private static ForgeConfigSpec.IntValue TANYA_ARTILLERY_CAST_TICKS;
+    private static ForgeConfigSpec.IntValue TANYA_ARTILLERY_MANA_COST;
+    private static ForgeConfigSpec.DoubleValue TANYA_ARTILLERY_MANA_COST_MULT;
+    private static ForgeConfigSpec.IntValue TANYA_ARTILLERY_COOLDOWN_TICKS;
+    private static ForgeConfigSpec.DoubleValue TANYA_ARTILLERY_COOLDOWN_MULT;
+    private static ForgeConfigSpec.DoubleValue TANYA_ARTILLERY_DAMAGE_MULT;
+    private static ForgeConfigSpec.DoubleValue TANYA_ARTILLERY_BLAST_DAMAGE;
+    private static ForgeConfigSpec.DoubleValue TANYA_ARTILLERY_BLAST_RADIUS;
+    private static ForgeConfigSpec.DoubleValue TANYA_ARTILLERY_BLAST_POWER;
+    private static ForgeConfigSpec.DoubleValue TANYA_ARTILLERY_ULTIMATE_SCALE;
+    private static ForgeConfigSpec.BooleanValue TANYA_ARTILLERY_BREAK_BLOCKS;
 
     // ---- [terrorist_spawning]: Desert patrols & global night raids -----
     private static ForgeConfigSpec.BooleanValue TERRORIST_NATURAL_SPAWNS_ENABLED;
@@ -332,9 +349,9 @@ public class ClassSystemConfig {
         BUILDER.push("night_raids");
         BUILDER.comment(
                 "Night ambush raids: once per night each player rolls",
-                "chancePerNight; on success a hostile RU or US patrol spawns",
-                "spawnDistance blocks away and hunts the player's position.",
-                "The strike lands at a random minute of the night.");
+                "chancePerNight; on success a hostile RU, US, or Insurgent force",
+                "spawns outside player chunk claims and attacks in waves.",
+                "Defending the raid calls in a supply airdrop reward.");
         NIGHT_RAIDS_ENABLED = BUILDER
                 .comment("Enable night raid ambush events")
                 .define("enabled", true);
@@ -342,14 +359,23 @@ public class ClassSystemConfig {
                 .comment("Raid chance per night per player (0.35 = ~1 in 3 nights)")
                 .defineInRange("chancePerNight", 0.35, 0.0, 1.0);
         NIGHT_RAID_MIN = BUILDER
-                .comment("Smallest raid squad size")
+                .comment("Base smallest raid squad size (scaled by squadSizeMultiplier)")
                 .defineInRange("squadSizeMin", 3, 1, 32);
         NIGHT_RAID_MAX = BUILDER
-                .comment("Largest raid squad size")
+                .comment("Base largest raid squad size (scaled by squadSizeMultiplier)")
                 .defineInRange("squadSizeMax", 6, 1, 32);
+        NIGHT_RAID_SIZE_MULTIPLIER = BUILDER
+                .comment("Multiplier applied to rolled raid squad size (2.5 = 2-3x larger raids: ~8-15 raiders)")
+                .defineInRange("squadSizeMultiplier", 2.5, 1.0, 5.0);
         NIGHT_RAID_DISTANCE = BUILDER
-                .comment("How far from the player the patrol spawns")
-                .defineInRange("spawnDistance", 50.0, 16.0, 128.0);
+                .comment("Minimum spawn distance in blocks from players (48.0 = 3 chunks; raids roll 3-6 chunks away)")
+                .defineInRange("spawnDistance", 48.0, 48.0, 128.0);
+        NIGHT_RAID_CLAIM_BUFFER = BUILDER
+                .comment("Minimum blocks outside a player's claimed chunks raids spawn (48.0 = 3 chunks)")
+                .defineInRange("claimEdgeBuffer", 48.0, 16.0, 96.0);
+        NIGHT_RAID_AIRDROP_ENABLED = BUILDER
+                .comment("Drop a supply crate airdrop with guns, ammo, food and gear upon defeating a raid")
+                .define("airdropEnabled", true);
         NIGHT_RAID_WARN_TICKS = BUILDER
                 .comment("Early warning before a scheduled raid strikes, in",
                         "ticks. Only fires if a manned Guard Post sits inside",
@@ -459,12 +485,21 @@ public class ClassSystemConfig {
                 .comment("Flight ticks restored per tick while standing on the ground",
                         "(2 = 2x recharge rate, 1 = 1:1 with flight drain).")
                 .defineInRange("rechargePerTick", 2, 1, 20);
+        TANYA_BOOST_FLIGHT_SPEED = BUILDER
+                .comment("Player flyingSpeed while Type-95 Flight Booster Mode ([X]) is active (vanilla default is 0.05; 0.12 = 2.4x faster).")
+                .defineInRange("boostFlightSpeed", 0.12, 0.06, 0.30);
+        TANYA_BOOST_DRAIN_PER_TICK = BUILDER
+                .comment("Total mana ticks drained per tick while flying in Booster Mode (4 = 4x normal flight drain).")
+                .defineInRange("boostDrainPerTick", 4, 2, 20);
         TANYA_BARRIER_DRAIN_PER_TICK = BUILDER
-                .comment("Mana ticks drained per tick while Active Mana Barrier is deployed.")
+                .comment("Passive mana ticks drained per tick while Active Mana Barrier is deployed.")
                 .defineInRange("barrierDrainPerTick", 1, 0, 20);
         TANYA_BARRIER_DAMAGE_REDUCTION = BUILDER
                 .comment("Fraction of incoming gun/projectile damage absorbed by the Mana Barrier (0.75 = 75%).")
                 .defineInRange("barrierDamageReduction", 0.75, 0.1, 0.95);
+        TANYA_BARRIER_MANA_PER_DAMAGE = BUILDER
+                .comment("Mana ticks drained per 1.0 incoming attack damage absorbed by the Mana Barrier (35.0 = ~350 mana per 10-dmg shot; heavy blasts shatter barrier).")
+                .defineInRange("barrierManaPerDamage", 35.0, 1.0, 200.0);
         TANYA_SPELL_BULLET_MANA_COST = BUILDER
                 .comment("Mana ticks consumed per Mana-Infused Spell Sniping shot.")
                 .defineInRange("spellBulletManaCost", 40, 0, 600);
@@ -476,7 +511,40 @@ public class ClassSystemConfig {
                 .defineInRange("spellBulletVelocityMultiplier", 1.45, 1.0, 2.5);
         TANYA_SPELL_BULLET_BLAST_RADIUS = BUILDER
                 .comment("Kinetic mana detonation radius on bullet impact (blocks, 0 to disable AoE).")
-                .defineInRange("spellBulletBlastRadius", 1.8, 0.0, 5.0);
+                .defineInRange("spellBulletBlastRadius", 2.5, 0.0, 8.0);
+        TANYA_ARTILLERY_CAST_TICKS = BUILDER
+                .comment("Channel/enchantment ticks required before the Type-95 Explosion Formula arms the next bullet (60 = 3s).")
+                .defineInRange("artilleryCastTicks", 60, 10, 200);
+        TANYA_ARTILLERY_MANA_COST = BUILDER
+                .comment("Base mana ticks consumed when firing the enchanted Explosion Formula bullet.")
+                .defineInRange("artilleryManaCost", 240, 0, 4000);
+        TANYA_ARTILLERY_MANA_COST_MULT = BUILDER
+                .comment("Mana cost multiplier for the upgraded colossal Explosion Formula (4.5 = ~1080 mana per blast).")
+                .defineInRange("artilleryManaCostMultiplier", 4.5, 1.0, 20.0);
+        TANYA_ARTILLERY_COOLDOWN_TICKS = BUILDER
+                .comment("Base cooldown in ticks after firing the Explosion Formula bullet (120 = 6s).")
+                .defineInRange("artilleryCooldownTicks", 120, 0, 2400);
+        TANYA_ARTILLERY_COOLDOWN_MULT = BUILDER
+                .comment("Cooldown multiplier for the upgraded colossal Explosion Formula (3.5 = ~21s cooldown).")
+                .defineInRange("artilleryCooldownMultiplier", 3.5, 1.0, 20.0);
+        TANYA_ARTILLERY_DAMAGE_MULT = BUILDER
+                .comment("Direct-hit bullet damage multiplier for the enchanted Explosion Formula shot.")
+                .defineInRange("artilleryDamageMultiplier", 6.0, 1.0, 40.0);
+        TANYA_ARTILLERY_BLAST_DAMAGE = BUILDER
+                .comment("Base epicenter AoE magic explosion damage dealt by the Explosion Formula shot.")
+                .defineInRange("artilleryBlastDamage", 220.0, 4.0, 4000.0);
+        TANYA_ARTILLERY_BLAST_RADIUS = BUILDER
+                .comment("Base explosion radius (in blocks) of the Explosion Formula detonation.")
+                .defineInRange("artilleryBlastRadius", 18.0, 1.0, 96.0);
+        TANYA_ARTILLERY_BLAST_POWER = BUILDER
+                .comment("Primary devastation scale for Explosion Formula (5.0 default).")
+                .defineInRange("artilleryBlastPower", 5.0, 1.0, 16.0);
+        TANYA_ARTILLERY_ULTIMATE_SCALE = BUILDER
+                .comment("Additional colossal blast multiplier stacked on top of artilleryBlastPower (3.2 = massive blast zone, crater & damage).")
+                .defineInRange("artilleryUltimateScale", 3.2, 1.0, 6.0);
+        TANYA_ARTILLERY_BREAK_BLOCKS = BUILDER
+                .comment("Whether the Explosion Formula blast destroys terrain blocks like RPG ammo (false = non-griefing).")
+                .define("artilleryBreakBlocks", true);
         BUILDER.pop();   // close [tanya_armor]
 
         BUILDER.push("terrorist_spawning");
@@ -914,7 +982,23 @@ public class ClassSystemConfig {
     }
 
     public static double nightRaidSpawnDistance() {
-        return safeGet(NIGHT_RAID_DISTANCE, 50.0);
+        return safeGet(NIGHT_RAID_DISTANCE, 48.0);
+    }
+
+    public static double nightRaidSizeMultiplier() {
+        return safeGet(NIGHT_RAID_SIZE_MULTIPLIER, 2.5);
+    }
+
+    public static double nightRaidClaimBufferBlocks() {
+        return safeGet(NIGHT_RAID_CLAIM_BUFFER, 48.0);
+    }
+
+    public static boolean nightRaidAirdropEnabled() {
+        try {
+            return NIGHT_RAID_AIRDROP_ENABLED.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return true;
+        }
     }
 
     public static int nightRaidEarlyWarningTicks() {
@@ -1119,12 +1203,24 @@ public class ClassSystemConfig {
         return safeInt(TANYA_RECHARGE_PER_TICK, 2);
     }
 
+    public static float tanyaBoostFlightSpeed() {
+        return (float) safeGet(TANYA_BOOST_FLIGHT_SPEED, 0.12);
+    }
+
+    public static int tanyaBoostDrainPerTick() {
+        return safeInt(TANYA_BOOST_DRAIN_PER_TICK, 4);
+    }
+
     public static int tanyaBarrierDrainPerTick() {
         return safeInt(TANYA_BARRIER_DRAIN_PER_TICK, 1);
     }
 
     public static double tanyaBarrierDamageReduction() {
         return safeGet(TANYA_BARRIER_DAMAGE_REDUCTION, 0.75);
+    }
+
+    public static double tanyaBarrierManaPerDamage() {
+        return safeGet(TANYA_BARRIER_MANA_PER_DAMAGE, 35.0);
     }
 
     public static int tanyaSpellBulletManaCost() {
@@ -1140,7 +1236,46 @@ public class ClassSystemConfig {
     }
 
     public static double tanyaSpellBulletBlastRadius() {
-        return safeGet(TANYA_SPELL_BULLET_BLAST_RADIUS, 1.8);
+        return safeGet(TANYA_SPELL_BULLET_BLAST_RADIUS, 2.5);
+    }
+
+    public static int tanyaArtilleryCastTicks() {
+        return safeInt(TANYA_ARTILLERY_CAST_TICKS, 60);
+    }
+
+    public static int tanyaArtilleryManaCost() {
+        return (int) Math.round(safeInt(TANYA_ARTILLERY_MANA_COST, 240)
+                * safeGet(TANYA_ARTILLERY_MANA_COST_MULT, 4.5));
+    }
+
+    public static int tanyaArtilleryCooldownTicks() {
+        return (int) Math.round(safeInt(TANYA_ARTILLERY_COOLDOWN_TICKS, 120)
+                * safeGet(TANYA_ARTILLERY_COOLDOWN_MULT, 3.5));
+    }
+
+    public static double tanyaArtilleryDamageMultiplier() {
+        return safeGet(TANYA_ARTILLERY_DAMAGE_MULT, 6.0);
+    }
+
+    public static double tanyaArtilleryBlastDamage() {
+        return safeGet(TANYA_ARTILLERY_BLAST_DAMAGE, 220.0);
+    }
+
+    public static double tanyaArtilleryBlastRadius() {
+        return safeGet(TANYA_ARTILLERY_BLAST_RADIUS, 18.0);
+    }
+
+    public static double tanyaArtilleryBlastPower() {
+        return safeGet(TANYA_ARTILLERY_BLAST_POWER, 5.0)
+                * safeGet(TANYA_ARTILLERY_ULTIMATE_SCALE, 3.2);
+    }
+
+    public static boolean tanyaArtilleryBreakBlocks() {
+        try {
+            return TANYA_ARTILLERY_BREAK_BLOCKS.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return true;
+        }
     }
 
     private static int safeInt(ForgeConfigSpec.IntValue value, int fallback) {

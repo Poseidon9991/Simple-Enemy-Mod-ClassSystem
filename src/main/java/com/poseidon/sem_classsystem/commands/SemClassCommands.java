@@ -2,6 +2,7 @@
 package com.poseidon.sem_classsystem.commands;
 
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.suggestion.SuggestionProvider;
@@ -18,6 +19,7 @@ import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.MobSpawnType;
@@ -137,7 +139,21 @@ public final class SemClassCommands {
                         .then(Commands.argument("squad", StringArgumentType.word())
                                 .executes(ctx -> dismissGroup(ctx, false))
                                 .then(Commands.literal("confirm")
-                                        .executes(ctx -> dismissGroup(ctx, true))))));
+                                        .executes(ctx -> dismissGroup(ctx, true)))))
+
+                // ---- /semcs raid [player] (needs op) ----
+                .then(Commands.literal("raid")
+                        .requires(src -> src.hasPermission(2))
+                        .executes(ctx -> triggerRaid(ctx, null))
+                        .then(Commands.argument("target", EntityArgument.player())
+                                .executes(ctx -> triggerRaid(ctx, EntityArgument.getPlayer(ctx, "target")))))
+
+                // ---- /semcs airdrop [raidSize] (needs op) ----
+                .then(Commands.literal("airdrop")
+                        .requires(src -> src.hasPermission(2))
+                        .executes(ctx -> triggerAirdrop(ctx, 12))
+                        .then(Commands.argument("size", IntegerArgumentType.integer(1, 32))
+                                .executes(ctx -> triggerAirdrop(ctx, IntegerArgumentType.getInteger(ctx, "size"))))));
     }
 
     // ---- recruit_class ------------------------------------------------
@@ -489,5 +505,34 @@ public final class SemClassCommands {
         }
         ctx.getSource().sendFailure(Component.literal("This command must be run by a player"));
         return null;
+    }
+
+    private static int triggerRaid(CommandContext<CommandSourceStack> ctx, ServerPlayer explicitTarget) {
+        CommandSourceStack src = ctx.getSource();
+        ServerPlayer target = explicitTarget != null ? explicitTarget
+                : (src.getEntity() instanceof ServerPlayer sp ? sp : null);
+        if (target == null) {
+            src.sendFailure(Component.literal("Specify a player or run as a player"));
+            return 0;
+        }
+        if (!com.poseidon.sem_classsystem.event.NightRaidEvents.triggerRaidNow(target)) {
+            src.sendFailure(Component.literal("Failed to start raid (all raid factions friendly or invalid spawn)"));
+            return 0;
+        }
+        src.sendSuccess(() -> Component.literal("Triggered night raid on " + target.getName().getString()), true);
+        return 1;
+    }
+
+    private static int triggerAirdrop(CommandContext<CommandSourceStack> ctx, int raidSize) {
+        CommandSourceStack src = ctx.getSource();
+        if (!(src.getEntity() instanceof ServerPlayer player)) {
+            src.sendFailure(Component.literal("This command must be run by a player"));
+            return 0;
+        }
+        ServerLevel level = player.serverLevel();
+        com.poseidon.sem_classsystem.event.RaidAirdropService.dispatchAirdrop(
+                level, player, player.blockPosition(), raidSize);
+        src.sendSuccess(() -> Component.literal("Dispatched supply airdrop (tier size " + raidSize + ")"), true);
+        return 1;
     }
 }

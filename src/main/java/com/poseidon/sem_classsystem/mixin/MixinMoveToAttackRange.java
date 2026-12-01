@@ -3,7 +3,9 @@ package com.poseidon.sem_classsystem.mixin;
 
 // Our helpers: read the unit's class + per-class tuning values
 import com.poseidon.sem_classsystem.config.ClassSystemConfig;
+import com.poseidon.sem_classsystem.entity.ai.UnitChunkDutyGoal;
 import com.poseidon.sem_classsystem.entity.ai.UnitMeleeAttackGoal;
+import com.poseidon.sem_classsystem.entity.ai.UnitRaidDefenseGoal;
 import com.poseidon.sem_classsystem.faction.WeaponClass;
 import com.poseidon.sem_classsystem.faction.WeaponClassSupport;
 // Vanilla Mob type of the goal's owner field
@@ -11,6 +13,7 @@ import net.minecraft.world.entity.Mob;
 // SEM's approach goal - THE CLASS WE PATCH. It walks the unit toward the
 // target until it is inside "attackRange", then hands over to the gun goal.
 import net.nekoyuni.SimpleEnemyMod.entity.ai.goals.MoveToAttackRangeGoal;
+import net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity;
 import net.minecraft.world.entity.Entity;
 // Mixin annotations:
 import org.spongepowered.asm.mixin.Final;
@@ -63,12 +66,24 @@ public abstract class MixinMoveToAttackRange {
             cir.setReturnValue(false);
             return;
         }
+        if (this.mob instanceof PmcUnitEntity pmc
+                && UnitChunkDutyGoal.dutyOf(pmc) == UnitChunkDutyGoal.DUTY_POST
+                && !UnitRaidDefenseGoal.isRaidActiveFor(pmc)) {
+            cir.setReturnValue(false);
+            return;
+        }
         semcs$applyTuning();
     }
 
     @Inject(method = "canContinueToUse", at = @At("HEAD"), cancellable = true)
     private void semcs$stopWhenMelee(CallbackInfoReturnable<Boolean> cir) {
         if (UnitMeleeAttackGoal.isMeleeWeapon(this.mob.getMainHandItem())) {
+            cir.setReturnValue(false);
+            return;
+        }
+        if (this.mob instanceof PmcUnitEntity pmc
+                && UnitChunkDutyGoal.dutyOf(pmc) == UnitChunkDutyGoal.DUTY_POST
+                && !UnitRaidDefenseGoal.isRaidActiveFor(pmc)) {
             cir.setReturnValue(false);
         }
     }

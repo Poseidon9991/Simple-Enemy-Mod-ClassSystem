@@ -38,6 +38,7 @@ public class SemcsOrderOption extends RightClickOption {
     private static final int NO_HEIGHT = 32767;
 
     private enum Category {
+        ATTACK(ChatFormatting.RED),
         MOVEMENT(ChatFormatting.AQUA),
         STANCE(ChatFormatting.GREEN),
         DUTY(ChatFormatting.YELLOW),
@@ -51,16 +52,18 @@ public class SemcsOrderOption extends RightClickOption {
     }
 
     public enum Action {
+        ATTACK_THAT("attack_that", false, Category.ATTACK),
         MOVE("move_here", true, Category.MOVEMENT),
         FOLLOW("follow_me", false, Category.MOVEMENT),
         HOLD("hold", false, Category.STANCE),
         FREE_FIRE("free_fire", false, Category.STANCE),
         CEASE_FIRE("cease_fire", false, Category.STANCE),
-        ATTACK_THAT("attack_that", false, Category.STANCE),
         GUARD_CHUNK("guard_chunk", true, Category.DUTY),
         PATROL_CHUNK("patrol_chunk", true, Category.DUTY),
         PATROL_REGION("patrol_region", true, Category.DUTY),
         PLOT_ROUTE("plot_route", false, Category.DUTY),
+        FLY_PATROL_REGION("fly_patrol_region", true, Category.MOVEMENT),
+        PLOT_FLY_ROUTE("plot_fly_route", false, Category.MOVEMENT),
         RETURN_POST("return_post", false, Category.DUTY),
         CLAIM_CHUNK("claim_chunk", true, Category.CLAIM),
         UNCLAIM_CHUNK("unclaim_chunk", true, Category.CLAIM);
@@ -82,29 +85,38 @@ public class SemcsOrderOption extends RightClickOption {
     private final int z;
     private final ResourceKey<Level> dimension;
     private final int attackTargetId;
+    private final String attackTargetLabel;
 
     public SemcsOrderOption(int index, IRightClickableElement target, Action action,
                             int x, int y, int z, ResourceKey<Level> dimension,
-                            int selectedCount, int attackTargetId,
+                            int selectedCount, int attackTargetId, String attackTargetLabel,
                             boolean clickedClaimed, boolean clickedMine) {
-        super(action.labelKey, action.category.style, index, target);
+        super(action == Action.ATTACK_THAT && (attackTargetLabel == null || attackTargetLabel.isEmpty())
+                        ? "gui.sem_classsystem.map.attack_designated"
+                        : action.labelKey,
+                action.category.style, index, target);
         this.action = action;
         this.x = x;
         this.y = y;
         this.z = z;
         this.dimension = dimension;
         this.attackTargetId = attackTargetId;
+        this.attackTargetLabel = attackTargetLabel == null ? "" : attackTargetLabel;
 
         boolean active = switch (action) {
             case MOVE, FOLLOW, HOLD, FREE_FIRE, CEASE_FIRE -> selectedCount > 0;
             case ATTACK_THAT -> selectedCount > 0 && attackTargetId >= 0;
-            case GUARD_CHUNK, PATROL_CHUNK, PATROL_REGION -> selectedCount > 0 && clickedMine;
-            case PLOT_ROUTE, RETURN_POST -> selectedCount > 0;
+            case GUARD_CHUNK, PATROL_CHUNK, PATROL_REGION, FLY_PATROL_REGION -> selectedCount > 0 && clickedMine;
+            case PLOT_ROUTE, PLOT_FLY_ROUTE, RETURN_POST -> selectedCount > 0;
             case CLAIM_CHUNK -> !clickedClaimed;
             case UNCLAIM_CHUNK -> clickedMine;
         };
         setActive(active);
-        setNameFormatArgs(selectedCount);
+        if (action == Action.ATTACK_THAT && !this.attackTargetLabel.isEmpty()) {
+            setNameFormatArgs(this.attackTargetLabel, selectedCount);
+        } else {
+            setNameFormatArgs(selectedCount);
+        }
     }
 
     @Override
@@ -132,7 +144,7 @@ public class SemcsOrderOption extends RightClickOption {
                 UiSounds.confirm();
                 return;
             }
-            case GUARD_CHUNK, PATROL_CHUNK, PATROL_REGION -> {
+            case GUARD_CHUNK, PATROL_CHUNK, PATROL_REGION, FLY_PATROL_REGION -> {
                 Set<Integer> ids = UnitMarkerStore.selectedUnitIds();
                 if (ids.isEmpty()) {
                     return;
@@ -146,6 +158,7 @@ public class SemcsOrderOption extends RightClickOption {
                         switch (this.action) {
                             case PATROL_CHUNK -> PacketAssignDuty.MODE_PATROL;
                             case PATROL_REGION -> PacketAssignDuty.MODE_PERIMETER;
+                            case FLY_PATROL_REGION -> PacketAssignDuty.MODE_FLY_PATROL;
                             default -> PacketAssignDuty.MODE_GUARD;
                         }));
                 UnitMarkerStore.clearSelection();
@@ -171,6 +184,13 @@ public class SemcsOrderOption extends RightClickOption {
                 }
                 return;
             }
+            case PLOT_FLY_ROUTE -> {
+                if (RoutePlot.armFly(dim)) {
+                    UiSounds.click();
+                    hint("message.sem_classsystem.map.fly_route_plotting");
+                }
+                return;
+            }
             default -> {
             }
         }
@@ -190,12 +210,17 @@ public class SemcsOrderOption extends RightClickOption {
             if (this.attackTargetId < 0) {
                 return;
             }
+            if (!dim.equals(player.level().dimension().location().toString())) {
+                hint("message.sem_classsystem.map.wrong_dimension");
+                return;
+            }
             for (int id : ids) {
                 ModNetworking.CHANNEL.sendToServer(new PacketIssueOrder(
                         id, OrderType.ATTACK_THAT_TARGET, Vec3.ZERO, 0, this.attackTargetId));
             }
             UiSounds.confirm();
-            hint("message.sem_classsystem.map.attack_that", ids.size());
+            String label = this.attackTargetLabel.isEmpty() ? "target" : this.attackTargetLabel;
+            hint("message.sem_classsystem.map.attack_that", label, ids.size());
             return;
         }
 
@@ -228,14 +253,15 @@ public class SemcsOrderOption extends RightClickOption {
                                                 int x, int y, int z,
                                                 ResourceKey<Level> dimension,
                                                 int selectedCount, int attackTargetId,
+                                                String attackTargetLabel,
                                                 boolean clickedClaimed, boolean clickedMine) {
         List<RightClickOption> options = new ArrayList<>();
         for (Action action : Action.values()) {
-            if (action == Action.ATTACK_THAT && attackTargetId < 0) {
+            if (action == Action.ATTACK_THAT && (attackTargetId < 0 || selectedCount <= 0)) {
                 continue;
             }
             options.add(new SemcsOrderOption(firstIndex + options.size(), target, action,
-                    x, y, z, dimension, selectedCount, attackTargetId,
+                    x, y, z, dimension, selectedCount, attackTargetId, attackTargetLabel,
                     clickedClaimed, clickedMine));
         }
         return options;

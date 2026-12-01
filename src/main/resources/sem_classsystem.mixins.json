@@ -23,6 +23,7 @@
         "MixinPmcUnitNaming",
         "MixinPmcUnitOwnershipCap",
         "MixinPmcUnitPeaceful",
+        "MixinPmcUnitVoice",
         "MixinRangedGunAttackGoal",
         "MixinRecruitTable",
         "MixinTacticalManagerGoal",
@@ -33,11 +34,15 @@
         "MixinSpawnHelper"
     ],
     "client": [
+        "MixinBedrockGunModelMuzzle",
         "MixinCombatStateSmooth",
+        "MixinEntityBulletRendererMuzzle",
+        "MixinEntityRenderDispatcherMuzzle",
         "MixinGeckoArmorTexture",
         "MixinGunLayerMeleeItem",
         "MixinHeadTrackingSmooth",
         "client.MixinInventoryScreen",
+        "MixinPlayerFlightAnim",
         "MixinUnitMeleeWeaponPose",
         "MixinUnitModelCrouch",
         "MixinUnitRenderProne",

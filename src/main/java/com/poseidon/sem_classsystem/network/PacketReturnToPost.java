@@ -8,6 +8,7 @@ import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType;
 import net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity;
 import net.minecraftforge.network.NetworkEvent;
 
@@ -63,6 +64,15 @@ public class PacketReturnToPost {
                         instanceof GuardPostBlockEntity be)
                         || !be.binds(unit.getUUID())) {
                     continue;   // binding is stale or the post is gone
+                }
+                if (UnitChunkDutyGoal.dutyOf(unit) == 0) {
+                    unit.setOrder(OrderType.HOLD_POSITION);
+                }
+                unit.releaseMovementLock();
+                unit.setFlankingActive(false);
+                unit.resetCommanderGoalCooldown();
+                if (unit.getTarget() != null && unit.distanceToSqr(post.getX() + 0.5D, post.getY() + 1.0D, post.getZ() + 0.5D) > 256.0D) {
+                    unit.setTarget(null);
                 }
                 UnitChunkDutyGoal.assignPost(unit,
                         level.dimension().location().toString(), post);

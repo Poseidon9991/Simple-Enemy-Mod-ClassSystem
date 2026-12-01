@@ -30,6 +30,7 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.MobType;
 import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.monster.Blaze;
+import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.monster.Ghast;
 import net.minecraft.world.entity.monster.MagmaCube;
 import net.minecraft.world.entity.monster.Monster;
@@ -57,6 +58,7 @@ import net.nekoyuni.SimpleEnemyMod.entity.unit.AbstractUnit;
 import org.joml.Matrix4f;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 // Client-only HUD + 3D world-space optic rendering for the 3 Curios head-slot NVGs:
@@ -68,7 +70,8 @@ public final class NvgVisionRenderer {
 
     private static final double INFRARED_ENTITY_RANGE = 72.0D;
     private static final double SMART_UNIT_RANGE = 96.0D;
-    private static final double SMART_MOB_RANGE = 44.0D;
+    private static final double SMART_MOB_RANGE = 64.0D;
+    private static final int MAX_HUD_CONTACTS = 5;
     private static final int HEAT_BLOCK_SCAN_RADIUS = 12;
 
     private static final List<BlockPos> CACHED_HEAT_BLOCKS = new ArrayList<>();
@@ -76,8 +79,7 @@ public final class NvgVisionRenderer {
 
     // Lightweight per-frame scan summary shared with HUD telemetry
     private static int smartContactCount = 0;
-    private static int smartNearestDist = -1;
-    private static float smartNearestYaw = 0.0F;
+    private static final List<SmartHudContact> SMART_HUD_CONTACTS = new ArrayList<>();
 
     private NvgVisionRenderer() {
     }
@@ -171,14 +173,28 @@ public final class NvgVisionRenderer {
         String header = Component.translatable("hud.sem_classsystem.nvg_smart", smartContactCount).getString();
         drawBadge(g, mc.font, 14, 14, 0xA4061822, 0xFF28D7FF, header, 0xFF72ECFF);
 
-        if (smartNearestDist >= 0) {
-            String dir = bearingCardinal(smartNearestYaw);
-            String alert = Component.translatable("hud.sem_classsystem.nvg_smart_nearest",
-                    smartNearestDist, dir).getString();
-            drawBadge(g, mc.font, 14, 30, 0xA828070B, 0xFFFF3642, alert, 0xFFFF7A82);
-        } else {
+        if (SMART_HUD_CONTACTS.isEmpty()) {
             String clear = Component.translatable("hud.sem_classsystem.nvg_smart_clear").getString();
             drawBadge(g, mc.font, 14, 30, 0x90061B1A, 0xFF27C28F, clear, 0xFF66F2B8);
+            return;
+        }
+
+        int y = 30;
+        for (SmartHudContact contact : SMART_HUD_CONTACTS) {
+            String dir = bearingCardinal(contact.yaw());
+            String line = contact.label() + " • " + contact.distance() + "m " + dir;
+            if (contact.isEnemyUnit()) {
+                drawBadge(g, mc.font, 14, y, 0xA828070B, 0xFFFF3642, line, 0xFFFF7A82);
+            } else {
+                drawBadge(g, mc.font, 14, y, 0x9E241705, 0xFFFFA826, line, 0xFFFFCA6B);
+            }
+            y += 15;
+        }
+
+        int remaining = smartContactCount - SMART_HUD_CONTACTS.size();
+        if (remaining > 0) {
+            String more = Component.translatable("hud.sem_classsystem.nvg_smart_more", remaining).getString();
+            drawBadge(g, mc.font, 14, y, 0x90061822, 0xFF28D7FF, more, 0xFF72ECFF);
         }
     }
 
@@ -260,7 +276,7 @@ public final class NvgVisionRenderer {
         NvgMode mode = ClientNvgState.getActiveMode(player);
         if (mode != NvgMode.INFRARED && mode != NvgMode.SMART) {
             smartContactCount = 0;
-            smartNearestDist = -1;
+            SMART_HUD_CONTACTS.clear();
             return;
         }
 
@@ -458,9 +474,6 @@ public final class NvgVisionRenderer {
         double mobDistSq = SMART_MOB_RANGE * SMART_MOB_RANGE;
 
         List<SmartTarget> targets = new ArrayList<>();
-        int count = 0;
-        double nearestSq = Double.MAX_VALUE;
-        float nearestYaw = 0.0F;
 
         for (Entity e : mc.level.entitiesForRendering()) {
             if (!(e instanceof LivingEntity living) || !living.isAlive()) {
@@ -471,7 +484,7 @@ public final class NvgVisionRenderer {
             }
             boolean isEnemyUnit = CommsRadarBlockEntity.isHostileContact(living);
             boolean isOtherHostile = !isEnemyUnit
-                    && living instanceof Monster
+                    && (living instanceof Monster || living instanceof Enemy)
                     && !(living instanceof AbstractUnit)
                     && !(living instanceof VdfUnitEntity);
             if (!isEnemyUnit && !isOtherHostile) {
@@ -484,23 +497,28 @@ public final class NvgVisionRenderer {
             if (isOtherHostile && distSq > mobDistSq) {
                 continue;
             }
-            count++;
-            if (distSq < nearestSq) {
-                nearestSq = distSq;
-                double dx = living.getX() - player.getX();
-                double dz = living.getZ() - player.getZ();
-                nearestYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
-            }
-            targets.add(new SmartTarget(living, isEnemyUnit, (int) Math.round(Math.sqrt(distSq))));
+            double dx = living.getX() - player.getX();
+            double dz = living.getZ() - player.getZ();
+            float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+            targets.add(new SmartTarget(living, isEnemyUnit, (int) Math.round(Math.sqrt(distSq)), distSq, yaw));
         }
 
-        smartContactCount = count;
-        smartNearestDist = nearestSq < Double.MAX_VALUE ? (int) Math.round(Math.sqrt(nearestSq)) : -1;
-        smartNearestYaw = nearestYaw;
+        smartContactCount = targets.size();
+        SMART_HUD_CONTACTS.clear();
 
         if (targets.isEmpty()) {
             return;
         }
+
+        // Populate HUD contact list nearest-first, then render 3D boxes far-to-near
+        targets.sort(Comparator.comparingDouble(SmartTarget::distSq));
+        int hudLimit = Math.min(MAX_HUD_CONTACTS, targets.size());
+        for (int i = 0; i < hudLimit; i++) {
+            SmartTarget t = targets.get(i);
+            SMART_HUD_CONTACTS.add(new SmartHudContact(
+                    formatSmartHudName(t), t.distance, t.yaw, t.isEnemyUnit));
+        }
+        targets.sort((a, b) -> Double.compare(b.distSq, a.distSq));
 
         Tesselator tesselator = Tesselator.getInstance();
         BufferBuilder buf = tesselator.getBuilder();
@@ -511,53 +529,59 @@ public final class NvgVisionRenderer {
         RenderSystem.disableDepthTest();
         RenderSystem.disableCull();
         RenderSystem.depthMask(false);
+        RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
         RenderSystem.setShader(GameRenderer::getPositionColorShader);
 
-        // 1. Subtle interior tint fill inside detected target boxes
+        // 1. Subtle interior tint fill inside all detected target boxes
         buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
         for (SmartTarget t : targets) {
             AABB box = interpolatedBox(t.entity, partialTick).inflate(0.08D);
             if (t.isEnemyUnit) {
                 addFilledBox(buf, mat, box, 1.0F, 0.14F, 0.18F, 0.10F);
             } else {
-                addFilledBox(buf, mat, box, 1.0F, 0.65F, 0.12F, 0.06F);
+                addFilledBox(buf, mat, box, 1.0F, 0.65F, 0.12F, 0.08F);
             }
         }
         BufferUploader.drawWithShader(buf.end());
 
-        // 2. Crisp tactical 3D boxes + reinforced corner brackets + HP bars
+        // 2. Crisp tactical 3D boxes + reinforced corner brackets + camera-aligned HP bars
+        float camYawRad = (float) Math.toRadians(mc.gameRenderer.getMainCamera().getYRot());
+        float leftX = (float) Math.cos(camYawRad);
+        float leftZ = (float) Math.sin(camYawRad);
+
         buf.begin(VertexFormat.Mode.DEBUG_LINES, DefaultVertexFormat.POSITION_COLOR);
         for (SmartTarget t : targets) {
             AABB box = interpolatedBox(t.entity, partialTick).inflate(0.08D);
             if (t.isEnemyUnit) {
-                addWireBox(buf, mat, box, 1.0F, 0.20F, 0.24F, 0.62F);
+                addWireBox(buf, mat, box, 1.0F, 0.20F, 0.24F, 0.70F);
                 addCornerBracketBox(buf, mat, box.inflate(0.03D), 0.28F, 1.0F, 0.16F, 0.20F, 1.0F);
             } else {
-                addCornerBracketBox(buf, mat, box, 0.24F, 1.0F, 0.65F, 0.12F, 0.88F);
+                addWireBox(buf, mat, box, 1.0F, 0.65F, 0.12F, 0.55F);
+                addCornerBracketBox(buf, mat, box.inflate(0.02D), 0.26F, 1.0F, 0.72F, 0.18F, 0.95F);
             }
 
-            // Overhead HP bar frame in 3D space
+            // Overhead HP bar frame in 3D space aligned to camera horizontal plane
             float hpFrac = Mth.clamp(t.entity.getHealth() / Math.max(1.0F, t.entity.getMaxHealth()), 0.0F, 1.0F);
-            float barW = (float) Math.max(0.65D, box.getXsize());
+            float halfW = (float) Math.max(0.65D, box.getXsize()) * 0.5F;
             float cx = (float) ((box.minX + box.maxX) * 0.5D);
             float cz = (float) ((box.minZ + box.maxZ) * 0.5D);
             float yBar = (float) box.maxY + 0.14F;
-            float x0 = cx - barW * 0.5F;
-            float x1 = x0 + barW * hpFrac;
-            float r = t.isEnemyUnit ? 1.0F : 1.0F;
+            float x0 = cx + leftX * halfW;
+            float z0 = cz + leftZ * halfW;
+            float x1 = x0 - leftX * (halfW * 2.0F * hpFrac);
+            float z1 = z0 - leftZ * (halfW * 2.0F * hpFrac);
+            float r = 1.0F;
             float g = t.isEnemyUnit ? 0.22F : 0.70F;
             float b = t.isEnemyUnit ? 0.26F : 0.15F;
-            buf.vertex(mat, x0, yBar, cz).color(r, g, b, 0.95F).endVertex();
-            buf.vertex(mat, x1, yBar, cz).color(r, g, b, 0.95F).endVertex();
+            buf.vertex(mat, x0, yBar, z0).color(r, g, b, 0.95F).endVertex();
+            buf.vertex(mat, x1, yBar, z1).color(r, g, b, 0.95F).endVertex();
         }
         BufferUploader.drawWithShader(buf.end());
 
-        // 3. Billboarded tactical callout badges for enemy units (<= 72m) & close hostiles (<= 24m)
+        // 3. Billboarded tactical callout badges for all detected enemy units (<= 96m) & hostiles (<= 48m)
         MultiBufferSource.BufferSource textBuffer = mc.renderBuffers().bufferSource();
         for (SmartTarget t : targets) {
-            if (t.isEnemyUnit && t.distance <= 72) {
-                drawSmartCalloutTag(mc, poseStack, textBuffer, t, partialTick);
-            } else if (!t.isEnemyUnit && t.distance <= 24) {
+            if (t.isEnemyUnit || t.distance <= 48) {
                 drawSmartCalloutTag(mc, poseStack, textBuffer, t, partialTick);
             }
         }
@@ -587,7 +611,7 @@ public final class NvgVisionRenderer {
         poseStack.popPose();
     }
 
-    private static String formatSmartLabel(SmartTarget t) {
+    private static String formatSmartHudName(SmartTarget t) {
         LivingEntity e = t.entity;
         if (t.isEnemyUnit) {
             String faction = "HOSTILE";
@@ -604,10 +628,14 @@ public final class NvgVisionRenderer {
                 }
             }
             WeaponClass wc = WeaponClassSupport.get(e);
-            String role = wc != null ? " • " + ClassSystemConfig.classNickname(wc).toUpperCase() : "";
-            return "[" + faction + role + "] " + t.distance + "m";
+            String role = wc != null ? " " + ClassSystemConfig.classNickname(wc).toUpperCase() : "";
+            return "[" + faction + role + "]";
         }
-        return e.getType().getDescription().getString() + " " + t.distance + "m";
+        return e.getType().getDescription().getString();
+    }
+
+    private static String formatSmartLabel(SmartTarget t) {
+        return formatSmartHudName(t) + " " + t.distance + "m";
     }
 
     private static AABB interpolatedBox(Entity e, float partialTick) {
@@ -710,6 +738,9 @@ public final class NvgVisionRenderer {
         return dirs[Math.round(norm / 45.0F) % 8];
     }
 
-    private record SmartTarget(LivingEntity entity, boolean isEnemyUnit, int distance) {
+    private record SmartTarget(LivingEntity entity, boolean isEnemyUnit, int distance, double distSq, float yaw) {
+    }
+
+    private record SmartHudContact(String label, int distance, float yaw, boolean isEnemyUnit) {
     }
 }

@@ -24,9 +24,20 @@ import java.util.WeakHashMap;
 public final class UnitProceduralAnimState {
 
     private static final Map<LivingEntity, UnitProceduralAnimState> STATES = new WeakHashMap<>();
+    private static LivingEntity lastLookupEntity = null;
+    private static UnitProceduralAnimState lastLookupState = null;
 
     public static synchronized UnitProceduralAnimState get(LivingEntity entity) {
-        return STATES.computeIfAbsent(entity, k -> new UnitProceduralAnimState());
+        if (entity == null) {
+            return new UnitProceduralAnimState();
+        }
+        if (entity == lastLookupEntity && lastLookupState != null) {
+            return lastLookupState;
+        }
+        UnitProceduralAnimState state = STATES.computeIfAbsent(entity, k -> new UnitProceduralAnimState());
+        lastLookupEntity = entity;
+        lastLookupState = state;
+        return state;
     }
 
     private float lastAgeInTicks = Float.NaN;

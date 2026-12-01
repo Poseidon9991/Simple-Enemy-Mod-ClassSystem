@@ -26,5 +26,14 @@ public abstract class MixinPmcUnitDutyClear {
             com.poseidon.sem_classsystem.event.GuardPostEvents
                     .onPostDutyCleared(self, duty);
         }
+        // Switching to FREE_FIRE / HOLD_POSITION / CEASE_FIRE must immediately cancel
+        // any leftover navigation path from a previous FOLLOW_COMMANDER / formation order.
+        if ((order == OrderType.FREE_FIRE || order == OrderType.HOLD_POSITION || order == OrderType.CEASE_FIRE)
+                && !self.level().isClientSide) {
+            self.releaseMovementLock();
+            if (self.getNavigation().isInProgress()) {
+                self.getNavigation().stop();
+            }
+        }
     }
 }

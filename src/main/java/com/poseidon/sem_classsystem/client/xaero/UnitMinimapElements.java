@@ -24,12 +24,12 @@ import java.util.Iterator;
 // display-only, no selection, no right-click menu.
 public final class UnitMinimapElements {
 
-    private static final int HALF = 4;              // dot half-size
-    private static final int RENDER_BOX = 6;
+    private static final int HALF = 5;              // crisp tactical pin half-size
+    private static final int RENDER_BOX = 9;
 
-    private static final int FRAME_OWN = 0xFF55FF55;
-    private static final int FRAME_FRIENDLY = 0xFFAAAAAA;
-    private static final int FRAME_HOSTILE = 0xFFFF3333;
+    private static final int FRAME_OWN = 0xFF3BF59C;
+    private static final int FRAME_FRIENDLY = 0xFF9AC4E8;
+    private static final int FRAME_HOSTILE = 0xFFFF3636;
 
     public static final Renderer INSTANCE = new Renderer();
 
@@ -74,18 +74,60 @@ public final class UnitMinimapElements {
             guiGraphics.pose().scale(Math.max(optionalScale, 0.5F),
                     Math.max(optionalScale, 0.5F), 1.0F);
 
+            boolean hostile = marker.allegiance() == UnitMarker.Allegiance.HOSTILE;
             int frame = switch (marker.allegiance()) {
                 case OWN -> FRAME_OWN;
                 case FRIENDLY -> FRAME_FRIENDLY;
                 case HOSTILE -> FRAME_HOSTILE;
             };
-            guiGraphics.fill(-HALF - 1, -HALF - 1, HALF + 1, HALF + 1, frame);
-            guiGraphics.fill(-HALF, -HALF, HALF, HALF, 0xFF000000 | marker.rgb());
 
+            // Soft 1px drop shadow for crisp visibility over any terrain
+            guiGraphics.fill(-HALF - 1, -HALF - 1, HALF + 2, HALF + 2, 0x88000000);
+
+            // Chamfered military badge frame
+            guiGraphics.fill(-HALF, -HALF - 1, HALF, HALF + 1, frame);
+            guiGraphics.fill(-HALF - 1, -HALF, HALF + 1, HALF, frame);
+            if (hostile) {
+                // Sharp crimson warning corners on hostile contacts
+                guiGraphics.fill(-HALF - 1, -HALF - 1, -HALF, -HALF, 0xFFFF7766);
+                guiGraphics.fill(HALF, -HALF - 1, HALF + 1, -HALF, 0xFFFF7766);
+                guiGraphics.fill(-HALF - 1, HALF, -HALF, HALF + 1, 0xFFFF7766);
+                guiGraphics.fill(HALF, HALF, HALF + 1, HALF + 1, 0xFFFF7766);
+            }
+
+            // Beveled faction fill
+            int core = 0xFF000000 | marker.rgb();
+            guiGraphics.fill(-HALF + 1, -HALF, HALF - 1, HALF, core);
+            guiGraphics.fill(-HALF, -HALF + 1, HALF, HALF - 1, core);
+            guiGraphics.fill(-HALF + 1, -HALF, HALF - 1, -HALF + 1, 0x3CFFFFFF);
+            guiGraphics.fill(-HALF + 1, HALF - 1, HALF - 1, HALF, 0x3C000000);
+
+            // Crisp class glyph with subtle shadow (scale slightly so letters stay centered inside 10x10)
             Minecraft mc = Minecraft.getInstance();
             String glyph = UnitMarkerElements.classGlyph(marker.classOrd(), marker.factionOrd());
-            guiGraphics.drawString(mc.font, glyph,
-                    -mc.font.width(glyph) / 2, -4, 0xFFFFFFFF, false);
+            guiGraphics.pose().pushPose();
+            guiGraphics.pose().scale(0.85F, 0.85F, 1.0F);
+            int gw = mc.font.width(glyph);
+            guiGraphics.drawString(mc.font, glyph, -gw / 2 + 1, -3, 0xAA000000, false);
+            guiGraphics.drawString(mc.font, glyph, -gw / 2, -4, 0xFFFFFFFF, false);
+            guiGraphics.pose().popPose();
+
+            // Fly Patrol sky-cyan pip in top-right corner
+            if (marker.dutyMode() == 5 || marker.dutyMode() == 6) {
+                guiGraphics.fill(HALF - 2, -HALF - 1, HALF + 1, -HALF + 2, 0xFF55EEFF);
+            }
+
+            // Compact framed HP strip under OWN and HOSTILE pins
+            if (marker.allegiance() != UnitMarker.Allegiance.FRIENDLY) {
+                int by = HALF + 2;
+                guiGraphics.fill(-HALF, by - 1, HALF, by + 2, 0xCC0A0D12);
+                int fill = Math.round(HALF * 2 * Math.max(0.0F, Math.min(1.0F, marker.healthFrac())));
+                if (fill > 0) {
+                    int hpCol = marker.healthFrac() > 0.5F ? 0xFF44F288
+                            : marker.healthFrac() > 0.25F ? 0xFFFFD84A : 0xFFFF4444;
+                    guiGraphics.fill(-HALF, by, -HALF + fill, by + 1, hpCol);
+                }
+            }
 
             guiGraphics.pose().popPose();
             return true;

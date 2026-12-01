@@ -9,6 +9,7 @@ import com.poseidon.sem_classsystem.entity.ai.UnitMedicHealGoal;
 import com.poseidon.sem_classsystem.entity.ai.UnitMedicalStationGoal;
 import com.poseidon.sem_classsystem.entity.ai.UnitMeleeAttackGoal;
 import com.poseidon.sem_classsystem.entity.ai.UnitPlateResupplyGoal;
+import com.poseidon.sem_classsystem.entity.ai.UnitRaidDefenseGoal;
 import com.poseidon.sem_classsystem.entity.ai.UnitResupplyGoal;
 import com.poseidon.sem_classsystem.entity.ai.UnitSelfHealGoal;
 import com.poseidon.sem_classsystem.entity.ai.UnitSleepGoal;
@@ -44,6 +45,8 @@ public abstract class MixinAbstractUnitGoals {
             // toward the nearest squad medic (or straight away) - needs a
             // MOVE flag above duty so a guarding unit still falls back.
             entity.goalSelector.addGoal(2, new UnitWoundedGoal(pmc));
+            // Autonomous raid defense: clears Night Raids & Pillager Raids without player command
+            entity.goalSelector.addGoal(2, new UnitRaidDefenseGoal(pmc));
             entity.goalSelector.addGoal(2, new UnitChunkDutyGoal(pmc));
             // [needs]: sleep ties duty at 2 (duty self-yields to an exhausted
             // unit) and eating sits under combat but above idle orders.
