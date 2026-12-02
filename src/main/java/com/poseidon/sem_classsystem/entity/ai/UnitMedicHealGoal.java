@@ -1,14 +1,19 @@
 package com.poseidon.sem_classsystem.entity.ai;
 
+import com.poseidon.sem_classsystem.entity.VdfUnitEntity;
 import com.poseidon.sem_classsystem.event.UnitMarkerTracker;
 import com.poseidon.sem_classsystem.faction.UnitClass;
 import com.poseidon.sem_classsystem.faction.WeaponClass;
 import com.poseidon.sem_classsystem.faction.WeaponClassSupport;
+import com.poseidon.sem_classsystem.needs.UnitNeeds;
 import com.poseidon.sem_classsystem.registry.SemcsRegistries;
+import net.minecraft.core.particles.DustParticleOptions;
 import net.minecraft.core.particles.ItemParticleOption;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
@@ -16,6 +21,7 @@ import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.PathfinderMob;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.player.Player;
@@ -24,36 +30,58 @@ import net.minecraftforge.common.capabilities.ForgeCapabilities;
 import net.minecraftforge.items.IItemHandlerModifiable;
 import net.nekoyuni.SimpleEnemyMod.entity.unit.AbstractUnit;
 import net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity;
+import org.joml.Vector3f;
 
 import javax.annotation.Nullable;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.UUID;
 
-// Interactive Medic class behaviour:
-// When any nearby ally (or owner player) takes damage, the Medic sprints over,
-// kneels beside the patient, pulls out an IFAK trauma kit in offhand, and plays
-// a two-handed field-treatment animation with bandage audio and particles before
-// restoring 10 HP + Regeneration II.
-//
-// Supply sources (checked in order):
-//  1. Medical items / IFAK pouch doses in the unit's inventory (slots 6+)
-//  2. Built-in "semcs_medic_charges" NBT reserve (12 charges issued at spawn)
-//  3. Rechargeable field-dressing fallback (8s cooldown when physical supplies
-//     are depleted) so a Medic never stands idle ignoring wounded teammates.
+/**
+ * Interactive Medic class behaviour:
+ * - Responds to wounded allies, injured friendly/owner players, urgent [J] callouts,
+ *   or self-triage (< 45% HP).
+ * - Sprints in, announces arrival, kneels alongside the patient (pausing/crouching allied
+ *   soldiers for two-man triage), deploys smoke cover if under active hostile fire,
+ *   renders custom med_cross + gauze VFX + live player HUD bar, then stabilizes with
+ *   10 HP, Regen II, status cleansing, and critical trauma buffs.
+ */
 public class UnitMedicHealGoal extends Goal {
 
+    public enum MedicVoiceKind {
+        CALL,
+        INCOMING,
+        DONE
+    }
+
     private static final double SCAN_RANGE = 28.0D;
+    private static final double URGENT_RANGE_SQR = 36.0D * 36.0D;
     private static final double HEAL_RANGE_SQR = 3.2D * 3.2D;
-    private static final int TREAT_DURATION_TICKS = 30;   // 1.5s interactive kneeling treatment
+    private static final double SMOKE_THREAT_RANGE = 22.0D;
+    private static final double SMOKE_DROP_DIST_SQR = 36.0D; // 6 blocks
+    private static final int TREAT_DURATION_TICKS = 30;      // 1.5s interactive kneeling treatment
     private static final int RESCAN_TICKS = 10;
-    private static final int FIELD_TRIAGE_COOLDOWN = 160; // 8s fallback cooldown when out of kits
+    private static final int FIELD_TRIAGE_COOLDOWN = 160;    // 8s fallback cooldown when out of kits
+    private static final int SMOKE_COOLDOWN_TICKS = 500;     // 25s smoke grenade cooldown
+
+    private static final String TAG_REQ_UUID = "semcs_medic_req_uuid";
+    private static final String TAG_REQ_UNTIL = "semcs_medic_req_until";
+    private static final String TAG_VOICE_CD = "semcs_medic_voice_cd";
+
+    private static final DustParticleOptions GAUZE_DUST =
+            new DustParticleOptions(new Vector3f(0.95F, 0.97F, 0.99F), 0.75F);
+    private static final DustParticleOptions STABILIZE_RED =
+            new DustParticleOptions(new Vector3f(0.92F, 0.16F, 0.22F), 0.95F);
 
     private final PathfinderMob mob;
     private LivingEntity patient;
+    private PathfinderMob crouchedPatient;
     private int treatTicks = 0;
     private int scanCooldown = 0;
     private int repathTicks = 0;
     private int fallbackCooldown = 0;
+    private int smokeCooldown = 0;
+    private int smokeTrailTicks = 0;
     private boolean swappedEmptyOffhand = false;
     private boolean kneelingForTriage = false;
 
@@ -62,21 +90,89 @@ public class UnitMedicHealGoal extends Goal {
         this.setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK));
     }
 
+    public static void requestUrgentTreat(PathfinderMob medic, Player player) {
+        CompoundTag data = medic.getPersistentData();
+        data.putUUID(TAG_REQ_UUID, player.getUUID());
+        data.putLong(TAG_REQ_UNTIL, medic.level().getGameTime() + 240L);
+    }
+
+    public static void playMedicVoice(LivingEntity speaker, MedicVoiceKind kind) {
+        if (speaker == null || !speaker.isAlive() || speaker.level().isClientSide()) {
+            return;
+        }
+        CompoundTag data = speaker.getPersistentData();
+        long now = speaker.level().getGameTime();
+        if (data.getLong(TAG_VOICE_CD) > now) {
+            return;
+        }
+        long cd = (kind == MedicVoiceKind.DONE) ? 100L : 160L;
+        data.putLong(TAG_VOICE_CD, now + cd);
+
+        SoundEvent event = resolveVoiceSound(speaker, kind);
+        if (event != null) {
+            float pitch = 0.96F + speaker.getRandom().nextFloat() * 0.08F;
+            speaker.level().playSound(null, speaker.blockPosition(), event,
+                    SoundSource.NEUTRAL, 1.0F, pitch);
+        }
+    }
+
+    @Nullable
+    private static SoundEvent resolveVoiceSound(LivingEntity speaker, MedicVoiceKind kind) {
+        UnitClass faction = UnitClass.of(speaker);
+        if (faction == UnitClass.BHQ_UNIT) {
+            return switch (kind) {
+                case CALL -> SemcsRegistries.VOICE_BHQ_MEDIC_CALL.get();
+                case INCOMING -> SemcsRegistries.VOICE_BHQ_MEDIC_INCOMING.get();
+                case DONE -> SemcsRegistries.VOICE_BHQ_MEDIC_DONE.get();
+            };
+        }
+        if (faction == UnitClass.TERRORIST_UNIT) {
+            return switch (kind) {
+                case CALL -> SemcsRegistries.VOICE_TERRORIST_MEDIC_CALL.get();
+                case INCOMING -> SemcsRegistries.VOICE_TERRORIST_MEDIC_INCOMING.get();
+                case DONE -> SemcsRegistries.VOICE_TERRORIST_MEDIC_DONE.get();
+            };
+        }
+        return switch (kind) {
+            case CALL -> SemcsRegistries.VOICE_PMC_MEDIC_CALL.get();
+            case INCOMING -> SemcsRegistries.VOICE_PMC_MEDIC_INCOMING.get();
+            case DONE -> SemcsRegistries.VOICE_PMC_MEDIC_DONE.get();
+        };
+    }
+
+    private boolean hasActiveUrgentRequest() {
+        CompoundTag data = this.mob.getPersistentData();
+        return data.hasUUID(TAG_REQ_UUID)
+                && data.getLong(TAG_REQ_UNTIL) >= this.mob.level().getGameTime();
+    }
+
+    private void clearUrgentRequest() {
+        CompoundTag data = this.mob.getPersistentData();
+        data.remove(TAG_REQ_UUID);
+        data.remove(TAG_REQ_UNTIL);
+    }
+
     @Override
     public boolean canUse() {
         if (this.fallbackCooldown > 0) {
             this.fallbackCooldown--;
+        }
+        if (this.smokeCooldown > 0) {
+            this.smokeCooldown--;
         }
         if (WeaponClassSupport.get(this.mob) != WeaponClass.MEDIC
                 || !this.mob.isAlive()
                 || !canPerformTriage()) {
             return false;
         }
-        if (this.scanCooldown > 0) {
-            this.scanCooldown--;
-            return false;
+        boolean urgent = hasActiveUrgentRequest();
+        if (!urgent) {
+            if (this.scanCooldown > 0) {
+                this.scanCooldown--;
+                return false;
+            }
+            this.scanCooldown = RESCAN_TICKS;
         }
-        this.scanCooldown = RESCAN_TICKS;
         this.patient = findPatient();
         return this.patient != null;
     }
@@ -85,9 +181,14 @@ public class UnitMedicHealGoal extends Goal {
     public boolean canContinueToUse() {
         if (this.patient == null || !this.patient.isAlive()
                 || !this.mob.isAlive()
-                || this.mob.distanceToSqr(this.patient) >= SCAN_RANGE * SCAN_RANGE
                 || !canPerformTriage()) {
             return false;
+        }
+        if (this.patient != this.mob) {
+            double maxRangeSqr = hasActiveUrgentRequest() ? URGENT_RANGE_SQR : SCAN_RANGE * SCAN_RANGE;
+            if (this.mob.distanceToSqr(this.patient) >= maxRangeSqr) {
+                return false;
+            }
         }
         return this.patient.getHealth() < this.patient.getMaxHealth() - 0.25F;
     }
@@ -101,8 +202,18 @@ public class UnitMedicHealGoal extends Goal {
     public void start() {
         this.treatTicks = 0;
         this.repathTicks = 0;
-        if (this.patient != null) {
-            this.mob.getNavigation().moveTo(this.patient, 1.30D);
+        this.smokeTrailTicks = 0;
+        if (this.patient != null && this.patient != this.mob) {
+            this.mob.getNavigation().moveTo(this.patient, 1.35D);
+            if (this.patient instanceof Player p) {
+                playMedicVoice(this.mob, MedicVoiceKind.INCOMING);
+                p.displayClientMessage(Component.translatable(
+                        "message.sem_classsystem.medic_approaching",
+                        this.mob.getName().getString()), true);
+            } else {
+                playMedicVoice(this.patient, MedicVoiceKind.CALL);
+                playMedicVoice(this.mob, MedicVoiceKind.INCOMING);
+            }
         }
     }
 
@@ -112,35 +223,58 @@ public class UnitMedicHealGoal extends Goal {
         this.mob.getNavigation().stop();
         this.patient = null;
         this.treatTicks = 0;
+        this.smokeTrailTicks = 0;
     }
 
     @Override
     public void tick() {
+        if (this.smokeCooldown > 0) {
+            this.smokeCooldown--;
+        }
         if (this.patient == null || !this.patient.isAlive()) {
             return;
         }
-        this.mob.getLookControl().setLookAt(this.patient, 35.0F, 35.0F);
-
-        double distSqr = this.mob.distanceToSqr(this.patient);
-        if (distSqr > HEAL_RANGE_SQR) {
-            // Still sprinting to patient
-            endTriagePose();
-            if (--this.repathTicks <= 0 || this.mob.getNavigation().isDone()) {
-                this.repathTicks = 8;
-                this.mob.getNavigation().moveTo(this.patient, 1.30D);
+        if (this.patient != this.mob) {
+            this.mob.getLookControl().setLookAt(this.patient, 35.0F, 35.0F);
+            double distSqr = this.mob.distanceToSqr(this.patient);
+            if (distSqr > HEAL_RANGE_SQR) {
+                endTriagePose();
+                if (--this.repathTicks <= 0 || this.mob.getNavigation().isDone()) {
+                    this.repathTicks = 8;
+                    this.mob.getNavigation().moveTo(this.patient, 1.35D);
+                }
+                return;
             }
-            return;
         }
 
-        // In treatment range: stop moving, kneel beside patient, hold IFAK in offhand,
-        // and animate two-handed field dressing.
+        // In treatment range: stop, kneel, and perform interactive two-man triage.
         this.mob.getNavigation().stop();
         beginTriagePose();
 
         this.treatTicks++;
+        if (this.treatTicks == 1) {
+            tryDeployTacticalSmoke();
+        }
+        if (this.smokeTrailTicks > 0) {
+            this.smokeTrailTicks--;
+            if (this.smokeTrailTicks % 5 == 0) {
+                emitSmokeWisp();
+            }
+        }
+
+        if (this.patient instanceof Player p && (this.treatTicks == 1 || this.treatTicks % 5 == 0)) {
+            int pct = Math.min(100, (this.treatTicks * 100) / TREAT_DURATION_TICKS);
+            String bar = buildProgressBar(pct);
+            p.displayClientMessage(Component.translatable(
+                    "message.sem_classsystem.medic_treating", bar, pct), true);
+        }
+
         if (this.treatTicks % 6 == 1) {
             this.mob.swing(InteractionHand.MAIN_HAND);
-            this.mob.playSound(SoundEvents.WOOL_PLACE, 0.75F, 1.05F + this.mob.getRandom().nextFloat() * 0.2F);
+            SoundEvent stepSound = (this.treatTicks % 12 == 1)
+                    ? SoundEvents.WOOL_PLACE
+                    : SoundEvents.ARMOR_EQUIP_LEATHER;
+            this.mob.playSound(stepSound, 0.72F, 1.02F + this.mob.getRandom().nextFloat() * 0.2F);
             if (this.mob.level() instanceof ServerLevel serverLevel) {
                 double mx = (this.mob.getX() + this.patient.getX()) * 0.5D;
                 double my = this.patient.getY() + this.patient.getBbHeight() * 0.55D;
@@ -148,10 +282,13 @@ public class UnitMedicHealGoal extends Goal {
                 ItemStack icon = new ItemStack(SemcsRegistries.IFAK_POUCH.get());
                 serverLevel.sendParticles(
                         new ItemParticleOption(ParticleTypes.ITEM, icon),
-                        mx, my, mz, 3, 0.15D, 0.12D, 0.15D, 0.02D);
+                        mx, my, mz, 2, 0.14D, 0.10D, 0.14D, 0.02D);
                 serverLevel.sendParticles(
-                        ParticleTypes.HAPPY_VILLAGER,
-                        mx, my + 0.15D, mz, 1, 0.2D, 0.15D, 0.2D, 0.01D);
+                        GAUZE_DUST,
+                        mx, my + 0.08D, mz, 3, 0.18D, 0.12D, 0.18D, 0.01D);
+                serverLevel.sendParticles(
+                        SemcsRegistries.MED_CROSS_PARTICLE.get(),
+                        mx, my + 0.35D, mz, 2, 0.20D, 0.15D, 0.20D, 0.015D);
             }
         }
 
@@ -173,9 +310,21 @@ public class UnitMedicHealGoal extends Goal {
         if (!this.mob.isUsingItem()) {
             this.mob.startUsingItem(InteractionHand.OFF_HAND);
         }
+        if (this.patient != null && this.patient != this.mob
+                && this.patient instanceof PathfinderMob allyMob
+                && (allyMob instanceof AbstractUnit || allyMob instanceof VdfUnitEntity)) {
+            allyMob.getNavigation().stop();
+            allyMob.getLookControl().setLookAt(this.mob, 30.0F, 30.0F);
+            allyMob.setShiftKeyDown(true);
+            this.crouchedPatient = allyMob;
+        }
     }
 
     private void endTriagePose() {
+        if (this.crouchedPatient != null) {
+            this.crouchedPatient.setShiftKeyDown(false);
+            this.crouchedPatient = null;
+        }
         if (this.mob.isUsingItem()) {
             this.mob.stopUsingItem();
         }
@@ -189,24 +338,104 @@ public class UnitMedicHealGoal extends Goal {
         }
     }
 
+    private void tryDeployTacticalSmoke() {
+        if (this.smokeCooldown > 0 || !(this.mob.level() instanceof ServerLevel serverLevel)) {
+            return;
+        }
+        List<Mob> threats = serverLevel.getEntitiesOfClass(
+                Mob.class,
+                this.mob.getBoundingBox().inflate(SMOKE_THREAT_RANGE),
+                m -> m.isAlive() && m != this.mob && m != this.patient
+                        && (m.getTarget() == this.mob || m.getTarget() == this.patient));
+        if (threats.isEmpty()) {
+            return;
+        }
+
+        this.smokeCooldown = SMOKE_COOLDOWN_TICKS;
+        this.smokeTrailTicks = 40;
+        double mx = (this.mob.getX() + this.patient.getX()) * 0.5D;
+        double my = this.mob.getY() + 0.35D;
+        double mz = (this.mob.getZ() + this.patient.getZ()) * 0.5D;
+
+        serverLevel.playSound(null, this.mob.blockPosition(),
+                SoundEvents.GENERIC_EXPLODE, SoundSource.NEUTRAL, 0.22F, 1.85F);
+        serverLevel.playSound(null, this.mob.blockPosition(),
+                SoundEvents.FIRE_EXTINGUISH, SoundSource.NEUTRAL, 0.80F, 0.75F);
+        serverLevel.sendParticles(ParticleTypes.CAMPFIRE_COSY_SMOKE,
+                mx, my, mz, 24, 1.35D, 0.45D, 1.35D, 0.018D);
+        serverLevel.sendParticles(ParticleTypes.POOF,
+                mx, my + 0.25D, mz, 12, 1.05D, 0.35D, 1.05D, 0.025D);
+
+        for (Mob enemy : threats) {
+            if (enemy.distanceToSqr(this.mob) > SMOKE_DROP_DIST_SQR) {
+                enemy.setTarget(null);
+            }
+        }
+    }
+
+    private void emitSmokeWisp() {
+        if (this.patient == null || !(this.mob.level() instanceof ServerLevel serverLevel)) {
+            return;
+        }
+        double mx = (this.mob.getX() + this.patient.getX()) * 0.5D;
+        double my = this.mob.getY() + 0.3D;
+        double mz = (this.mob.getZ() + this.patient.getZ()) * 0.5D;
+        serverLevel.sendParticles(ParticleTypes.CAMPFIRE_COSY_SMOKE,
+                mx, my, mz, 4, 1.1D, 0.25D, 1.1D, 0.01D);
+    }
+
     private void performHeal(LivingEntity patient) {
         if (!consumeMedicalKit()) {
             return;
         }
+        boolean wasCritical = patient.getHealth() < patient.getMaxHealth() * 0.35F;
+
         patient.heal(10.0F);
         patient.addEffect(new MobEffectInstance(MobEffects.REGENERATION, 100, 1));
         patient.removeEffect(MobEffects.POISON);
         patient.removeEffect(MobEffects.WITHER);
+        patient.removeEffect(MobEffects.WEAKNESS);
+        patient.removeEffect(MobEffects.MOVEMENT_SLOWDOWN);
+        patient.removeEffect(MobEffects.BLINDNESS);
+        patient.removeEffect(MobEffects.DARKNESS);
+        patient.removeEffect(MobEffects.HUNGER);
+
+        if (wasCritical) {
+            patient.addEffect(new MobEffectInstance(MobEffects.DAMAGE_RESISTANCE, 80, 0));
+            patient.addEffect(new MobEffectInstance(MobEffects.ABSORPTION, 120, 0));
+        }
+        if (patient instanceof PmcUnitEntity pmc) {
+            UnitNeeds.addMorale(pmc, wasCritical ? 12 : 6);
+            UnitNeeds.sustain(pmc);
+        }
+        if (patient instanceof Player p) {
+            if (hasActiveUrgentRequest()) {
+                clearUrgentRequest();
+            }
+            p.displayClientMessage(Component.translatable(wasCritical
+                    ? "message.sem_classsystem.medic_done_player_crit"
+                    : "message.sem_classsystem.medic_done_player"), true);
+        }
 
         if (patient.level() instanceof ServerLevel serverLevel) {
-            serverLevel.sendParticles(ParticleTypes.HEART,
-                    patient.getX(), patient.getY() + patient.getBbHeight() + 0.25D, patient.getZ(),
-                    6, 0.3D, 0.25D, 0.3D, 0.02D);
+            double px = patient.getX();
+            double py = patient.getY() + patient.getBbHeight() + 0.15D;
+            double pz = patient.getZ();
+            serverLevel.sendParticles(SemcsRegistries.MED_CROSS_PARTICLE.get(),
+                    px, py, pz, 6, 0.35D, 0.25D, 0.35D, 0.025D);
+            serverLevel.sendParticles(STABILIZE_RED,
+                    px, py - 0.35D, pz, 5, 0.28D, 0.25D, 0.28D, 0.02D);
         }
         patient.level().playSound(null, patient.blockPosition(),
-                SoundEvents.ARMOR_EQUIP_LEATHER, SoundSource.NEUTRAL, 0.9F, 1.15F);
+                SoundEvents.ARMOR_EQUIP_LEATHER, SoundSource.NEUTRAL, 0.85F, 1.15F);
         patient.level().playSound(null, patient.blockPosition(),
-                SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.NEUTRAL, 0.55F, 1.5F);
+                SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.NEUTRAL, 0.45F, 1.45F);
+        playMedicVoice(this.mob, MedicVoiceKind.DONE);
+    }
+
+    private static String buildProgressBar(int pct) {
+        int filled = Math.max(0, Math.min(10, pct / 10));
+        return "\u2588".repeat(filled) + "\u2591".repeat(10 - filled);
     }
 
     // Consumes one medical supply dose (inventory item/IFAK -> NBT charge -> field-triage cooldown).
@@ -276,8 +505,23 @@ public class UnitMedicHealGoal extends Goal {
     @Nullable
     private LivingEntity findPatient() {
         UnitClass myFaction = UnitClass.of(this.mob);
-        java.util.UUID owner = this.mob instanceof PmcUnitEntity pmc ? pmc.getOwnerUUID() : null;
+        UUID owner = this.mob instanceof PmcUnitEntity pmc ? pmc.getOwnerUUID() : null;
+        boolean isVdf = this.mob instanceof VdfUnitEntity;
 
+        // 1. Honor explicit [J] or click-request from an injured player
+        if (hasActiveUrgentRequest()) {
+            UUID reqId = this.mob.getPersistentData().getUUID(TAG_REQ_UUID);
+            Player reqPlayer = this.mob.level().getPlayerByUUID(reqId);
+            if (reqPlayer != null && reqPlayer.isAlive()
+                    && !reqPlayer.isSpectator()
+                    && reqPlayer.getHealth() < reqPlayer.getMaxHealth() - 0.5F
+                    && this.mob.distanceToSqr(reqPlayer) <= URGENT_RANGE_SQR) {
+                return reqPlayer;
+            }
+            clearUrgentRequest();
+        }
+
+        // 2. Scan nearby injured allies + eligible players
         List<LivingEntity> allies = this.mob.level().getEntitiesOfClass(
                 LivingEntity.class,
                 this.mob.getBoundingBox().inflate(SCAN_RANGE),
@@ -288,17 +532,23 @@ public class UnitMedicHealGoal extends Goal {
                     if (e.getHealth() >= e.getMaxHealth() - 0.5F) {
                         return false;
                     }
+                    if (e instanceof Player p) {
+                        if (p.isSpectator() || p.isCreative()) {
+                            return false;
+                        }
+                        if (isVdf) {
+                            return true;
+                        }
+                        return owner != null && owner.equals(p.getUUID());
+                    }
                     if (owner != null && e instanceof PmcUnitEntity pmc && owner.equals(pmc.getOwnerUUID())) {
                         return true;
                     }
-                    if (!(e instanceof AbstractUnit)
-                            && !(e instanceof com.poseidon.sem_classsystem.entity.VdfUnitEntity)) {
-                        // Medics also patch up their owner player
-                        return owner != null && e instanceof Player p && p.getUUID().equals(owner);
+                    if (!(e instanceof AbstractUnit) && !(e instanceof VdfUnitEntity)) {
+                        return false;
                     }
-                    if (e instanceof com.poseidon.sem_classsystem.entity.VdfUnitEntity) {
-                        return this.mob instanceof com.poseidon.sem_classsystem.entity.VdfUnitEntity
-                                || this.mob instanceof PmcUnitEntity;
+                    if (e instanceof VdfUnitEntity) {
+                        return isVdf || this.mob instanceof PmcUnitEntity;
                     }
                     if (this.mob.isAlliedTo(e)) {
                         return true;
@@ -309,14 +559,24 @@ public class UnitMedicHealGoal extends Goal {
 
         LivingEntity worst = null;
         double bestScore = Double.MAX_VALUE;
+        boolean anyCriticalAlly = false;
         for (LivingEntity ally : allies) {
             double pct = ally.getHealth() / Math.max(1.0F, ally.getMaxHealth());
+            if (pct < 0.35D) {
+                anyCriticalAlly = true;
+            }
             double distPenalty = this.mob.distanceTo(ally) * 0.01D;
-            double score = pct + distPenalty;
+            double playerBonus = (ally instanceof Player && pct < 0.50D) ? -0.35D : 0.0D;
+            double score = pct + distPenalty + playerBonus;
             if (score < bestScore) {
                 bestScore = score;
                 worst = ally;
             }
+        }
+
+        // 3. Medic self-triage when below 45% HP and no ally is in critical danger
+        if (!anyCriticalAlly && this.mob.getHealth() < this.mob.getMaxHealth() * 0.45F) {
+            return this.mob;
         }
         return worst;
     }

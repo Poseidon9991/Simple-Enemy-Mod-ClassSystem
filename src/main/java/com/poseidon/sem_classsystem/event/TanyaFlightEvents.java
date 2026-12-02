@@ -188,10 +188,6 @@ public final class TanyaFlightEvents {
         syncState(unit, false);
     }
 
-    public static int getUnitArtilleryCharges(LivingEntity unit) {
-        return Math.max(0, unit.getPersistentData().getInt(NBT_ARTILLERY_AUTH_CHARGES));
-    }
-
     public static boolean consumeMana(LivingEntity entity, int amount, boolean hitFlash) {
         if (amount <= 0) {
             if (hitFlash) {

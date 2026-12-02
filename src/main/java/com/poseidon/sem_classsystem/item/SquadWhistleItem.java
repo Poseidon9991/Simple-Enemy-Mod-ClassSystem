@@ -77,6 +77,7 @@ public class SquadWhistleItem extends Item {
                 Component.literal("§a[Whistle] " + label + " - " + units.size() + " units"), true);
         level.playSound(null, player.blockPosition(), SoundEvents.RAID_HORN.get(),
                 SoundSource.PLAYERS, 0.7F, 1.6F);
+        com.poseidon.sem_classsystem.event.UnitVoiceEvents.playSquadAck(units);
         player.getCooldowns().addCooldown(this, 12);
         return InteractionResultHolder.sidedSuccess(stack, level.isClientSide);
     }

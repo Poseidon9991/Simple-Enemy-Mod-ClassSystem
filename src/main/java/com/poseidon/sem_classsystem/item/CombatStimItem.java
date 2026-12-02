@@ -54,6 +54,8 @@ public class CombatStimItem extends Item {
             applyStim(target, 6.0F, 240);
             if (target instanceof PmcUnitEntity pmc) {
                 UnitNeeds.stimInject(pmc);
+                com.poseidon.sem_classsystem.event.UnitVoiceEvents.playVoice(
+                        pmc, com.poseidon.sem_classsystem.event.UnitVoiceEvents.VoiceKind.ORDER_ACK);
             }
             if (!player.getAbilities().instabuild) {
                 stack.shrink(1);

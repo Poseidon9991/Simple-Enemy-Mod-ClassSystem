@@ -411,6 +411,17 @@ public final class RaidAirdropService {
     }
 
     private static ItemStack rollBonusAttachment(RandomSource rand) {
+        List<ResourceLocation> allAtts = new ArrayList<>();
+        for (var entry : TimelessAPI.getAllCommonAttachmentIndex()) {
+            allAtts.add(entry.getKey());
+        }
+        if (!allAtts.isEmpty()) {
+            ResourceLocation picked = allAtts.get(rand.nextInt(allAtts.size()));
+            ItemStack att = AttachmentItemBuilder.create().setId(picked).setCount(1).build();
+            if (!att.isEmpty()) {
+                return att;
+            }
+        }
         for (int i = 0; i < BONUS_ATTACHMENTS.length; i++) {
             ResourceLocation id = BONUS_ATTACHMENTS[(rand.nextInt(BONUS_ATTACHMENTS.length) + i) % BONUS_ATTACHMENTS.length];
             if (TimelessAPI.getCommonAttachmentIndex(id).isPresent()) {
@@ -421,30 +432,149 @@ public final class RaidAirdropService {
     }
 
     private static ItemStack rollRewardGun(RandomSource rand) {
-        for (int attempt = 0; attempt < 8; attempt++) {
-            String faction = ELITE_LOADOUT_FACTIONS[rand.nextInt(ELITE_LOADOUT_FACTIONS.length)];
-            WeaponClass cls = REWARD_CLASSES[rand.nextInt(REWARD_CLASSES.length)];
-            UnitLoadout loadout = ClassLoadouts.pick(faction, cls, rand);
-            if (loadout != null && loadout.gunId != null
-                    && TimelessAPI.getCommonGunIndex(loadout.gunId).isPresent()) {
-                return buildGunStack(loadout);
+        // Dynamically collect guns across ALL loaded TaCZ gunpacks (base + installed addons)
+        List<ResourceLocation> packPrimary = new ArrayList<>();
+        List<ResourceLocation> basePrimary = new ArrayList<>();
+        List<ResourceLocation> allValid = new ArrayList<>();
+
+        for (var entry : TimelessAPI.getAllCommonGunIndex()) {
+            ResourceLocation id = entry.getKey();
+            var idx = entry.getValue();
+            if (idx == null || idx.getGunData() == null || idx.getGunData().getAmmoId() == null) {
+                continue;
+            }
+            if (TimelessAPI.getCommonAmmoIndex(idx.getGunData().getAmmoId()).isEmpty()) {
+                continue;
+            }
+            allValid.add(id);
+            String type = idx.getType();
+            if ("pistol".equalsIgnoreCase(type)) {
+                continue;
+            }
+            if ("tacz".equals(id.getNamespace())) {
+                basePrimary.add(id);
+            } else {
+                packPrimary.add(id);
             }
         }
+
+        // Strongly favor non-base TaCZ gunpack weapons (75%) when external packs are installed,
+        // while keeping elite faction loadouts & base guns (25%) in rotation.
+        boolean preferExternal = !packPrimary.isEmpty() && rand.nextFloat() < 0.75F;
+        if (preferExternal) {
+            ResourceLocation gunId = packPrimary.get(rand.nextInt(packPrimary.size()));
+            ItemStack built = buildPackGunStack(gunId, rand);
+            if (!built.isEmpty()) {
+                return built;
+            }
+        }
+
+        // 25% branch (or if no external packs): mix elite faction loadouts & full gun pool
+        if (allValid.isEmpty() || rand.nextBoolean()) {
+            for (int attempt = 0; attempt < 8; attempt++) {
+                String faction = ELITE_LOADOUT_FACTIONS[rand.nextInt(ELITE_LOADOUT_FACTIONS.length)];
+                WeaponClass cls = REWARD_CLASSES[rand.nextInt(REWARD_CLASSES.length)];
+                UnitLoadout loadout = ClassLoadouts.pick(faction, cls, rand);
+                if (loadout != null && loadout.gunId != null
+                        && TimelessAPI.getCommonGunIndex(loadout.gunId).isPresent()) {
+                    return buildGunStack(loadout);
+                }
+            }
+        }
+
+        List<ResourceLocation> pool = !packPrimary.isEmpty() ? packPrimary
+                : (!basePrimary.isEmpty() ? basePrimary : allValid);
+        if (!pool.isEmpty()) {
+            ResourceLocation gunId = pool.get(rand.nextInt(pool.size()));
+            ItemStack built = buildPackGunStack(gunId, rand);
+            if (!built.isEmpty()) {
+                return built;
+            }
+        }
+
         for (int i = 0; i < FALLBACK_GUNS.length; i++) {
             ResourceLocation gunId = FALLBACK_GUNS[(rand.nextInt(FALLBACK_GUNS.length) + i) % FALLBACK_GUNS.length];
-            var idxOpt = TimelessAPI.getCommonGunIndex(gunId);
-            if (idxOpt.isPresent()) {
-                int mag = Math.max(1, idxOpt.get().getGunData().getAmmoAmount());
-                return GunItemBuilder.create()
-                        .setId(gunId)
-                        .setAmmoCount(mag)
-                        .setAmmoInBarrel(true)
-                        .setFireMode(FireMode.AUTO)
-                        .setCount(1)
-                        .build();
+            ItemStack built = buildPackGunStack(gunId, rand);
+            if (!built.isEmpty()) {
+                return built;
             }
         }
         return ItemStack.EMPTY;
+    }
+
+    private static ItemStack buildPackGunStack(ResourceLocation gunId, RandomSource rand) {
+        var idxOpt = TimelessAPI.getCommonGunIndex(gunId);
+        if (idxOpt.isEmpty() || idxOpt.get().getGunData() == null) {
+            return ItemStack.EMPTY;
+        }
+        var data = idxOpt.get().getGunData();
+        int mag = Math.max(1, data.getAmmoAmount());
+        FireMode mode = FireMode.AUTO;
+        var modes = data.getFireModeSet();
+        if (modes != null && !modes.isEmpty()) {
+            mode = modes.contains(FireMode.AUTO) ? FireMode.AUTO : modes.get(0);
+        }
+        ItemStack stack = GunItemBuilder.create()
+                .setId(gunId)
+                .setAmmoCount(mag)
+                .setAmmoInBarrel(true)
+                .setFireMode(mode)
+                .setCount(1)
+                .build();
+        if (stack.isEmpty()) {
+            return stack;
+        }
+        installRandomCompatibleAttachments(stack, gunId.getNamespace(), rand);
+        return stack;
+    }
+
+    private static void installRandomCompatibleAttachments(ItemStack gunStack, String gunNamespace, RandomSource rand) {
+        IGun iGun = IGun.getIGunOrNull(gunStack);
+        if (iGun == null) {
+            return;
+        }
+        List<ItemStack> samePack = new ArrayList<>();
+        List<ItemStack> anyPack = new ArrayList<>();
+        for (var entry : TimelessAPI.getAllCommonAttachmentIndex()) {
+            var attType = entry.getValue().getType();
+            if (!iGun.allowAttachmentType(gunStack, attType)) {
+                continue;
+            }
+            ItemStack att = AttachmentItemBuilder.create().setId(entry.getKey()).setCount(1).build();
+            if (att.isEmpty() || !iGun.allowAttachment(gunStack, att)) {
+                continue;
+            }
+            if (gunNamespace.equals(entry.getKey().getNamespace())) {
+                samePack.add(att);
+            } else {
+                anyPack.add(att);
+            }
+        }
+        int targetCount = 1 + rand.nextInt(2); // 1-2 compatible attachments
+        List<ItemStack> pool = !samePack.isEmpty() ? samePack : anyPack;
+        if (pool.isEmpty()) {
+            return;
+        }
+        Collections.shuffle(pool, new java.util.Random(rand.nextLong()));
+        int installed = 0;
+        for (ItemStack att : pool) {
+            if (iGun.allowAttachment(gunStack, att)) {
+                iGun.installAttachment(gunStack, att);
+                installed++;
+                if (installed >= targetCount) {
+                    break;
+                }
+            }
+        }
+        if (installed < targetCount && !samePack.isEmpty() && !anyPack.isEmpty()) {
+            Collections.shuffle(anyPack, new java.util.Random(rand.nextLong()));
+            for (ItemStack att : anyPack) {
+                if (iGun.allowAttachment(gunStack, att)) {
+                    iGun.installAttachment(gunStack, att);
+                    break;
+                }
+            }
+        }
     }
 
     private static ItemStack buildGunStack(UnitLoadout loadout) {

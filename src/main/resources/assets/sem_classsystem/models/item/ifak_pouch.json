@@ -1,1 +1,6 @@
-{"parent": "minecraft:item/generated", "textures": {"layer0": "sem_classsystem:item/ifak_pouch"}}
+{
+  "parent": "minecraft:item/generated",
+  "textures": {
+    "layer0": "sem_classsystem:item/ifak_pouch"
+  }
+}

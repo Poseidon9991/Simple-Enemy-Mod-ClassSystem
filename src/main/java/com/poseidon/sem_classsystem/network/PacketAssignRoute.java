@@ -23,7 +23,7 @@ import java.util.function.Supplier;
 // must be claimed by the sender and every unit must be theirs.
 public class PacketAssignRoute {
 
-    public static final int MAX_WAYPOINTS = 16;
+    public static final int MAX_WAYPOINTS = 32;
 
     private final List<Integer> unitIds;
     private final String dimension;

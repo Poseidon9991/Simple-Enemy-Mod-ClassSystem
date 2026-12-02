@@ -154,5 +154,156 @@
     "sounds": [
       "sem_classsystem:tanya/artillery_explosion"
     ]
+  },
+  "voice_pmc_medic_call": {
+    "subtitle": "subtitles.sem_classsystem.voice_pmc_medic_call",
+    "sounds": [
+      "sem_classsystem:voice/pmc/medic_call_1",
+      "sem_classsystem:voice/pmc/medic_call_2"
+    ]
+  },
+  "voice_pmc_medic_incoming": {
+    "subtitle": "subtitles.sem_classsystem.voice_pmc_medic_incoming",
+    "sounds": [
+      "sem_classsystem:voice/pmc/medic_incoming_1",
+      "sem_classsystem:voice/pmc/medic_incoming_2"
+    ]
+  },
+  "voice_pmc_medic_done": {
+    "subtitle": "subtitles.sem_classsystem.voice_pmc_medic_done",
+    "sounds": [
+      "sem_classsystem:voice/pmc/medic_done_1",
+      "sem_classsystem:voice/pmc/medic_done_2"
+    ]
+  },
+  "voice_bhq_medic_call": {
+    "subtitle": "subtitles.sem_classsystem.voice_bhq_medic_call",
+    "sounds": [
+      "sem_classsystem:voice/bhq/medic_call_1",
+      "sem_classsystem:voice/bhq/medic_call_2"
+    ]
+  },
+  "voice_bhq_medic_incoming": {
+    "subtitle": "subtitles.sem_classsystem.voice_bhq_medic_incoming",
+    "sounds": [
+      "sem_classsystem:voice/bhq/medic_incoming_1",
+      "sem_classsystem:voice/bhq/medic_incoming_2"
+    ]
+  },
+  "voice_bhq_medic_done": {
+    "subtitle": "subtitles.sem_classsystem.voice_bhq_medic_done",
+    "sounds": [
+      "sem_classsystem:voice/bhq/medic_done_1",
+      "sem_classsystem:voice/bhq/medic_done_2"
+    ]
+  },
+  "voice_terrorist_medic_call": {
+    "subtitle": "subtitles.sem_classsystem.voice_terrorist_medic_call",
+    "sounds": [
+      "sem_classsystem:voice/terrorist/medic_call_1"
+    ]
+  },
+  "voice_terrorist_medic_incoming": {
+    "subtitle": "subtitles.sem_classsystem.voice_terrorist_medic_incoming",
+    "sounds": [
+      "sem_classsystem:voice/terrorist/medic_incoming_1"
+    ]
+  },
+  "voice_terrorist_medic_done": {
+    "subtitle": "subtitles.sem_classsystem.voice_terrorist_medic_done",
+    "sounds": [
+      "sem_classsystem:voice/terrorist/medic_done_1"
+    ]
+  },
+  "voice_pmc_backup_call": {
+    "subtitle": "subtitles.sem_classsystem.voice_pmc_backup_call",
+    "sounds": [
+      "sem_classsystem:voice/pmc/backup_call_1",
+      "sem_classsystem:voice/pmc/backup_call_2"
+    ]
+  },
+  "voice_pmc_backup_reply": {
+    "subtitle": "subtitles.sem_classsystem.voice_pmc_backup_reply",
+    "sounds": [
+      "sem_classsystem:voice/pmc/backup_reply_1",
+      "sem_classsystem:voice/pmc/backup_reply_2"
+    ]
+  },
+  "voice_pmc_kill_confirm": {
+    "subtitle": "subtitles.sem_classsystem.voice_pmc_kill_confirm",
+    "sounds": [
+      "sem_classsystem:voice/pmc/kill_confirm_1",
+      "sem_classsystem:voice/pmc/kill_confirm_2"
+    ]
+  },
+  "voice_pmc_contact": {
+    "subtitle": "subtitles.sem_classsystem.voice_pmc_contact",
+    "sounds": [
+      "sem_classsystem:voice/pmc/contact_1",
+      "sem_classsystem:voice/pmc/contact_2"
+    ]
+  },
+  "voice_pmc_order_ack": {
+    "subtitle": "subtitles.sem_classsystem.voice_pmc_order_ack",
+    "sounds": [
+      "sem_classsystem:voice/pmc/order_ack_1",
+      "sem_classsystem:voice/pmc/order_ack_2"
+    ]
+  },
+  "voice_pmc_greet": {
+    "subtitle": "subtitles.sem_classsystem.voice_pmc_greet",
+    "sounds": [
+      "sem_classsystem:voice/pmc/greet_1",
+      "sem_classsystem:voice/pmc/greet_2"
+    ]
+  },
+  "voice_bhq_backup_call": {
+    "subtitle": "subtitles.sem_classsystem.voice_bhq_backup_call",
+    "sounds": [
+      "sem_classsystem:voice/bhq/backup_call_1",
+      "sem_classsystem:voice/bhq/backup_call_2"
+    ]
+  },
+  "voice_bhq_backup_reply": {
+    "subtitle": "subtitles.sem_classsystem.voice_bhq_backup_reply",
+    "sounds": [
+      "sem_classsystem:voice/bhq/backup_reply_1",
+      "sem_classsystem:voice/bhq/backup_reply_2"
+    ]
+  },
+  "voice_bhq_kill_confirm": {
+    "subtitle": "subtitles.sem_classsystem.voice_bhq_kill_confirm",
+    "sounds": [
+      "sem_classsystem:voice/bhq/kill_confirm_1",
+      "sem_classsystem:voice/bhq/kill_confirm_2"
+    ]
+  },
+  "voice_bhq_contact": {
+    "subtitle": "subtitles.sem_classsystem.voice_bhq_contact",
+    "sounds": [
+      "sem_classsystem:voice/bhq/contact_1",
+      "sem_classsystem:voice/bhq/contact_2"
+    ]
+  },
+  "voice_bhq_order_ack": {
+    "subtitle": "subtitles.sem_classsystem.voice_bhq_order_ack",
+    "sounds": [
+      "sem_classsystem:voice/bhq/order_ack_1",
+      "sem_classsystem:voice/bhq/order_ack_2"
+    ]
+  },
+  "voice_bhq_greet": {
+    "subtitle": "subtitles.sem_classsystem.voice_bhq_greet",
+    "sounds": [
+      "sem_classsystem:voice/bhq/greet_1",
+      "sem_classsystem:voice/bhq/greet_2"
+    ]
+  },
+  "voice_terrorist_enemy_taunt": {
+    "subtitle": "subtitles.sem_classsystem.voice_terrorist_enemy_taunt",
+    "sounds": [
+      "sem_classsystem:voice/terrorist/enemy_taunt_1",
+      "sem_classsystem:voice/terrorist/enemy_taunt_2"
+    ]
   }
 }

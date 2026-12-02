@@ -135,6 +135,7 @@ public class LaserDesignatorItem extends Item {
             }
             level.playSound(null, player.blockPosition(), SoundEvents.EXPERIENCE_ORB_PICKUP,
                     SoundSource.PLAYERS, 0.6F, 1.75F);
+            com.poseidon.sem_classsystem.event.UnitVoiceEvents.playSquadAck(units);
             player.displayClientMessage(
                     Component.translatable("message.sem_classsystem.designator_target",
                                     target.getDisplayName(), dist, units.size())

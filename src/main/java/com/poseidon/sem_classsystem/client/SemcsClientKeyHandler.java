@@ -3,6 +3,7 @@ package com.poseidon.sem_classsystem.client;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.poseidon.sem_classsystem.SemClassSystem;
 import com.poseidon.sem_classsystem.item.NvgMode;
+import com.poseidon.sem_classsystem.network.PacketCallMedic;
 import com.poseidon.sem_classsystem.network.PacketOpenWornVest;
 import com.poseidon.sem_classsystem.network.PacketToggleNvg;
 import com.poseidon.sem_classsystem.network.PacketToggleTanyaAbility;
@@ -63,6 +64,13 @@ public final class SemcsClientKeyHandler {
             GLFW.GLFW_KEY_G,
             "key.categories.sem_classsystem");
 
+    public static final KeyMapping KEY_CALL_MEDIC = new KeyMapping(
+            "key.sem_classsystem.call_medic",
+            KeyConflictContext.IN_GAME,
+            InputConstants.Type.KEYSYM,
+            GLFW.GLFW_KEY_J,
+            "key.categories.sem_classsystem");
+
     private SemcsClientKeyHandler() {
     }
 
@@ -76,6 +84,7 @@ public final class SemcsClientKeyHandler {
             event.register(KEY_TANYA_ARTILLERY);
             event.register(KEY_TANYA_BOOST);
             event.register(KEY_TOGGLE_NVG);
+            event.register(KEY_CALL_MEDIC);
         }
     }
 
@@ -111,6 +120,9 @@ public final class SemcsClientKeyHandler {
                     boolean next = ClientNvgState.toggle();
                     SemcsNetwork.CHANNEL.sendToServer(new PacketToggleNvg(next));
                 }
+            }
+            if (KEY_CALL_MEDIC.consumeClick()) {
+                SemcsNetwork.CHANNEL.sendToServer(new PacketCallMedic());
             }
         }
     }

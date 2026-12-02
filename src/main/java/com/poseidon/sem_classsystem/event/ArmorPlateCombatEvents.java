@@ -26,7 +26,6 @@ import net.minecraftforge.items.IItemHandlerModifiable;
 import net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity;
 
 import java.util.List;
-import java.util.Locale;
 
 // Intercepts incoming attack & TaCZ bullet damage on any entity (Player or Unit)
 // wearing a BhqArmorItem vest or helmet with slotted ArmorPlateItem(s).

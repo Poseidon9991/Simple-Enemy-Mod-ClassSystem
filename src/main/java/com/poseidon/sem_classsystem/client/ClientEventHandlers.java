@@ -4,6 +4,7 @@ package com.poseidon.sem_classsystem.client;
 import com.poseidon.sem_classsystem.SemClassSystem;
 import com.poseidon.sem_classsystem.client.particle.ManaBlastParticle;
 import com.poseidon.sem_classsystem.client.particle.ManaSparkParticle;
+import com.poseidon.sem_classsystem.client.particle.MedCrossParticle;
 import com.poseidon.sem_classsystem.client.particle.MuzzleFlashParticle;
 import com.poseidon.sem_classsystem.client.particle.SparkParticle;
 import com.poseidon.sem_classsystem.client.particle.ZzzParticle;
@@ -79,6 +80,7 @@ public final class ClientEventHandlers {
         event.registerSpriteSet(SemcsRegistries.ZZZ_PARTICLE.get(), ZzzParticle.Provider::new);
         event.registerSpriteSet(SemcsRegistries.MANA_SPARK_PARTICLE.get(), ManaSparkParticle.Provider::new);
         event.registerSpriteSet(SemcsRegistries.MANA_BLAST_PARTICLE.get(), ManaBlastParticle.Provider::new);
+        event.registerSpriteSet(SemcsRegistries.MED_CROSS_PARTICLE.get(), MedCrossParticle.Provider::new);
     }
 
     @SubscribeEvent

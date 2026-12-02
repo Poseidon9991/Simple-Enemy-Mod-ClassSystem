@@ -23,6 +23,7 @@ import com.poseidon.sem_classsystem.item.ClassSpawnEggItem;
 import com.poseidon.sem_classsystem.item.CombatStimItem;
 import com.poseidon.sem_classsystem.item.FieldTabletItem;
 import com.poseidon.sem_classsystem.item.LaserDesignatorItem;
+import com.poseidon.sem_classsystem.item.PatrolBatonItem;
 import com.poseidon.sem_classsystem.item.SemcsCurioItem;
 import com.poseidon.sem_classsystem.item.SquadWhistleItem;
 import com.poseidon.sem_classsystem.item.TanyaBlastOrderItem;
@@ -142,6 +143,72 @@ public final class SemcsRegistries {
     public static final RegistryObject<SoundEvent> VOICE_TERRORIST_DEATH =
             SOUND_EVENTS.register("voice_terrorist_death", () -> SoundEvent.createVariableRangeEvent(
                     ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_terrorist_death")));
+    public static final RegistryObject<SoundEvent> VOICE_PMC_MEDIC_CALL =
+            SOUND_EVENTS.register("voice_pmc_medic_call", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_pmc_medic_call")));
+    public static final RegistryObject<SoundEvent> VOICE_PMC_MEDIC_INCOMING =
+            SOUND_EVENTS.register("voice_pmc_medic_incoming", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_pmc_medic_incoming")));
+    public static final RegistryObject<SoundEvent> VOICE_PMC_MEDIC_DONE =
+            SOUND_EVENTS.register("voice_pmc_medic_done", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_pmc_medic_done")));
+    public static final RegistryObject<SoundEvent> VOICE_BHQ_MEDIC_CALL =
+            SOUND_EVENTS.register("voice_bhq_medic_call", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_bhq_medic_call")));
+    public static final RegistryObject<SoundEvent> VOICE_BHQ_MEDIC_INCOMING =
+            SOUND_EVENTS.register("voice_bhq_medic_incoming", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_bhq_medic_incoming")));
+    public static final RegistryObject<SoundEvent> VOICE_BHQ_MEDIC_DONE =
+            SOUND_EVENTS.register("voice_bhq_medic_done", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_bhq_medic_done")));
+    public static final RegistryObject<SoundEvent> VOICE_TERRORIST_MEDIC_CALL =
+            SOUND_EVENTS.register("voice_terrorist_medic_call", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_terrorist_medic_call")));
+    public static final RegistryObject<SoundEvent> VOICE_TERRORIST_MEDIC_INCOMING =
+            SOUND_EVENTS.register("voice_terrorist_medic_incoming", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_terrorist_medic_incoming")));
+    public static final RegistryObject<SoundEvent> VOICE_TERRORIST_MEDIC_DONE =
+            SOUND_EVENTS.register("voice_terrorist_medic_done", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_terrorist_medic_done")));
+    public static final RegistryObject<SoundEvent> VOICE_PMC_BACKUP_CALL =
+            SOUND_EVENTS.register("voice_pmc_backup_call", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_pmc_backup_call")));
+    public static final RegistryObject<SoundEvent> VOICE_PMC_BACKUP_REPLY =
+            SOUND_EVENTS.register("voice_pmc_backup_reply", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_pmc_backup_reply")));
+    public static final RegistryObject<SoundEvent> VOICE_PMC_KILL_CONFIRM =
+            SOUND_EVENTS.register("voice_pmc_kill_confirm", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_pmc_kill_confirm")));
+    public static final RegistryObject<SoundEvent> VOICE_PMC_CONTACT =
+            SOUND_EVENTS.register("voice_pmc_contact", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_pmc_contact")));
+    public static final RegistryObject<SoundEvent> VOICE_PMC_ORDER_ACK =
+            SOUND_EVENTS.register("voice_pmc_order_ack", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_pmc_order_ack")));
+    public static final RegistryObject<SoundEvent> VOICE_PMC_GREET =
+            SOUND_EVENTS.register("voice_pmc_greet", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_pmc_greet")));
+    public static final RegistryObject<SoundEvent> VOICE_BHQ_BACKUP_CALL =
+            SOUND_EVENTS.register("voice_bhq_backup_call", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_bhq_backup_call")));
+    public static final RegistryObject<SoundEvent> VOICE_BHQ_BACKUP_REPLY =
+            SOUND_EVENTS.register("voice_bhq_backup_reply", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_bhq_backup_reply")));
+    public static final RegistryObject<SoundEvent> VOICE_BHQ_KILL_CONFIRM =
+            SOUND_EVENTS.register("voice_bhq_kill_confirm", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_bhq_kill_confirm")));
+    public static final RegistryObject<SoundEvent> VOICE_BHQ_CONTACT =
+            SOUND_EVENTS.register("voice_bhq_contact", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_bhq_contact")));
+    public static final RegistryObject<SoundEvent> VOICE_BHQ_ORDER_ACK =
+            SOUND_EVENTS.register("voice_bhq_order_ack", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_bhq_order_ack")));
+    public static final RegistryObject<SoundEvent> VOICE_BHQ_GREET =
+            SOUND_EVENTS.register("voice_bhq_greet", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_bhq_greet")));
+    public static final RegistryObject<SoundEvent> VOICE_TERRORIST_ENEMY_TAUNT =
+            SOUND_EVENTS.register("voice_terrorist_enemy_taunt", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "voice_terrorist_enemy_taunt")));
 
     // Imperial Aerial Mage (Tanya / Type-95) magic combat SFX
     public static final RegistryObject<SoundEvent> TANYA_BARRIER_DEPLOY =
@@ -198,6 +265,8 @@ public final class SemcsRegistries {
             PARTICLE_TYPES.register("mana_spark", () -> new SimpleParticleType(false));
     public static final RegistryObject<SimpleParticleType> MANA_BLAST_PARTICLE =
             PARTICLE_TYPES.register("mana_blast", () -> new SimpleParticleType(false));
+    public static final RegistryObject<SimpleParticleType> MED_CROSS_PARTICLE =
+            PARTICLE_TYPES.register("med_cross", () -> new SimpleParticleType(false));
 
     public static final RegistryObject<MenuType<RecruitTableMenu>> RECRUIT_TABLE_MENU =
             MENU_TYPES.register("recruit_table", () -> IForgeMenuType.create(RecruitTableMenu::new));
@@ -266,6 +335,11 @@ public final class SemcsRegistries {
             () -> new SquadWhistleItem(new Item.Properties().stacksTo(1))
     );
 
+    public static final RegistryObject<Item> PATROL_BATON = ITEMS.register(
+            "patrol_baton",
+            () -> new PatrolBatonItem(new Item.Properties().stacksTo(1))
+    );
+
     public static final RegistryObject<Item> LASER_DESIGNATOR = ITEMS.register(
             "laser_designator",
             () -> new LaserDesignatorItem(new Item.Properties().stacksTo(1))
@@ -332,6 +406,7 @@ public final class SemcsRegistries {
                             .mapColor(MapColor.METAL)
                             .strength(2.0F)
                             .sound(SoundType.METAL)
+                            .noOcclusion()
             )
     );
 
@@ -353,6 +428,7 @@ public final class SemcsRegistries {
                             .mapColor(MapColor.QUARTZ)
                             .strength(1.5F)
                             .sound(SoundType.METAL)
+                            .noOcclusion()
             )
     );
 
@@ -374,6 +450,7 @@ public final class SemcsRegistries {
                             .mapColor(MapColor.COLOR_CYAN)
                             .strength(2.0F)
                             .sound(SoundType.METAL)
+                            .noOcclusion()
             )
     );
 
@@ -767,6 +844,7 @@ public final class SemcsRegistries {
                         output.accept(TANYA_BOOTS.get());
                         output.accept(TANYA_BLAST_ORDER.get());
                         output.accept(SQUAD_WHISTLE.get());
+                        output.accept(PATROL_BATON.get());
                         output.accept(LASER_DESIGNATOR.get());
                         output.accept(FIELD_TABLET.get());
                         output.accept(SPOTTING_SCOPE.get());
@@ -875,6 +953,7 @@ public final class SemcsRegistries {
             }
             if (event.getTabKey() == CreativeModeTabs.TOOLS_AND_UTILITIES) {
                 event.accept(SQUAD_WHISTLE.get());
+                event.accept(PATROL_BATON.get());
                 event.accept(LASER_DESIGNATOR.get());
                 event.accept(FIELD_TABLET.get());
                 event.accept(SPOTTING_SCOPE.get());

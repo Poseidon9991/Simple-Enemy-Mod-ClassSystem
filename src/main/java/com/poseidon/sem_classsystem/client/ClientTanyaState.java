@@ -132,11 +132,6 @@ public final class ClientTanyaState {
         return e != null && e.barrierActive && e.manaTicks > 0;
     }
 
-    public static boolean isInfusionActive(int entityId) {
-        Entry e = STATES.get(entityId);
-        return e != null && e.infusionActive && e.manaTicks > 0;
-    }
-
     public static boolean isFlying(int entityId) {
         Entry e = STATES.get(entityId);
         return e != null && e.flying;

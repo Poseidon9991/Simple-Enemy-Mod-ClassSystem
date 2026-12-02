@@ -54,8 +54,6 @@ public final class TanyaBarrierRenderer {
             SemClassSystem.MODID, "textures/entity/tanya_circle_sub_reticle.png");
     public static final ResourceLocation CIRCLE_TRI_TEX = ResourceLocation.fromNamespaceAndPath(
             SemClassSystem.MODID, "textures/entity/tanya_circle_sub_tri.png");
-    public static final ResourceLocation RUNE_PLATE_TEX = ResourceLocation.fromNamespaceAndPath(
-            SemClassSystem.MODID, "textures/entity/tanya_rune_plate.png");
     public static final ResourceLocation FLASH_BEAM_TEX = ResourceLocation.fromNamespaceAndPath(
             SemClassSystem.MODID, "textures/entity/tanya_flash_beam.png");
     public static final ResourceLocation FLASH_STAR_TEX = ResourceLocation.fromNamespaceAndPath(

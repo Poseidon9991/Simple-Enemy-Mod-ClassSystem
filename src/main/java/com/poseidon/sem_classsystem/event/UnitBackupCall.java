@@ -66,6 +66,7 @@ public final class UnitBackupCall {
                         : UnitClass.of(ally) == faction;
 
         int responding = 0;
+        AbstractUnit firstResponder = null;
         if (attacker != null
                 && !(attacker instanceof AbstractUnit atk && sameSide.test(atk))) {
             for (AbstractUnit ally : unit.level().getEntitiesOfClass(
@@ -75,7 +76,16 @@ public final class UnitBackupCall {
                             && e.getTarget() == null && sameSide.test(e))) {
                 ally.setTarget(attacker);
                 ally.setLastHurtByMob(attacker);
+                if (firstResponder == null) {
+                    firstResponder = ally;
+                }
                 responding++;
+            }
+        }
+        if (responding > 0) {
+            UnitVoiceEvents.playVoice(unit, UnitVoiceEvents.VoiceKind.BACKUP_CALL);
+            if (firstResponder != null) {
+                UnitVoiceEvents.playVoice(firstResponder, UnitVoiceEvents.VoiceKind.BACKUP_REPLY);
             }
         }
 

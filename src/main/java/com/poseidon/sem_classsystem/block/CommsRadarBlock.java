@@ -24,6 +24,9 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jetbrains.annotations.Nullable;
 
 // Tactical Comms & Radar Dish:
@@ -33,12 +36,22 @@ import org.jetbrains.annotations.Nullable;
 public class CommsRadarBlock extends HorizontalDirectionalBlock implements EntityBlock {
 
     public static final BooleanProperty ALERT = BooleanProperty.create("alert");
+    private static final VoxelShape SHAPE = Shapes.or(
+            Block.box(1.0D, 0.0D, 1.0D, 15.0D, 4.5D, 15.0D),
+            Block.box(2.0D, 4.5D, 2.0D, 14.0D, 10.5D, 13.0D),
+            Block.box(2.5D, 10.5D, 2.5D, 13.5D, 16.0D, 13.5D)
+    );
 
     public CommsRadarBlock(Properties properties) {
         super(properties);
         this.registerDefaultState(this.getStateDefinition().any()
                 .setValue(FACING, Direction.NORTH)
                 .setValue(ALERT, false));
+    }
+
+    @Override
+    public VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
+        return SHAPE;
     }
 
     @Override

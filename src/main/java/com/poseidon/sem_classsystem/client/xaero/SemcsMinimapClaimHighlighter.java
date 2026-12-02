@@ -8,7 +8,6 @@ import net.minecraft.world.level.Level;
 import xaero.common.minimap.highlight.ChunkHighlighter;
 import xaero.hud.minimap.info.render.compile.InfoDisplayCompiler;
 
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 

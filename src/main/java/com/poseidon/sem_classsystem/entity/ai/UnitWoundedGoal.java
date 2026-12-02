@@ -54,6 +54,9 @@ public class UnitWoundedGoal extends Goal {
     @Override
     public void start() {
         this.retreatTicks = RETREAT_TICKS;
+        if (nearestMedic() != null) {
+            UnitMedicHealGoal.playMedicVoice(this.unit, UnitMedicHealGoal.MedicVoiceKind.CALL);
+        }
     }
 
     @Override

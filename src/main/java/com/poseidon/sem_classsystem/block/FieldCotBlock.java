@@ -35,7 +35,7 @@ import org.jetbrains.annotations.Nullable;
 // and allowing players to toggle the cot's Day/Night shift on right-click.
 public class FieldCotBlock extends HorizontalDirectionalBlock implements EntityBlock {
 
-    private static final VoxelShape SHAPE = Block.box(1.0D, 0.0D, 1.0D, 15.0D, 8.0D, 15.0D);
+    private static final VoxelShape SHAPE = Block.box(1.0D, 0.0D, 1.0D, 15.0D, 8.8D, 15.0D);
 
     public FieldCotBlock(Properties properties) {
         super(properties);
