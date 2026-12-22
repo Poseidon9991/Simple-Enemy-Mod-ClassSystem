@@ -33,11 +33,14 @@ public final class UnitNeeds {
     private static final String TAG_HUNGER = "semcs_needs_hunger";
     private static final String TAG_ENERGY = "semcs_needs_energy";
     private static final String TAG_MORALE = "semcs_needs_morale";
+    private static final String TAG_MORALE_F = "semcs_needs_morale_f";
     private static final String TAG_LAST = "semcs_needs_last";   // gameTime of last drain
     private static final String TAG_STARVING = "semcs_needs_starving"; // ticks at 0 hunger
     private static final String TAG_BED = "semcs_needs_bed";     // BlockPos.asLong, claimed bunk
     private static final String TAG_SHIFT = "semcs_needs_shift"; // SHIFT_AUTO / DAY / NIGHT
     private static final String TAG_BARKED = "semcs_needs_barked"; // bitmask of fired barks
+    private static final String TAG_DEPOT_UNTIL = "semcs_needs_depot_until";
+    private static final String TAG_BREAK_UNTIL = "semcs_needs_break_until";
 
     // Shift schedule: AUTO sleeps whenever exhausted (default behaviour),
     // DAY-shift units work the day and bunk down at night, NIGHT-shift is
@@ -70,19 +73,37 @@ public final class UnitNeeds {
     public static int hunger(PmcUnitEntity unit) {
         CompoundTag data = unit.getPersistentData();
         ensureInit(unit, data);
+        data.putLong(TAG_DEPOT_UNTIL, unit.level().getGameTime() + 40L);
         return (int) Math.ceil(data.getFloat(TAG_HUNGER));
     }
 
     public static int energy(PmcUnitEntity unit) {
         CompoundTag data = unit.getPersistentData();
         ensureInit(unit, data);
+        data.putLong(TAG_DEPOT_UNTIL, unit.level().getGameTime() + 40L);
         return (int) Math.ceil(data.getFloat(TAG_ENERGY));
     }
 
     public static int morale(PmcUnitEntity unit) {
         CompoundTag data = unit.getPersistentData();
         ensureInit(unit, data);
-        return data.getInt(TAG_MORALE);
+        data.putLong(TAG_DEPOT_UNTIL, unit.level().getGameTime() + 40L);
+        return Math.round(getMoraleFloat(data));
+    }
+
+    private static float getMoraleFloat(CompoundTag data) {
+        if (data.contains(TAG_MORALE_F)) {
+            return data.getFloat(TAG_MORALE_F);
+        }
+        int legacy = data.getInt(TAG_MORALE);
+        data.putFloat(TAG_MORALE_F, legacy);
+        return legacy;
+    }
+
+    private static void setMoraleFloat(CompoundTag data, float val) {
+        float clamped = Math.max(0.0F, Math.min(MORALE_MAX, val));
+        data.putFloat(TAG_MORALE_F, clamped);
+        data.putInt(TAG_MORALE, Math.round(clamped));
     }
 
     // Units that existed before [needs] was switched on (or before their
@@ -91,8 +112,10 @@ public final class UnitNeeds {
         if (!data.contains(TAG_LAST)) {
             data.putFloat(TAG_HUNGER, MAX);
             data.putFloat(TAG_ENERGY, MAX);
-            data.putInt(TAG_MORALE, MORALE_BASE);
+            setMoraleFloat(data, MORALE_BASE);
             data.putLong(TAG_LAST, unit.level().getGameTime());
+        } else if (!data.contains(TAG_MORALE_F)) {
+            data.putFloat(TAG_MORALE_F, data.getInt(TAG_MORALE));
         }
     }
 
@@ -112,13 +135,18 @@ public final class UnitNeeds {
     }
 
     // Morale-driven accuracy scale for UnitClassAttributes.spreadMultiplier:
-    // full morale -> x1.0, zero morale -> x1.6 spread (shaky hands).
+    // high morale (>= 85) sharpens aim down to x0.90 at 100;
+    // below 85 degrades aim smoothly up to x1.60 at 0 (shaky hands).
     public static double spreadPenaltyScale(Entity entity) {
         if (!(entity instanceof PmcUnitEntity pmc) || !appliesTo(pmc)) {
             return 1.0;
         }
-        double deficit = (MORALE_MAX - morale(pmc)) / (double) MORALE_MAX;
-        return 1.0 + deficit * 0.6;
+        int m = morale(pmc);
+        if (m >= 85) {
+            return 1.0 - ((m - 85) / 15.0) * 0.10;
+        }
+        double deficit = (85 - m) / 85.0;
+        return 1.0 + deficit * 0.60;
     }
 
     // Low morale + getting shot = a chance the unit breaks for cover. Read
@@ -139,7 +167,8 @@ public final class UnitNeeds {
             return;
         }
         CompoundTag data = unit.getPersistentData();
-        ensureInit(unit, data);   // first contact: fed, rested, steady
+        ensureInit(unit, data);
+        data.putLong(TAG_DEPOT_UNTIL, unit.level().getGameTime() + 40L);   // first contact: fed, rested, steady
         long now = unit.level().getGameTime();
         long elapsed = Math.min(now - data.getLong(TAG_LAST), 24000L * 3);   // cap offline catch-up at 3 days
         data.putLong(TAG_LAST, now);
@@ -168,10 +197,35 @@ public final class UnitNeeds {
         tickMorale(unit, data, elapsed);
         tickStarvation(unit, data, elapsed);
         tickBarks(unit, data);
+
+        // Mounted drivers/pilots have Flag.MOVE occupied by vehicle control, so eat carried rations in-seat when hungry.
+        if (unit.isPassenger() && !unit.isUsingItem()
+                && hunger(unit) <= 14
+                && (unit.getTarget() == null || !unit.getTarget().isAlive())) {
+            tryEatCarriedInSeat(unit);
+        }
+    }
+
+    private static void tryEatCarriedInSeat(PmcUnitEntity unit) {
+        var found = com.poseidon.sem_classsystem.entity.ai.UnitSelfHealGoal.findFood(unit);
+        if (found == null) {
+            return;
+        }
+        ItemStack eaten = found.consumeOne().get();
+        if (eaten.isEmpty()) {
+            return;
+        }
+        try {
+            eaten.copy().finishUsingItem(unit.level(), unit);
+        } catch (Throwable ignored) {
+        }
+        feed(unit, eaten);
+        unit.playSound(net.minecraft.sounds.SoundEvents.GENERIC_EAT, 0.7F,
+                0.9F + unit.getRandom().nextFloat() * 0.2F);
     }
 
     private static void tickMorale(PmcUnitEntity unit, CompoundTag data, long elapsed) {
-        int morale = data.getInt(TAG_MORALE);
+        float morale = getMoraleFloat(data);
         double delta = 0;
         if (data.getFloat(TAG_HUNGER) <= 0) {
             delta -= elapsed / 600.0;    // starving grinds morale fast
@@ -180,10 +234,10 @@ public final class UnitNeeds {
             delta -= elapsed / 1200.0;
         }
         if (delta == 0) {
-            // Healthy unit drifts back toward baseline.
+            // Healthy unit drifts back toward baseline (stored as float so 40-tick steps accumulate).
             delta = (MORALE_BASE - morale) * Math.min(1.0, elapsed / 2400.0) * 0.05;
         }
-        data.putInt(TAG_MORALE, clamp((int) Math.round(morale + delta), 0, MORALE_MAX));
+        setMoraleFloat(data, (float) (morale + delta));
     }
 
     private static void tickStarvation(PmcUnitEntity unit, CompoundTag data, long elapsed) {
@@ -212,7 +266,7 @@ public final class UnitNeeds {
         if (data.getFloat(TAG_HUNGER) <= 0) mask |= BARK_STARVING;
         else if (data.getFloat(TAG_HUNGER) <= 6) mask |= BARK_HUNGRY;
         if (data.getFloat(TAG_ENERGY) <= EXHAUSTED_AT) mask |= BARK_TIRED;
-        if (data.getInt(TAG_MORALE) < 30) mask |= BARK_SHAKEN;
+        if (Math.round(getMoraleFloat(data)) < 30) mask |= BARK_SHAKEN;
 
         int fired = data.getInt(TAG_BARKED);
         int fresh = mask & ~fired;
@@ -255,8 +309,7 @@ public final class UnitNeeds {
             return;
         }
         sl.playSound(null, unit.blockPosition(), voiceFor(unit, critical),
-                net.minecraft.sounds.SoundSource.NEUTRAL, 0.6F,
-                0.95F + unit.getRandom().nextFloat() * 0.1F);
+                net.minecraft.sounds.SoundSource.NEUTRAL, 0.6F, 1.0F);
         net.minecraft.server.level.ServerPlayer player = sl.getServer().getPlayerList().getPlayer(owner);
         if (player == null) {
             return;
@@ -307,6 +360,7 @@ public final class UnitNeeds {
         FoodProperties food = stack.getFoodProperties(unit);
         CompoundTag data = unit.getPersistentData();
         ensureInit(unit, data);
+        data.putLong(TAG_DEPOT_UNTIL, unit.level().getGameTime() + 40L);
         float hunger = data.getFloat(TAG_HUNGER)
                 + (food != null ? food.getNutrition() : 2);
         data.putFloat(TAG_HUNGER, Math.min(MAX, hunger));
@@ -323,6 +377,7 @@ public final class UnitNeeds {
         }
         CompoundTag data = unit.getPersistentData();
         ensureInit(unit, data);
+        data.putLong(TAG_DEPOT_UNTIL, unit.level().getGameTime() + 40L);
         data.putFloat(TAG_HUNGER, Math.min(MAX, data.getFloat(TAG_HUNGER) + 0.5F));
         data.putFloat(TAG_ENERGY, Math.min(MAX, data.getFloat(TAG_ENERGY) + 0.5F));
     }
@@ -341,19 +396,126 @@ public final class UnitNeeds {
         addMorale(unit, 15);
     }
 
+    // Shift wake-up with partial rest still grants proportional morale recovery.
+    public static void onPartialRested(PmcUnitEntity unit, int energyReached, boolean onCot) {
+        int bonus = Math.max(4, Math.round(15.0F * energyReached / (float) MAX));
+        if (onCot) {
+            bonus += 3;
+        }
+        addMorale(unit, bonus);
+    }
+
     public static void addMorale(PmcUnitEntity unit, int delta) {
         if (!appliesTo(unit)) {
             return;
         }
         CompoundTag data = unit.getPersistentData();
-        data.putInt(TAG_MORALE, clamp(data.getInt(TAG_MORALE) + delta, 0, MORALE_MAX));
+        ensureInit(unit, data);
+        data.putLong(TAG_DEPOT_UNTIL, unit.level().getGameTime() + 40L);
+        setMoraleFloat(data, getMoraleFloat(data) + delta);
     }
 
     // +1 energy per call - UnitSleepGoal paces this by sleepEnergyTicks.
     public static void restoreEnergy(PmcUnitEntity unit) {
         CompoundTag data = unit.getPersistentData();
         ensureInit(unit, data);
+        data.putLong(TAG_DEPOT_UNTIL, unit.level().getGameTime() + 40L);
         data.putFloat(TAG_ENERGY, Math.min(MAX, data.getFloat(TAG_ENERGY) + 1));
+    }
+
+    // Mounted crew resting inside a stationary vehicle parked on an allied Vehicle Depot.
+    public static void serviceCrewOnDepot(PmcUnitEntity unit, int intervalTicks) {
+        if (!appliesTo(unit) || !unit.isAlive()
+                || (unit.getTarget() != null && unit.getTarget().isAlive())) {
+            return;
+        }
+        CompoundTag data = unit.getPersistentData();
+        ensureInit(unit, data);
+        data.putLong(TAG_DEPOT_UNTIL, unit.level().getGameTime() + 40L);
+
+        int energyPace = Math.max(20, ClassSystemConfig.sleepEnergyTicks());
+        float curEnergy = data.getFloat(TAG_ENERGY);
+        if (curEnergy < MAX) {
+            float gain = intervalTicks / (float) energyPace;
+            data.putFloat(TAG_ENERGY, Math.min(MAX, curEnergy + gain));
+        }
+        if (data.getFloat(TAG_ENERGY) > EXHAUSTED_AT) {
+            data.putInt(TAG_BARKED, data.getInt(TAG_BARKED) & ~BARK_TIRED);
+        }
+
+        float curMorale = getMoraleFloat(data);
+        if (curMorale < MORALE_BASE) {
+            setMoraleFloat(data, Math.min(MORALE_BASE, curMorale + intervalTicks / 1200.0F));
+        }
+        if (getMoraleFloat(data) >= 30.0F) {
+            data.putInt(TAG_BARKED, data.getInt(TAG_BARKED) & ~BARK_SHAKEN);
+        }
+
+        int healPace = ClassSystemConfig.sleepHealTicks();
+        if (healPace > 0 && unit.getHealth() < unit.getMaxHealth()
+                && (unit.tickCount % Math.max(intervalTicks, healPace)) < intervalTicks) {
+            unit.heal(1.0F);
+        }
+    }
+
+    public static boolean isRestingAtDepot(PmcUnitEntity unit) {
+        long until = unit.getPersistentData().getLong(TAG_DEPOT_UNTIL);
+        return until > 0 && unit.level().getGameTime() <= until;
+    }
+
+    // Safe to hop out of a stationary ground vehicle/mortar to visit a base bed or pantry.
+    public static boolean canDismountForNeeds(PmcUnitEntity unit) {
+        if (!unit.isPassenger()) {
+            return true;
+        }
+        Entity veh = unit.getVehicle();
+        if (veh == null || !veh.onGround() || isRestingAtDepot(unit)) {
+            return false;
+        }
+        return veh.getDeltaMovement().horizontalDistanceSqr() < 0.01D;
+    }
+
+    public static void setOnNeedsBreak(PmcUnitEntity unit, boolean active) {
+        CompoundTag data = unit.getPersistentData();
+        if (active) {
+            data.putLong(TAG_BREAK_UNTIL, unit.level().getGameTime() + 160L);
+        } else {
+            data.remove(TAG_BREAK_UNTIL);
+        }
+    }
+
+    public static boolean isOnNeedsBreak(PmcUnitEntity unit) {
+        long until = unit.getPersistentData().getLong(TAG_BREAK_UNTIL);
+        return until > 0 && unit.level().getGameTime() < until;
+    }
+
+    // Rejects non-food and foods carrying harmful effects (Rotten Flesh, Spider Eye,
+    // Poisonous Potato, Pufferfish, Raw Chicken, etc.) so units stay healthy.
+    public static boolean isSafeFood(ItemStack stack, net.minecraft.world.entity.LivingEntity entity) {
+        if (stack.isEmpty()) {
+            return false;
+        }
+        FoodProperties food = stack.getFoodProperties(entity);
+        if (food == null && !stack.isEdible()) {
+            return false;
+        }
+        if (food != null) {
+            for (var pair : food.getEffects()) {
+                if (pair.getFirst() != null
+                        && pair.getFirst().getEffect().getCategory() == net.minecraft.world.effect.MobEffectCategory.HARMFUL) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    public static int foodNutritionScore(ItemStack stack, net.minecraft.world.entity.LivingEntity entity) {
+        if (!isSafeFood(stack, entity)) {
+            return -1;
+        }
+        FoodProperties food = stack.getFoodProperties(entity);
+        return food != null ? food.getNutrition() : 1;
     }
 
     // Combat Stim / Auto-Injector: immediate burst recovery of stamina & morale
@@ -365,6 +527,7 @@ public final class UnitNeeds {
         }
         CompoundTag data = unit.getPersistentData();
         ensureInit(unit, data);
+        data.putLong(TAG_DEPOT_UNTIL, unit.level().getGameTime() + 40L);
         data.putFloat(TAG_ENERGY, Math.min(MAX, data.getFloat(TAG_ENERGY) + 12.0F));
         addMorale(unit, 25);
         data.putInt(TAG_BARKED, data.getInt(TAG_BARKED) & ~(BARK_TIRED | BARK_SHAKEN));

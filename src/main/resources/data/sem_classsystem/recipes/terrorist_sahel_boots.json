@@ -1,0 +1,21 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "L L",
+    "SCS"
+  ],
+  "key": {
+    "L": {
+      "item": "minecraft:yellow_wool"
+    },
+    "S": {
+      "item": "minecraft:sand"
+    },
+    "C": {
+      "item": "minecraft:iron_boots"
+    }
+  },
+  "result": {
+    "item": "sem_classsystem:terrorist_sahel_boots"
+  }
+}

@@ -317,7 +317,7 @@ public class UnitSelfHealGoal extends Goal {
         }
     }
 
-    record FoundConsumable(ItemStack preview, Supplier<ItemStack> consumeOne) {}
+    public record FoundConsumable(ItemStack preview, Supplier<ItemStack> consumeOne) {}
 
     static FoundConsumable findConsumable(LivingEntity entity) {
         return findConsumable(entity, UnitSelfHealGoal::isHealOrFoodItem);
@@ -325,13 +325,12 @@ public class UnitSelfHealGoal extends Goal {
 
     // Food-only variant for the hunger goal - bandages and buff
     // potions do not count as rations.
-    static FoundConsumable findFood(LivingEntity entity) {
+    public static FoundConsumable findFood(LivingEntity entity) {
         return findConsumable(entity, UnitSelfHealGoal::isFoodItem);
     }
 
     static boolean isFoodItem(ItemStack stack, LivingEntity entity) {
-        return !stack.isEmpty()
-                && (stack.isEdible() || stack.getFoodProperties(entity) != null);
+        return com.poseidon.sem_classsystem.needs.UnitNeeds.isSafeFood(stack, entity);
     }
 
     private static FoundConsumable findConsumable(LivingEntity entity,

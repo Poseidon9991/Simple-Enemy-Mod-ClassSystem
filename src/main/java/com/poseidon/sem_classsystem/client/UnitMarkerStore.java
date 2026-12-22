@@ -2,6 +2,8 @@
 package com.poseidon.sem_classsystem.client;
 
 import com.poseidon.sem_classsystem.map.UnitMarker;
+import com.poseidon.sem_classsystem.map.VehicleCatalogEntry;
+import com.poseidon.sem_classsystem.map.VehicleMarker;
 import com.poseidon.sem_classsystem.network.PacketSyncClaims;
 import net.minecraft.world.level.ChunkPos;
 
@@ -25,6 +27,16 @@ public final class UnitMarkerStore {
     private static List<UnitMarker> markers = List.of();
     private static final Map<Integer, UnitMarker> BY_ID = new HashMap<>();
     private static final Set<Integer> SELECTED = new HashSet<>();
+    private static List<VehicleMarker> vehicleMarkers = List.of();
+    private static String depotDimension = "";
+    private static List<net.minecraft.core.BlockPos> depotPads = List.of();
+    private static boolean poolCanEdit = true;
+    private static Map<String, List<String>> worldSpawnPools = Map.of();
+    private static Map<String, List<String>> worldRoleLists = Map.of();
+    private static List<VehicleCatalogEntry> vehicleCatalog = List.of();
+    @Nullable
+    private static VehicleMarker rightClickedVehicle;
+    private static int selectedVehicleId = -1;
 
     // dimension -> owner -> chunk longs, from PacketSyncClaims
     private static String claimsDimension = "";
@@ -65,6 +77,117 @@ public final class UnitMarkerStore {
 
     public static List<UnitMarker> markers() {
         return markers;
+    }
+
+    public static void acceptVehicleMarkers(List<VehicleMarker> incoming, String depotDim,
+                                            List<net.minecraft.core.BlockPos> depots) {
+        vehicleMarkers = List.copyOf(incoming);
+        depotDimension = depotDim != null ? depotDim : "";
+        depotPads = List.copyOf(depots);
+        if (selectedVehicleId >= 0 && selectedVehicle() == null) {
+            selectedVehicleId = -1;
+        }
+    }
+
+    public static List<VehicleMarker> vehicleMarkers() {
+        return vehicleMarkers;
+    }
+
+    public static String depotDimension() {
+        return depotDimension;
+    }
+
+    public static List<net.minecraft.core.BlockPos> depotPads() {
+        return depotPads;
+    }
+
+    public static void acceptVehiclePools(boolean canEdit,
+                                          Map<String, List<String>> pools,
+                                          Map<String, List<String>> roles,
+                                          List<VehicleCatalogEntry> catalog) {
+        poolCanEdit = canEdit;
+        Map<String, List<String>> sp = new java.util.LinkedHashMap<>();
+        pools.forEach((k, v) -> sp.put(k, List.copyOf(v)));
+        worldSpawnPools = java.util.Collections.unmodifiableMap(sp);
+        Map<String, List<String>> rl = new java.util.LinkedHashMap<>();
+        roles.forEach((k, v) -> rl.put(k, List.copyOf(v)));
+        worldRoleLists = java.util.Collections.unmodifiableMap(rl);
+        vehicleCatalog = List.copyOf(catalog);
+    }
+
+    public static boolean poolCanEdit() {
+        return poolCanEdit;
+    }
+
+    public static List<String> worldSpawnPool(String key) {
+        return worldSpawnPools.getOrDefault(key, List.of());
+    }
+
+    public static List<String> worldRoleList(String roleKey) {
+        return worldRoleLists.getOrDefault(roleKey, List.of());
+    }
+
+    @Nullable
+    public static String worldRoleOverrideOf(String entityId) {
+        for (Map.Entry<String, List<String>> e : worldRoleLists.entrySet()) {
+            if (e.getValue().contains(entityId)) return e.getKey();
+        }
+        return null;
+    }
+
+    public static List<VehicleCatalogEntry> vehicleCatalog() {
+        return vehicleCatalog;
+    }
+
+    public static void setRightClickedVehicle(@Nullable VehicleMarker vm) {
+        rightClickedVehicle = vm;
+    }
+
+    @Nullable
+    public static VehicleMarker rightClickedVehicle() {
+        return rightClickedVehicle;
+    }
+
+    public static boolean isVehicleSelected(VehicleMarker vm) {
+        return selectedVehicleId >= 0 && vm.entityId() == selectedVehicleId;
+    }
+
+    public static boolean toggleSelectedVehicle(VehicleMarker vm) {
+        if (selectedVehicleId == vm.entityId()) {
+            selectedVehicleId = -1;
+        } else {
+            selectedVehicleId = vm.entityId();
+        }
+        return true;
+    }
+
+    @Nullable
+    public static VehicleMarker selectedVehicle() {
+        if (selectedVehicleId < 0) return null;
+        for (VehicleMarker vm : vehicleMarkers) {
+            if (vm.entityId() == selectedVehicleId) {
+                return vm;
+            }
+        }
+        return null;
+    }
+
+    public static void clearSelectedVehicle() {
+        selectedVehicleId = -1;
+    }
+
+    @Nullable
+    public static VehicleMarker vehicleMarkerForCrew(int unitEntityId) {
+        for (VehicleMarker vm : vehicleMarkers) {
+            int[] crew = vm.ownedCrewIds();
+            if (crew == null) continue;
+            for (int id : crew) {
+                if (id == unitEntityId) {
+                    return vm;
+                }
+            }
+        }
+        return null;
     }
 
     // ---- casualty board ------------------------------------------------------
@@ -111,8 +234,46 @@ public final class UnitMarkerStore {
         }
     }
 
+    public static boolean hasSelectedOwnCrew(VehicleMarker vm) {
+        for (int id : vm.ownedCrewIds()) {
+            UnitMarker m = BY_ID.get(id);
+            if (m != null && m.allegiance() == UnitMarker.Allegiance.OWN && SELECTED.contains(id)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Clicking a crewed friendly vehicle selects/deselects its OWN crew units on the map.
+    public static boolean toggleVehicleCrewSelected(VehicleMarker vm) {
+        if (vm.ownedCrewIds() == null || vm.ownedCrewIds().length == 0) {
+            return false;
+        }
+        java.util.List<Integer> ownIds = new java.util.ArrayList<>();
+        boolean allSelected = true;
+        for (int id : vm.ownedCrewIds()) {
+            UnitMarker m = BY_ID.get(id);
+            if (m != null && m.allegiance() == UnitMarker.Allegiance.OWN) {
+                ownIds.add(id);
+                if (!SELECTED.contains(id)) {
+                    allSelected = false;
+                }
+            }
+        }
+        if (ownIds.isEmpty()) {
+            return false;
+        }
+        if (allSelected) {
+            SELECTED.removeAll(ownIds);
+        } else {
+            SELECTED.addAll(ownIds);
+        }
+        return true;
+    }
+
     public static void clearSelection() {
         SELECTED.clear();
+        selectedVehicleId = -1;
     }
 
     // Live entity ids of selected OWN units - what order packets iterate.
@@ -232,6 +393,13 @@ public final class UnitMarkerStore {
         markers = List.of();
         BY_ID.clear();
         SELECTED.clear();
+        vehicleMarkers = List.of();
+        depotDimension = "";
+        depotPads = List.of();
+        worldSpawnPools = Map.of();
+        worldRoleLists = Map.of();
+        vehicleCatalog = List.of();
+        rightClickedVehicle = null;
         claimsDimension = "";
         CLAIMS.clear();
         pingDimension = "";

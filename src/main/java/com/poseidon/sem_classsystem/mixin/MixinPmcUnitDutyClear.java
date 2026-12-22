@@ -35,5 +35,13 @@ public abstract class MixinPmcUnitDutyClear {
                 self.getNavigation().stop();
             }
         }
+        // Any active move/follow/attack order supersedes pending helicopter land-here / park state
+        if ((order == OrderType.MOVE_TO_POSITION || order == OrderType.FOLLOW_COMMANDER
+                || order == OrderType.ATTACK_THAT_TARGET) && !self.level().isClientSide) {
+            self.getPersistentData().remove("semcs_heli_land_pos");
+            self.getPersistentData().remove("semcs_park_depot");
+            self.getPersistentData().remove("semcs_park_field");
+            self.getPersistentData().putBoolean("semcs_heli_parked", false);
+        }
     }
 }

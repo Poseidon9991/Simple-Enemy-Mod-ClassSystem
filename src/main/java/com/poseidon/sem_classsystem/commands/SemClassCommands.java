@@ -153,7 +153,11 @@ public final class SemClassCommands {
                         .requires(src -> src.hasPermission(2))
                         .executes(ctx -> triggerAirdrop(ctx, 12))
                         .then(Commands.argument("size", IntegerArgumentType.integer(1, 32))
-                                .executes(ctx -> triggerAirdrop(ctx, IntegerArgumentType.getInteger(ctx, "size"))))));
+                                .executes(ctx -> triggerAirdrop(ctx, IntegerArgumentType.getInteger(ctx, "size")))))
+
+                // ---- /semcs perf ----
+                .then(Commands.literal("perf")
+                        .executes(SemClassCommands::showPerf)));
     }
 
     // ---- recruit_class ------------------------------------------------
@@ -533,6 +537,53 @@ public final class SemClassCommands {
         com.poseidon.sem_classsystem.event.RaidAirdropService.dispatchAirdrop(
                 level, player, player.blockPosition(), raidSize);
         src.sendSuccess(() -> Component.literal("Dispatched supply airdrop (tier size " + raidSize + ")"), true);
+        return 1;
+    }
+
+    private static int showPerf(CommandContext<CommandSourceStack> ctx) {
+        CommandSourceStack src = ctx.getSource();
+        ServerLevel level = src.getLevel();
+        var server = level.getServer();
+        float mspt = server.getAverageTickTime();
+        double tps = mspt > 0.0F ? Math.min(20.0D, 1000.0D / mspt) : 20.0D;
+        Runtime rt = Runtime.getRuntime();
+        long usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L);
+        long maxMb = rt.maxMemory() / (1024L * 1024L);
+        int loadedChunks = level.getChunkSource().getLoadedChunksCount();
+        int forcedChunks = level.getForcedChunks().size();
+
+        int totalEntities = 0;
+        int semUnits = 0;
+        int vehicles = 0;
+        java.util.Map<String, Integer> byType = new java.util.HashMap<>();
+        for (Entity e : level.getAllEntities()) {
+            totalEntities++;
+            if (e instanceof AbstractUnit || e instanceof com.poseidon.sem_classsystem.entity.VdfUnitEntity) {
+                semUnits++;
+            } else if (com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isVehicle(e)) {
+                vehicles++;
+            }
+            var key = net.minecraftforge.registries.ForgeRegistries.ENTITY_TYPES.getKey(e.getType());
+            String id = key != null ? key.toString() : e.getType().toShortString();
+            byType.merge(id, 1, Integer::sum);
+        }
+
+        java.util.List<java.util.Map.Entry<String, Integer>> top = new java.util.ArrayList<>(byType.entrySet());
+        top.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
+        StringBuilder topStr = new StringBuilder();
+        for (int i = 0; i < Math.min(6, top.size()); i++) {
+            if (i > 0) topStr.append(", ");
+            topStr.append(top.get(i).getKey()).append("=").append(top.get(i).getValue());
+        }
+
+        String header = String.format(java.util.Locale.ROOT,
+                "§6[SEMCS Perf]§r MSPT: §e%.1fms§r (TPS %.1f) | Heap: §b%d/%d MB§r | Chunks: %d loaded, §c%d forced§r",
+                mspt, tps, usedMb, maxMb, loadedChunks, forcedChunks);
+        String body = String.format(java.util.Locale.ROOT,
+                "Entities: §e%d§r total (SEM units=%d, SBW vehicles=%d) | Top: %s",
+                totalEntities, semUnits, vehicles, topStr);
+        src.sendSuccess(() -> Component.literal(header), false);
+        src.sendSuccess(() -> Component.literal(body), false);
         return 1;
     }
 }

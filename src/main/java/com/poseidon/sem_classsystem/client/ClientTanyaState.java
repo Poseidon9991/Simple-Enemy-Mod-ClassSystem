@@ -8,11 +8,29 @@ import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 @Mod.EventBusSubscriber(modid = SemClassSystem.MODID, bus = Mod.EventBusSubscriber.Bus.FORGE, value = Dist.CLIENT)
 public final class ClientTanyaState {
+
+    public static final class BarrierImpact {
+        public final float dirX;
+        public final float dirY;
+        public final float dirZ;
+        public final float intensity;
+        public final long startMs;
+
+        public BarrierImpact(float dirX, float dirY, float dirZ, float intensity, long startMs) {
+            this.dirX = dirX;
+            this.dirY = dirY;
+            this.dirZ = dirZ;
+            this.intensity = intensity;
+            this.startMs = startMs;
+        }
+    }
 
     public static final class Entry {
         public boolean barrierActive;
@@ -22,6 +40,7 @@ public final class ClientTanyaState {
         public int manaTicks;
         public int maxManaTicks;
         public long lastHitTimeMs;
+        public final List<BarrierImpact> barrierImpacts = new CopyOnWriteArrayList<>();
         public int artilleryCastTicks;
         public int artilleryCastMax = 60;
         public boolean artilleryArmed;
@@ -82,6 +101,31 @@ public final class ClientTanyaState {
             e.lastHitTimeMs = System.currentTimeMillis();
         }
         recomputeFlags();
+    }
+
+    public static void addBarrierImpact(int entityId, float dirX, float dirY, float dirZ, float intensity) {
+        Entry e = STATES.get(entityId);
+        if (e == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        float lenSq = dirX * dirX + dirY * dirY + dirZ * dirZ;
+        if (lenSq > 1.0E-5F) {
+            float inv = (float) (1.0D / Math.sqrt(lenSq));
+            dirX *= inv;
+            dirY *= inv;
+            dirZ *= inv;
+        } else {
+            dirX = 0.0F;
+            dirY = 0.25F;
+            dirZ = 0.97F;
+        }
+        e.lastHitTimeMs = now;
+        e.barrierImpacts.removeIf(imp -> now - imp.startMs > 680L);
+        while (e.barrierImpacts.size() >= 10) {
+            e.barrierImpacts.remove(0);
+        }
+        e.barrierImpacts.add(new BarrierImpact(dirX, dirY, dirZ, intensity, now));
     }
 
     private static void recomputeFlags() {

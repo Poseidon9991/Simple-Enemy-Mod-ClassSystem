@@ -14,7 +14,9 @@ import net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity;
 import net.minecraftforge.network.NetworkEvent;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Supplier;
 
 // Tablet teleport app: send selected units to the player, a waypoint or
@@ -81,6 +83,7 @@ public class PacketTeleportUnits {
             anchor = new BlockPos(anchor.getX(), ty, anchor.getZ());
             int moved = 0;
             int i = 0;
+            Set<Integer> movedVehicles = new HashSet<>();
             for (int id : msg.unitIds) {
                 if (!(level.getEntity(id) instanceof PmcUnitEntity unit)
                         || !unit.isOwnedBy(sender)) {
@@ -94,8 +97,19 @@ public class PacketTeleportUnits {
                     UnitChunkDutyGoal.clear(unit);
                     GuardPostEvents.onPostDutyCleared(unit, duty);
                 }
-                unit.teleportTo(anchor.getX() + 0.5D + dx,
-                        anchor.getY() + 1.0D, anchor.getZ() + 0.5D + dz);
+                double destX = anchor.getX() + 0.5D + dx;
+                double destY = anchor.getY() + 1.0D;
+                double destZ = anchor.getZ() + 0.5D + dz;
+                if (unit.isPassenger()) {
+                    if (com.poseidon.sem_classsystem.compat.sbw.SbwCompat.tryTeleportMountedCrew(
+                            level, unit, destX, destY, destZ, movedVehicles)) {
+                        moved++;
+                        i++;
+                        continue;
+                    }
+                    unit.stopRiding();
+                }
+                unit.teleportTo(destX, destY, destZ);
                 unit.getNavigation().stop();
                 moved++;
                 i++;

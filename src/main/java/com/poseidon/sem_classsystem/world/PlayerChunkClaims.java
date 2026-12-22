@@ -210,4 +210,15 @@ public class PlayerChunkClaims extends SavedData {
     public Map<UUID, Set<Long>> allIn(String dimension) {
         return this.claims.getOrDefault(dimension, Map.of());
     }
+
+    @javax.annotation.Nullable
+    public UUID ownerOf(String dimension, BlockPos pos) {
+        long key = ChunkPos.asLong(pos.getX() >> 4, pos.getZ() >> 4);
+        for (Map.Entry<UUID, Set<Long>> e : dim(dimension).entrySet()) {
+            if (e.getValue().contains(key)) {
+                return e.getKey();
+            }
+        }
+        return null;
+    }
 }

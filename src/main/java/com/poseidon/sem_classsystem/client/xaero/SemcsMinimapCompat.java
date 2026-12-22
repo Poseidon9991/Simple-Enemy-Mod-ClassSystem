@@ -53,6 +53,8 @@ public final class SemcsMinimapCompat {
         }
         HudMod.INSTANCE.getMinimap().getOverMapRendererHandler()
                 .add(UnitMinimapElements.INSTANCE);
+        HudMod.INSTANCE.getMinimap().getOverMapRendererHandler()
+                .add(VehicleMinimapElements.INSTANCE);
         refreshClaims();
         hung = true;
     }

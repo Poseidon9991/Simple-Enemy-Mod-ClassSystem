@@ -1,0 +1,21 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "L L",
+    "SCS"
+  ],
+  "key": {
+    "L": {
+      "item": "minecraft:iron_ingot"
+    },
+    "S": {
+      "item": "minecraft:gray_wool"
+    },
+    "C": {
+      "item": "minecraft:iron_boots"
+    }
+  },
+  "result": {
+    "item": "sem_classsystem:terrorist_heavy_boots"
+  }
+}

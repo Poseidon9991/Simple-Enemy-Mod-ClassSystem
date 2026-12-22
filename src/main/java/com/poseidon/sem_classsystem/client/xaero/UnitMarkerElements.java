@@ -432,9 +432,12 @@ public final class UnitMarkerElements {
 
     private static final class Reader extends ElementReader<UnitMarker, Ctx, Renderer> {
 
-        // Only draw on the marker's own dimension's map.
+        // Only draw unmounted units on the marker's own dimension's map.
         @Override
         public boolean isHidden(UnitMarker marker, Ctx context) {
+            if (marker.mounted()) {
+                return true;
+            }
             return context.mapDimension != null
                     && !context.mapDimension.location().toString().equals(marker.dimension());
         }

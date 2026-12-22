@@ -10,6 +10,8 @@ import com.poseidon.sem_classsystem.block.CommsRadarBlockEntity;
 import com.poseidon.sem_classsystem.block.FieldCotBlock;
 import com.poseidon.sem_classsystem.block.FieldCotBlockEntity;
 import com.poseidon.sem_classsystem.block.GuardPostBlock;
+import com.poseidon.sem_classsystem.block.VehicleDepotBlock;
+import com.poseidon.sem_classsystem.block.VehicleDepotBlockEntity;
 import com.poseidon.sem_classsystem.block.GuardPostBlockEntity;
 import com.poseidon.sem_classsystem.block.MedicalStationBlock;
 import com.poseidon.sem_classsystem.block.MedicalStationBlockEntity;
@@ -18,6 +20,7 @@ import com.poseidon.sem_classsystem.entity.TerroristUnitEntity;
 import com.poseidon.sem_classsystem.entity.VdfUnitEntity;
 import com.poseidon.sem_classsystem.faction.WeaponClass;
 import com.poseidon.sem_classsystem.item.ArmorPlateItem;
+import com.poseidon.sem_classsystem.item.ArtilleryRadioItem;
 import com.poseidon.sem_classsystem.item.BhqArmorItem;
 import com.poseidon.sem_classsystem.item.ClassSpawnEggItem;
 import com.poseidon.sem_classsystem.item.CombatStimItem;
@@ -251,6 +254,38 @@ public final class SemcsRegistries {
             SOUND_EVENTS.register("tanya_artillery_explosion", () -> SoundEvent.createVariableRangeEvent(
                     ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "tanya_artillery_explosion")));
 
+    // Ballistic armor plate combat & insertion SFX
+    public static final RegistryObject<SoundEvent> PLATE_HIT_BODY =
+            SOUND_EVENTS.register("plate_hit_body", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "plate_hit_body")));
+    public static final RegistryObject<SoundEvent> PLATE_HIT_HEAD =
+            SOUND_EVENTS.register("plate_hit_head", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "plate_hit_head")));
+    public static final RegistryObject<SoundEvent> PLATE_CRACK =
+            SOUND_EVENTS.register("plate_crack", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "plate_crack")));
+    public static final RegistryObject<SoundEvent> PLATE_SHATTER_BODY =
+            SOUND_EVENTS.register("plate_shatter_body", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "plate_shatter_body")));
+    public static final RegistryObject<SoundEvent> PLATE_SHATTER_HEAD =
+            SOUND_EVENTS.register("plate_shatter_head", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "plate_shatter_head")));
+    public static final RegistryObject<SoundEvent> PLATE_INSERT_START =
+            SOUND_EVENTS.register("plate_insert_start", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "plate_insert_start")));
+    public static final RegistryObject<SoundEvent> PLATE_INSERT_FINISH =
+            SOUND_EVENTS.register("plate_insert_finish", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "plate_insert_finish")));
+    public static final RegistryObject<SoundEvent> PLATE_UNZIP =
+            SOUND_EVENTS.register("plate_unzip", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "plate_unzip")));
+    public static final RegistryObject<SoundEvent> PLATE_INSERT_SLIDE =
+            SOUND_EVENTS.register("plate_insert_slide", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "plate_insert_slide")));
+    public static final RegistryObject<SoundEvent> PLATE_ZIP_BACK =
+            SOUND_EVENTS.register("plate_zip_back", () -> SoundEvent.createVariableRangeEvent(
+                    ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "plate_zip_back")));
+
     // ---- custom particles ---------------------------------------------------
     // Zero-dependency unit VFX (see client/particle + event/UnitEffectsEvents).
     // SimpleParticleType carries no data - position/velocity come from the
@@ -333,6 +368,11 @@ public final class SemcsRegistries {
     public static final RegistryObject<Item> SQUAD_WHISTLE = ITEMS.register(
             "squad_whistle",
             () -> new SquadWhistleItem(new Item.Properties().stacksTo(1))
+    );
+
+    public static final RegistryObject<Item> ARTILLERY_RADIO = ITEMS.register(
+            "artillery_radio",
+            () -> new ArtilleryRadioItem(new Item.Properties().stacksTo(1))
     );
 
     public static final RegistryObject<Item> PATROL_BATON = ITEMS.register(
@@ -486,6 +526,28 @@ public final class SemcsRegistries {
                     () -> BlockEntityType.Builder.of(FieldCotBlockEntity::new,
                             FIELD_COT.get()).build(null));
 
+    // ---- Vehicle Depot / Motor Pool Pad -------------------------------------
+    public static final RegistryObject<Block> VEHICLE_DEPOT = BLOCKS.register(
+            "vehicle_depot",
+            () -> new VehicleDepotBlock(
+                    BlockBehaviour.Properties.of()
+                            .mapColor(MapColor.METAL)
+                            .strength(2.5F)
+                            .sound(SoundType.METAL)
+                            .noOcclusion()
+            )
+    );
+
+    public static final RegistryObject<Item> VEHICLE_DEPOT_ITEM = ITEMS.register(
+            "vehicle_depot",
+            () -> new BlockItem(VEHICLE_DEPOT.get(), new Item.Properties())
+    );
+
+    public static final RegistryObject<BlockEntityType<VehicleDepotBlockEntity>> VEHICLE_DEPOT_BE =
+            BLOCK_ENTITIES.register("vehicle_depot",
+                    () -> BlockEntityType.Builder.of(VehicleDepotBlockEntity::new,
+                            VEHICLE_DEPOT.get()).build(null));
+
     // ---- Field Tablet -------------------------------------------------------
     // Squad command PDA - right-click boots the SEM-OS desktop (Squad roster
     // app + Intel app). Read-only client UI over synced marker data.
@@ -528,27 +590,48 @@ public final class SemcsRegistries {
     );
 
     // ---- Ballistic Armor Plates (Level 1 to Level 5) ------------------------
-    // Craftable trauma plates slotted into vests (2 slots) and helmets (1 slot)
-    // to reduce attack damage and especially TaCZ bullet damage.
+    // Body trauma plates slotted into tactical vests (2 slots: Front + Back)
     public static final RegistryObject<Item> ARMOR_PLATE_T1 = ITEMS.register(
             "armor_plate_t1",
-            () -> new ArmorPlateItem(1, 150, 0.20F, 0.32F, ChatFormatting.GREEN)
+            () -> new ArmorPlateItem(1, 150, 0.20F, 0.32F, ChatFormatting.GREEN, ArmorPlateItem.PlateTarget.BODY)
     );
     public static final RegistryObject<Item> ARMOR_PLATE_T2 = ITEMS.register(
             "armor_plate_t2",
-            () -> new ArmorPlateItem(2, 300, 0.32F, 0.48F, ChatFormatting.WHITE)
+            () -> new ArmorPlateItem(2, 300, 0.32F, 0.48F, ChatFormatting.WHITE, ArmorPlateItem.PlateTarget.BODY)
     );
     public static final RegistryObject<Item> ARMOR_PLATE_T3 = ITEMS.register(
             "armor_plate_t3",
-            () -> new ArmorPlateItem(3, 450, 0.45F, 0.64F, ChatFormatting.AQUA)
+            () -> new ArmorPlateItem(3, 450, 0.45F, 0.64F, ChatFormatting.AQUA, ArmorPlateItem.PlateTarget.BODY)
     );
     public static final RegistryObject<Item> ARMOR_PLATE_T4 = ITEMS.register(
             "armor_plate_t4",
-            () -> new ArmorPlateItem(4, 650, 0.58F, 0.78F, ChatFormatting.GOLD)
+            () -> new ArmorPlateItem(4, 650, 0.58F, 0.78F, ChatFormatting.GOLD, ArmorPlateItem.PlateTarget.BODY)
     );
     public static final RegistryObject<Item> ARMOR_PLATE_T5 = ITEMS.register(
             "armor_plate_t5",
-            () -> new ArmorPlateItem(5, 900, 0.70F, 0.88F, ChatFormatting.LIGHT_PURPLE)
+            () -> new ArmorPlateItem(5, 900, 0.70F, 0.88F, ChatFormatting.LIGHT_PURPLE, ArmorPlateItem.PlateTarget.BODY)
+    );
+
+    // Dedicated Helmet Ballistic Inserts (Level 1 to Level 5) for headgear only
+    public static final RegistryObject<Item> HELMET_PLATE_T1 = ITEMS.register(
+            "helmet_plate_t1",
+            () -> new ArmorPlateItem(1, 120, 0.06F, 0.10F, ChatFormatting.GREEN, ArmorPlateItem.PlateTarget.HEAD)
+    );
+    public static final RegistryObject<Item> HELMET_PLATE_T2 = ITEMS.register(
+            "helmet_plate_t2",
+            () -> new ArmorPlateItem(2, 220, 0.09F, 0.14F, ChatFormatting.WHITE, ArmorPlateItem.PlateTarget.HEAD)
+    );
+    public static final RegistryObject<Item> HELMET_PLATE_T3 = ITEMS.register(
+            "helmet_plate_t3",
+            () -> new ArmorPlateItem(3, 340, 0.13F, 0.18F, ChatFormatting.AQUA, ArmorPlateItem.PlateTarget.HEAD)
+    );
+    public static final RegistryObject<Item> HELMET_PLATE_T4 = ITEMS.register(
+            "helmet_plate_t4",
+            () -> new ArmorPlateItem(4, 480, 0.17F, 0.23F, ChatFormatting.GOLD, ArmorPlateItem.PlateTarget.HEAD)
+    );
+    public static final RegistryObject<Item> HELMET_PLATE_T5 = ITEMS.register(
+            "helmet_plate_t5",
+            () -> new ArmorPlateItem(5, 660, 0.22F, 0.28F, ChatFormatting.LIGHT_PURPLE, ArmorPlateItem.PlateTarget.HEAD)
     );
 
     // ---- BHQ armor set -----------------------------------------------------
@@ -678,6 +761,36 @@ public final class SemcsRegistries {
     public static final RegistryObject<Item> TERRORIST_BOOTS = ITEMS.register("terrorist_boots",
             () -> new BhqArmorItem("terrorist_boots", ArmorItem.Type.BOOTS));
 
+    // ---- Terrorist Shadow Cell (Urban Black Insurgent) set -----------------
+    public static final RegistryObject<Item> TERRORIST_BLACK_HELMET = ITEMS.register("terrorist_black_helmet",
+            () -> new BhqArmorItem("terrorist_black_helmet", ArmorItem.Type.HELMET));
+    public static final RegistryObject<Item> TERRORIST_BLACK_VEST = ITEMS.register("terrorist_black_vest",
+            () -> new BhqArmorItem("terrorist_black_vest", ArmorItem.Type.CHESTPLATE));
+    public static final RegistryObject<Item> TERRORIST_BLACK_PANTS = ITEMS.register("terrorist_black_pants",
+            () -> new BhqArmorItem("terrorist_black_pants", ArmorItem.Type.LEGGINGS));
+    public static final RegistryObject<Item> TERRORIST_BLACK_BOOTS = ITEMS.register("terrorist_black_boots",
+            () -> new BhqArmorItem("terrorist_black_boots", ArmorItem.Type.BOOTS));
+
+    // ---- Terrorist Sahel Militant (Bush/Desert Turban) set -----------------
+    public static final RegistryObject<Item> TERRORIST_SAHEL_HELMET = ITEMS.register("terrorist_sahel_helmet",
+            () -> new BhqArmorItem("terrorist_sahel_helmet", ArmorItem.Type.HELMET));
+    public static final RegistryObject<Item> TERRORIST_SAHEL_VEST = ITEMS.register("terrorist_sahel_vest",
+            () -> new BhqArmorItem("terrorist_sahel_vest", ArmorItem.Type.CHESTPLATE));
+    public static final RegistryObject<Item> TERRORIST_SAHEL_PANTS = ITEMS.register("terrorist_sahel_pants",
+            () -> new BhqArmorItem("terrorist_sahel_pants", ArmorItem.Type.LEGGINGS));
+    public static final RegistryObject<Item> TERRORIST_SAHEL_BOOTS = ITEMS.register("terrorist_sahel_boots",
+            () -> new BhqArmorItem("terrorist_sahel_boots", ArmorItem.Type.BOOTS));
+
+    // ---- Terrorist Heavy Breacher (Captured Armor + Steel Plate) set -------
+    public static final RegistryObject<Item> TERRORIST_HEAVY_HELMET = ITEMS.register("terrorist_heavy_helmet",
+            () -> new BhqArmorItem("terrorist_heavy_helmet", ArmorItem.Type.HELMET));
+    public static final RegistryObject<Item> TERRORIST_HEAVY_VEST = ITEMS.register("terrorist_heavy_vest",
+            () -> new BhqArmorItem("terrorist_heavy_vest", ArmorItem.Type.CHESTPLATE));
+    public static final RegistryObject<Item> TERRORIST_HEAVY_PANTS = ITEMS.register("terrorist_heavy_pants",
+            () -> new BhqArmorItem("terrorist_heavy_pants", ArmorItem.Type.LEGGINGS));
+    public static final RegistryObject<Item> TERRORIST_HEAVY_BOOTS = ITEMS.register("terrorist_heavy_boots",
+            () -> new BhqArmorItem("terrorist_heavy_boots", ArmorItem.Type.BOOTS));
+
     // ---- Imperial Aerial Mage (Tanya / Type-95) set ------------------------
     // Wearing all 4 pieces activates timed aerial mana flight for N minutes.
     public static final RegistryObject<Item> TANYA_HELMET = ITEMS.register("tanya_helmet",
@@ -789,6 +902,7 @@ public final class SemcsRegistries {
                         output.accept(MEDICAL_STATION_ITEM.get());
                         output.accept(COMMS_RADAR_ITEM.get());
                         output.accept(FIELD_COT_ITEM.get());
+                        output.accept(VEHICLE_DEPOT_ITEM.get());
                         output.accept(BHQ_CAP.get());
                         output.accept(BHQ_HELMET.get());
                         output.accept(BHQ_VEST.get());
@@ -838,6 +952,18 @@ public final class SemcsRegistries {
                         output.accept(TERRORIST_VEST.get());
                         output.accept(TERRORIST_PANTS.get());
                         output.accept(TERRORIST_BOOTS.get());
+                        output.accept(TERRORIST_BLACK_HELMET.get());
+                        output.accept(TERRORIST_BLACK_VEST.get());
+                        output.accept(TERRORIST_BLACK_PANTS.get());
+                        output.accept(TERRORIST_BLACK_BOOTS.get());
+                        output.accept(TERRORIST_SAHEL_HELMET.get());
+                        output.accept(TERRORIST_SAHEL_VEST.get());
+                        output.accept(TERRORIST_SAHEL_PANTS.get());
+                        output.accept(TERRORIST_SAHEL_BOOTS.get());
+                        output.accept(TERRORIST_HEAVY_HELMET.get());
+                        output.accept(TERRORIST_HEAVY_VEST.get());
+                        output.accept(TERRORIST_HEAVY_PANTS.get());
+                        output.accept(TERRORIST_HEAVY_BOOTS.get());
                         output.accept(TANYA_HELMET.get());
                         output.accept(TANYA_VEST.get());
                         output.accept(TANYA_PANTS.get());
@@ -846,6 +972,7 @@ public final class SemcsRegistries {
                         output.accept(SQUAD_WHISTLE.get());
                         output.accept(PATROL_BATON.get());
                         output.accept(LASER_DESIGNATOR.get());
+                        output.accept(ARTILLERY_RADIO.get());
                         output.accept(FIELD_TABLET.get());
                         output.accept(SPOTTING_SCOPE.get());
                         output.accept(NVG_NIGHT.get());
@@ -859,6 +986,11 @@ public final class SemcsRegistries {
                         output.accept(ARMOR_PLATE_T3.get());
                         output.accept(ARMOR_PLATE_T4.get());
                         output.accept(ARMOR_PLATE_T5.get());
+                        output.accept(HELMET_PLATE_T1.get());
+                        output.accept(HELMET_PLATE_T2.get());
+                        output.accept(HELMET_PLATE_T3.get());
+                        output.accept(HELMET_PLATE_T4.get());
+                        output.accept(HELMET_PLATE_T5.get());
                         output.accept(BHQ_UNIT_SPAWN_EGG.get());
                         output.accept(VDF_UNIT_SPAWN_EGG.get());
                         output.accept(TERRORIST_UNIT_SPAWN_EGG.get());
@@ -950,11 +1082,13 @@ public final class SemcsRegistries {
                 event.accept(MEDICAL_STATION_ITEM.get());
                 event.accept(COMMS_RADAR_ITEM.get());
                 event.accept(FIELD_COT_ITEM.get());
+                event.accept(VEHICLE_DEPOT_ITEM.get());
             }
             if (event.getTabKey() == CreativeModeTabs.TOOLS_AND_UTILITIES) {
                 event.accept(SQUAD_WHISTLE.get());
                 event.accept(PATROL_BATON.get());
                 event.accept(LASER_DESIGNATOR.get());
+                event.accept(ARTILLERY_RADIO.get());
                 event.accept(FIELD_TABLET.get());
                 event.accept(SPOTTING_SCOPE.get());
                 event.accept(NVG_NIGHT.get());
@@ -970,6 +1104,11 @@ public final class SemcsRegistries {
                 event.accept(ARMOR_PLATE_T3.get());
                 event.accept(ARMOR_PLATE_T4.get());
                 event.accept(ARMOR_PLATE_T5.get());
+                event.accept(HELMET_PLATE_T1.get());
+                event.accept(HELMET_PLATE_T2.get());
+                event.accept(HELMET_PLATE_T3.get());
+                event.accept(HELMET_PLATE_T4.get());
+                event.accept(HELMET_PLATE_T5.get());
             }
             if (event.getTabKey() == CreativeModeTabs.SPAWN_EGGS) {
                 event.accept(BHQ_UNIT_SPAWN_EGG.get());

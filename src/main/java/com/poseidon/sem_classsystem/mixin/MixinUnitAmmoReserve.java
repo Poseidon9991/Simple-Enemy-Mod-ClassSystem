@@ -155,6 +155,7 @@ public abstract class MixinUnitAmmoReserve {
         }
 
         Item defaultPlate = semcs$defaultPlateFor(entity, cls, random);
+        Item defaultHelmetPlate = semcs$defaultHelmetPlateFor(entity, cls, random);
 
         if (entity instanceof PmcUnitEntity) {
             entity.getCapability(ForgeCapabilities.ITEM_HANDLER).ifPresent(handler -> {
@@ -181,6 +182,9 @@ public abstract class MixinUnitAmmoReserve {
                 }
                 if (modifiable.getStackInSlot(5).isEmpty()) {
                     ItemStack s = new ItemStack(helmet);
+                    if (defaultHelmetPlate != null) {
+                        ArmorPlateItem.insertOrReplacePlate(s, new ItemStack(defaultHelmetPlate));
+                    }
                     modifiable.setStackInSlot(5, s);
                     entity.setItemSlot(EquipmentSlot.HEAD, s.copy());
                 }
@@ -200,7 +204,11 @@ public abstract class MixinUnitAmmoReserve {
                 entity.setItemSlot(EquipmentSlot.CHEST, vestStack);
             }
             if (entity.getItemBySlot(EquipmentSlot.HEAD).isEmpty()) {
-                entity.setItemSlot(EquipmentSlot.HEAD, new ItemStack(helmet));
+                ItemStack helmStack = new ItemStack(helmet);
+                if (defaultHelmetPlate != null) {
+                    ArmorPlateItem.insertOrReplacePlate(helmStack, new ItemStack(defaultHelmetPlate));
+                }
+                entity.setItemSlot(EquipmentSlot.HEAD, helmStack);
             }
             if (entity instanceof Mob mob) {
                 float dropChance = entity instanceof com.poseidon.sem_classsystem.entity.VdfUnitEntity ? 0.0F : 0.05F;
@@ -225,6 +233,21 @@ public abstract class MixinUnitAmmoReserve {
             return random.nextBoolean() ? SemcsRegistries.ARMOR_PLATE_T1.get() : null;
         }
         return heavyRole ? SemcsRegistries.ARMOR_PLATE_T2.get() : SemcsRegistries.ARMOR_PLATE_T1.get();
+    }
+
+    @Unique
+    private static Item semcs$defaultHelmetPlateFor(LivingEntity entity, WeaponClass cls, RandomSource random) {
+        boolean heavyRole = cls == WeaponClass.HEAVY_MG || cls == WeaponClass.HEAVY;
+        if (entity instanceof BhqUnitEntity) {
+            return heavyRole ? SemcsRegistries.HELMET_PLATE_T3.get() : SemcsRegistries.HELMET_PLATE_T2.get();
+        }
+        if (entity instanceof PmcUnitEntity) {
+            return heavyRole ? SemcsRegistries.HELMET_PLATE_T2.get() : SemcsRegistries.HELMET_PLATE_T1.get();
+        }
+        if (entity instanceof com.poseidon.sem_classsystem.entity.VdfUnitEntity) {
+            return null;
+        }
+        return heavyRole ? SemcsRegistries.HELMET_PLATE_T2.get() : (random.nextFloat() < 0.45F ? SemcsRegistries.HELMET_PLATE_T1.get() : null);
     }
 
     @Unique

@@ -171,9 +171,12 @@ public final class UnitMinimapElements {
 
     private static final class Reader extends MinimapElementReader<UnitMarker, Ctx> {
 
-        // Only draw on the marker's own dimension.
+        // Only draw unmounted units on the marker's own dimension.
         @Override
         public boolean isHidden(UnitMarker marker, Ctx context) {
+            if (marker.mounted()) {
+                return true;
+            }
             return context.mapDimension != null
                     && !context.mapDimension.location().toString().equals(marker.dimension());
         }

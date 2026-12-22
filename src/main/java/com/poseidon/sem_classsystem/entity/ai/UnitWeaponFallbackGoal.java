@@ -4,6 +4,7 @@ import com.poseidon.sem_classsystem.config.ClassSystemConfig;
 import com.poseidon.sem_classsystem.faction.ClassLoadouts;
 import com.poseidon.sem_classsystem.faction.WeaponClass;
 import com.poseidon.sem_classsystem.faction.WeaponClassSupport;
+import com.tacz.guns.api.TimelessAPI;
 import com.tacz.guns.api.entity.IGunOperator;
 import com.tacz.guns.api.item.IGun;
 import net.minecraft.nbt.CompoundTag;
@@ -134,7 +135,13 @@ public class UnitWeaponFallbackGoal extends Goal {
         }
         ResourceLocation gunId = iGun.getGunId(stack);
         WeaponClass gunCls = gunId != null ? ClassLoadouts.inferClass(gunId) : null;
-        return gunCls == WeaponClass.PISTOL || (assigned != null && assigned != WeaponClass.SMG && gunCls == WeaponClass.SMG);
+        if (gunCls == WeaponClass.PISTOL) {
+            return true;
+        }
+        boolean taczPistol = gunId != null && TimelessAPI.getCommonGunIndex(gunId)
+                .map(idx -> "pistol".equals(idx.getType()))
+                .orElse(false);
+        return taczPistol || (assigned != null && assigned != WeaponClass.SMG && gunCls == WeaponClass.SMG);
     }
 
     public static boolean hasUsableAmmo(LivingEntity mob, ItemStack stack) {

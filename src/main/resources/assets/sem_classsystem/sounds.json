@@ -155,6 +155,70 @@
       "sem_classsystem:tanya/artillery_explosion"
     ]
   },
+  "plate_hit_body": {
+    "subtitle": "subtitles.sem_classsystem.plate_hit_body",
+    "sounds": [
+      "sem_classsystem:plate/plate_hit_body_1",
+      "sem_classsystem:plate/plate_hit_body_2",
+      "sem_classsystem:plate/plate_hit_body_3"
+    ]
+  },
+  "plate_hit_head": {
+    "subtitle": "subtitles.sem_classsystem.plate_hit_head",
+    "sounds": [
+      "sem_classsystem:plate/plate_hit_head_1",
+      "sem_classsystem:plate/plate_hit_head_2"
+    ]
+  },
+  "plate_crack": {
+    "subtitle": "subtitles.sem_classsystem.plate_crack",
+    "sounds": [
+      "sem_classsystem:plate/plate_crack_1",
+      "sem_classsystem:plate/plate_crack_2"
+    ]
+  },
+  "plate_shatter_body": {
+    "subtitle": "subtitles.sem_classsystem.plate_shatter_body",
+    "sounds": [
+      "sem_classsystem:plate/plate_shatter_body"
+    ]
+  },
+  "plate_shatter_head": {
+    "subtitle": "subtitles.sem_classsystem.plate_shatter_head",
+    "sounds": [
+      "sem_classsystem:plate/plate_shatter_head"
+    ]
+  },
+  "plate_insert_start": {
+    "subtitle": "subtitles.sem_classsystem.plate_insert_start",
+    "sounds": [
+      "sem_classsystem:plate/plate_insert_start"
+    ]
+  },
+  "plate_insert_finish": {
+    "subtitle": "subtitles.sem_classsystem.plate_insert_finish",
+    "sounds": [
+      "sem_classsystem:plate/plate_insert_finish"
+    ]
+  },
+  "plate_unzip": {
+    "subtitle": "subtitles.sem_classsystem.plate_unzip",
+    "sounds": [
+      "sem_classsystem:plate/plate_unzip"
+    ]
+  },
+  "plate_insert_slide": {
+    "subtitle": "subtitles.sem_classsystem.plate_insert_slide",
+    "sounds": [
+      "sem_classsystem:plate/plate_insert_slide"
+    ]
+  },
+  "plate_zip_back": {
+    "subtitle": "subtitles.sem_classsystem.plate_zip_back",
+    "sounds": [
+      "sem_classsystem:plate/plate_zip_back"
+    ]
+  },
   "voice_pmc_medic_call": {
     "subtitle": "subtitles.sem_classsystem.voice_pmc_medic_call",
     "sounds": [

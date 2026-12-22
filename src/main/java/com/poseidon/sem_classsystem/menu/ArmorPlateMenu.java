@@ -251,10 +251,11 @@ public class ArmorPlateMenu extends AbstractContainerMenu {
         if (!player.isShiftKeyDown()) {
             return null;
         }
-        if (!(player.getItemInHand(hand).getItem() instanceof ArmorPlateItem)) {
+        ItemStack held = player.getItemInHand(hand);
+        if (!(held.getItem() instanceof ArmorPlateItem plate)) {
             return null;
         }
-        EquipmentSlot targetSlot = resolveEntityPlateSlot(target);
+        EquipmentSlot targetSlot = resolveEntityPlateSlot(target, plate);
         if (targetSlot == null) {
             return null;
         }
@@ -265,14 +266,11 @@ public class ArmorPlateMenu extends AbstractContainerMenu {
     }
 
     @Nullable
-    private static EquipmentSlot resolveEntityPlateSlot(LivingEntity target) {
-        ItemStack chest = target.getItemBySlot(EquipmentSlot.CHEST);
-        if (chest.getItem() instanceof BhqArmorItem && ArmorPlateItem.maxPlateSlots(chest) > 0) {
-            return EquipmentSlot.CHEST;
-        }
-        ItemStack head = target.getItemBySlot(EquipmentSlot.HEAD);
-        if (head.getItem() instanceof BhqArmorItem && ArmorPlateItem.maxPlateSlots(head) > 0) {
-            return EquipmentSlot.HEAD;
+    private static EquipmentSlot resolveEntityPlateSlot(LivingEntity target, ArmorPlateItem plate) {
+        EquipmentSlot preferred = plate.targetEquipmentSlot();
+        ItemStack preferredArmor = target.getItemBySlot(preferred);
+        if (preferredArmor.getItem() instanceof BhqArmorItem && ArmorPlateItem.maxPlateSlots(preferredArmor) > 0) {
+            return preferred;
         }
         return null;
     }

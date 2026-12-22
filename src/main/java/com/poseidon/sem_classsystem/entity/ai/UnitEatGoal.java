@@ -31,6 +31,8 @@ public class UnitEatGoal extends Goal {
     private static final int USE_TICKS = 28;
     private static final int COOLDOWN_TICKS = 60;
     private static final int RESCAN_TICKS = 40;
+    private static final int TARGET_POCKET_RATIONS = 3;
+    private static final int FIRST_STORAGE_SLOT = 6;
     private static final double REACH_SQR = 2.6 * 2.6;
 
     private final PmcUnitEntity unit;
@@ -38,6 +40,7 @@ public class UnitEatGoal extends Goal {
     private int cooldown = 0;
     private int rescanTicks = 0;
     private ItemStack visualStack = ItemStack.EMPTY;
+    private ItemStack pulledRation = ItemStack.EMPTY;
     private java.util.function.Supplier<ItemStack> consumeAction;
     private BlockPos stockpile;                      // container being walked to
     private boolean swappedOffhand = false;
@@ -64,7 +67,7 @@ public class UnitEatGoal extends Goal {
         if (UnitNeeds.hunger(this.unit) > EAT_AT) {
             return false;
         }
-        // Carried food? Eat on the spot.
+        // Carried food? Can eat right on the spot (even while seated in a vehicle/mortar).
         UnitSelfHealGoal.FoundConsumable found = UnitSelfHealGoal.findFood(this.unit);
         if (found != null) {
             this.visualStack = found.preview().copy();
@@ -73,7 +76,10 @@ public class UnitEatGoal extends Goal {
             this.stockpile = null;
             return true;
         }
-        // Nothing on the body - head for a stockpile inside the claims.
+        // Nothing carried - walk to a stockpile inside claims (dismount only if safe & stationary).
+        if (this.unit.isPassenger() && !UnitNeeds.canDismountForNeeds(this.unit)) {
+            return false;
+        }
         if (this.rescanTicks > 0) {
             return false;
         }
@@ -81,6 +87,20 @@ public class UnitEatGoal extends Goal {
         this.stockpile = StockpileSearch.findContainer(this.unit,
                 s -> UnitSelfHealGoal.isFoodItem(s, this.unit));
         return this.stockpile != null;
+    }
+
+    public static boolean canStepOutToChest(PmcUnitEntity unit) {
+        if (!UnitNeeds.appliesTo(unit) || !unit.isAlive()
+                || unit.isSleeping() || unit.getTarget() != null) {
+            return false;
+        }
+        if (UnitNeeds.hunger(unit) > 8 || UnitSelfHealGoal.findFood(unit) != null) {
+            return false;
+        }
+        if (!UnitNeeds.canDismountForNeeds(unit)) {
+            return false;
+        }
+        return StockpileSearch.findContainer(unit, s -> UnitSelfHealGoal.isFoodItem(s, unit)) != null;
     }
 
     @Override
@@ -91,6 +111,9 @@ public class UnitEatGoal extends Goal {
         if (this.consumeAction != null) {
             return this.useTicks < USE_TICKS;
         }
+        if (this.unit.isPassenger()) {
+            return false;
+        }
         // Stockpile run: keep going while the container still holds food.
         return this.stockpile != null && UnitNeeds.hunger(this.unit) <= EAT_AT;
     }
@@ -99,29 +122,42 @@ public class UnitEatGoal extends Goal {
     public void start() {
         this.useTicks = 0;
         if (this.consumeAction != null) {
-            // Show the meal in the offhand like the self-heal goal does.
-            ItemStack off = this.unit.getItemBySlot(EquipmentSlot.OFFHAND);
-            if (off.isEmpty()) {
-                this.swappedOffhand = true;
-                this.unit.setItemSlot(EquipmentSlot.OFFHAND, this.visualStack.copy());
-            }
-            this.unit.startUsingItem(InteractionHand.OFF_HAND);
+            beginOffhandEat();
         } else if (this.stockpile != null) {
+            if (this.unit.isPassenger()) {
+                this.unit.stopRiding();
+            }
+            UnitNeeds.setOnNeedsBreak(this.unit, true);
             this.unit.getNavigation().moveTo(
                     this.stockpile.getX() + 0.5, this.stockpile.getY(),
                     this.stockpile.getZ() + 0.5, 1.0D);
         }
     }
 
+    private void beginOffhandEat() {
+        ItemStack off = this.unit.getItemBySlot(EquipmentSlot.OFFHAND);
+        if (off.isEmpty() && !this.visualStack.isEmpty()) {
+            this.swappedOffhand = true;
+            this.unit.setItemSlot(EquipmentSlot.OFFHAND, this.visualStack.copy());
+        }
+        this.unit.startUsingItem(InteractionHand.OFF_HAND);
+    }
+
     @Override
     public void tick() {
         if (this.consumeAction != null) {
+            if (!this.unit.isPassenger() && UnitNeeds.isOnNeedsBreak(this.unit) && this.unit.tickCount % 40 == 0) {
+                UnitNeeds.setOnNeedsBreak(this.unit, true);
+            }
             tickEating();
             return;
         }
-        // Walking to a stockpile: arrived -> pull one food item and eat it.
+        // Walking to a stockpile: arrived -> pull meal + 2-3 spare rations, then chew it normally.
         if (this.stockpile == null) {
             return;
+        }
+        if (this.unit.tickCount % 40 == 0) {
+            UnitNeeds.setOnNeedsBreak(this.unit, true);
         }
         if (this.unit.distanceToSqr(this.stockpile.getX() + 0.5,
                 this.stockpile.getY() + 0.5, this.stockpile.getZ() + 0.5) <= REACH_SQR) {
@@ -130,7 +166,19 @@ public class UnitEatGoal extends Goal {
                 this.stockpile = null;   // cupboard's bare - give up
                 return;
             }
-            finishMeal(ration);
+            packSpareRations(this.stockpile);
+            this.unit.getNavigation().stop();
+            this.pulledRation = ration;
+            this.visualStack = ration.copy();
+            this.visualStack.setCount(1);
+            this.consumeAction = () -> {
+                ItemStack out = this.pulledRation;
+                this.pulledRation = ItemStack.EMPTY;
+                return out;
+            };
+            this.stockpile = null;
+            this.useTicks = 0;
+            beginOffhandEat();
         } else if (this.unit.getNavigation().isDone()) {
             this.unit.getNavigation().moveTo(
                     this.stockpile.getX() + 0.5, this.stockpile.getY(),
@@ -183,15 +231,23 @@ public class UnitEatGoal extends Goal {
             this.unit.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
             this.swappedOffhand = false;
         }
+        if (!this.pulledRation.isEmpty()) {
+            ItemStack rem = storeInUnitInventory(this.pulledRation);
+            if (!rem.isEmpty()) {
+                this.unit.spawnAtLocation(rem);
+            }
+            this.pulledRation = ItemStack.EMPTY;
+        }
         this.visualStack = ItemStack.EMPTY;
         this.consumeAction = null;
         this.stockpile = null;
         this.cooldown = COOLDOWN_TICKS;
+        UnitNeeds.setOnNeedsBreak(this.unit, false);
     }
 
     // ---- stockpile -----------------------------------------------------------
 
-    // Pull exactly one ration out of the target container. Container lookup
+    // Pull the best safe ration out of the target container. Container lookup
     // is shared with UnitResupplyGoal via StockpileSearch.
     private ItemStack takeFood(BlockPos pos) {
         if (!(this.unit.level() instanceof ServerLevel level)) {
@@ -206,12 +262,77 @@ public class UnitEatGoal extends Goal {
             return ItemStack.EMPTY;
         }
         var handler = cap.get();
+        int bestSlot = -1;
+        int bestScore = -1;
         for (int i = 0; i < handler.getSlots(); i++) {
             ItemStack stack = handler.getStackInSlot(i);
-            if (UnitSelfHealGoal.isFoodItem(stack, this.unit)) {
-                return handler.extractItem(i, 1, false);
+            int score = UnitNeeds.foodNutritionScore(stack, this.unit);
+            if (score > bestScore && !handler.extractItem(i, 1, true).isEmpty()) {
+                bestScore = score;
+                bestSlot = i;
             }
         }
-        return ItemStack.EMPTY;
+        return bestSlot >= 0 ? handler.extractItem(bestSlot, 1, false) : ItemStack.EMPTY;
+    }
+
+    // Grab spare rations during the same chest trip (up to TARGET_POCKET_RATIONS carried)
+    // so the soldier eats in the field later instead of walking back every meal.
+    private void packSpareRations(BlockPos pos) {
+        int carried = countCarriedSafeFood();
+        int want = TARGET_POCKET_RATIONS - carried;
+        for (int n = 0; n < want; n++) {
+            ItemStack extra = takeFood(pos);
+            if (extra.isEmpty()) {
+                break;
+            }
+            ItemStack leftover = storeInUnitInventory(extra);
+            if (!leftover.isEmpty()) {
+                // Storage full - return unstored item back to chest or leave it
+                if (this.unit.level() instanceof ServerLevel level) {
+                    BlockEntity be = level.getBlockEntity(pos);
+                    var cap = be != null ? be.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve() : java.util.Optional.<net.minecraftforge.items.IItemHandler>empty();
+                    if (cap.isPresent()) {
+                        leftover = net.minecraftforge.items.ItemHandlerHelper.insertItemStacked(cap.get(), leftover, false);
+                    }
+                }
+                if (!leftover.isEmpty()) {
+                    this.unit.spawnAtLocation(leftover);
+                }
+                break;
+            }
+        }
+    }
+
+    private int countCarriedSafeFood() {
+        var invOpt = this.unit.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve();
+        if (invOpt.isEmpty()) {
+            return 0;
+        }
+        var inv = invOpt.get();
+        int total = 0;
+        for (int i = 0; i < inv.getSlots(); i++) {
+            if (inv.getSlots() >= 18 && (i == 0 || (i >= 2 && i <= 5))) {
+                continue;
+            }
+            ItemStack s = inv.getStackInSlot(i);
+            if (UnitNeeds.isSafeFood(s, this.unit)) {
+                total += s.getCount();
+            }
+        }
+        return total;
+    }
+
+    private ItemStack storeInUnitInventory(ItemStack stack) {
+        var invOpt = this.unit.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve();
+        if (invOpt.isEmpty() || stack.isEmpty()) {
+            return stack;
+        }
+        var inv = invOpt.get();
+        ItemStack rem = stack.copy();
+        int start = inv.getSlots() > FIRST_STORAGE_SLOT ? FIRST_STORAGE_SLOT : 0;
+        for (int slot = start; slot < inv.getSlots() && !rem.isEmpty(); slot++) {
+            rem = inv.insertItem(slot, rem, false);
+        }
+        return rem;
     }
 }

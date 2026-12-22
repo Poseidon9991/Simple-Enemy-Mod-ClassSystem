@@ -2,8 +2,11 @@
 package com.poseidon.sem_classsystem.mixin;
 
 // Our helper: faction x class -> spread multiplier
+import com.poseidon.sem_classsystem.data.ClassLoadoutManager;
+import com.poseidon.sem_classsystem.entity.UnitCrewPresentation;
 import com.poseidon.sem_classsystem.entity.ai.UnitWeaponFallbackGoal;
 import com.poseidon.sem_classsystem.faction.ClassLoadouts;
+import com.poseidon.sem_classsystem.faction.UnitClass;
 import com.poseidon.sem_classsystem.faction.UnitClassAttributes;
 import com.poseidon.sem_classsystem.faction.WeaponClass;
 import com.poseidon.sem_classsystem.faction.WeaponClassSupport;
@@ -22,9 +25,11 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.PathfinderMob;
+import net.minecraft.world.entity.ai.sensing.Sensing;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import java.util.function.Supplier;
@@ -370,29 +375,23 @@ public abstract class MixinRangedGunAttackGoal {
         }
         // Slow lobbers need real flight-time and aim-up budgets; bullets
         // keep the tight caps so nothing aims at the sky.
-        double tMax = launcher ? 24.0 : 8.0;
-        double dropCap = launcher ? 30.0 : 3.0;
+        double tMax = launcher ? 45.0 : 8.0;
+        double dropCap = launcher ? 34.0 : 3.0;
         double t = Math.min(dist / (bullet.getSpeed() / 20.0), tMax);
-        Vec3 delta = entity.getDeltaMovement();     // blocks per tick
-        // Perfect lead is inhuman - players strafing get partially led
-        // (dodgeable by changing direction) while monsters get the full
-        // prediction. HEAVY leads a little harder than JACK - its splash
-        // still pays off a near-miss, but a specialist reads flight better.
-        double leadScale = semcs$leadScale(cls, entity instanceof Monster);
-        // don't lead grounded entities' idle gravity drift - only airborne
-        // motion (jumps/falls) moves the aim point vertically
-        double leadY = entity.onGround() ? 0.0 : delta.y * t * leadScale;
         boolean clearShot = !launcher
-                || this.mob.getSensing().hasLineOfSight(entity);
-        // With a clear shot, lobbers solve the flattest arc that still
-        // reaches - the aim-at-target-plus-drop estimate below steepens
-        // badly once the drop grows past a fraction of the range, which
-        // made Demolishers mortar targets standing in the open. Blind
-        // fire keeps the estimate plus a range-scaled loft to clear
-        // whatever blocks the view (a flat +10 over-lofts close targets).
+                || WeaponClassSupport.hasCombatLineOfSight(this.mob, entity);
+        // With a clear shot, lobbers solve the friction+gravity arc in one pass
+        // (matching TaCZ physics) and reuse that exact arc flight time for lead.
+        double[] arcTicks = new double[1];
         double drop = launcher && clearShot
-                ? semcs$flatArcAimUp(pos, bullet)
+                ? WeaponClassSupport.solveBallisticAimUp(this.mob.getEyePosition(), pos, bullet, arcTicks)
                 : Math.min(0.5 * bullet.getGravity() * t * t, dropCap);
+        if (launcher && clearShot && arcTicks[0] > t) {
+            t = Math.min(arcTicks[0], tMax);
+        }
+        Vec3 delta = entity.getDeltaMovement();     // blocks per tick
+        double leadScale = semcs$leadScale(cls, entity instanceof Monster);
+        double leadY = entity.onGround() ? 0.0 : delta.y * t * leadScale;
         // Fold in the learned fire correction - starts at 0 and walks in
         // each time a tracked shell lands short or long (see observeFire).
         double adjust = launcher && this.semcs$adjustTarget == entity
@@ -403,16 +402,6 @@ public abstract class MixinRangedGunAttackGoal {
                 leadY + drop + adjust + lob, delta.z * t * leadScale);
     }
 
-    // Splash crews aim at the ground the target stands on, not at the body
-    // itself - a shell only has to strike terrain near them for the blast
-    // to do the work, while a body-line fly-by sails past the hitbox's
-    // lower edge and lands nowhere useful. The aim point sinks ~0.25 under
-    // the standing surface (works for full blocks, slabs and carpet alike)
-    // and steps a little toward the shooter, so even a "short" impact
-    // detonates inside the blast radius at their feet instead of skimming
-    // underneath and flying on. observeFire() then walks any residual
-    // short/long error onto the target in the next shots. Airborne targets
-    // keep the direct aim - there is no floor to strike under them.
     @Unique
     private Vec3 semcs$groundAimPoint(LivingEntity entity, Vec3 aim) {
         if (!entity.onGround()) {
@@ -425,14 +414,15 @@ public abstract class MixinRangedGunAttackGoal {
         Vec3 feetAim = pl <= 2.0D
                 ? new Vec3(aim.x, deck, aim.z)
                 : new Vec3(aim.x + px / pl * 0.7D, deck, aim.z + pz / pl * 0.7D);
-        // Check if a low wall or ridge near the shooter would clip the feet-line shot;
-        // if obstructed more than 2.5 blocks in front of the target, aim at upper torso instead.
+        // Check if a low wall or ridge clips the feet-line shot (either right near the
+        // shooter's muzzle or >2.5 blocks before target): elevate toward torso/crown.
         Vec3 eye = this.mob.getEyePosition();
         var hit = this.mob.level().clip(new ClipContext(
                 eye, feetAim, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, this.mob));
         if (hit.getType() != HitResult.Type.MISS
-                && hit.getLocation().distanceToSqr(feetAim) > 2.5D * 2.5D) {
-            Vec3 torsoAim = new Vec3(aim.x, entity.getY() + entity.getBbHeight() * 0.6D, aim.z);
+                && (hit.getLocation().distanceToSqr(feetAim) > 2.5D * 2.5D
+                        || hit.getLocation().distanceToSqr(eye) <= 12.25D)) {
+            Vec3 torsoAim = new Vec3(aim.x, entity.getY() + entity.getBbHeight() * 0.65D, aim.z);
             var upperHit = this.mob.level().clip(new ClipContext(
                     eye, torsoAim, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, this.mob));
             if (upperHit.getType() == HitResult.Type.MISS
@@ -454,36 +444,6 @@ public abstract class MixinRangedGunAttackGoal {
         };
     }
 
-    // Low-arc launch solution for a lobber with line of sight: solves the
-    // ballistic quadratic for tan(theta) of the FLAT trajectory from eye to
-    // the aim point, then returns how far above that point the unit should
-    // look. The naive aim-above estimate equals this only for small drops;
-    // past that it keeps inflating the arc and the bracket loop needs
-    // several overshooting shots to walk it back down. When no flat
-    // solution exists (target beyond the shell's max range) it lofts at
-    // ~45 degrees - the best arc a slow shell can do - and observeFire
-    // walks it in from there.
-    @Unique
-    private double semcs$flatArcAimUp(Vec3 aimPos, BulletData bullet) {
-        double speed = bullet.getSpeed() / 20.0;   // m/s -> blocks per tick
-        double gravity = bullet.getGravity();      // blocks per tick^2
-        Vec3 eye = this.mob.getEyePosition();
-        double dx = aimPos.x - eye.x;
-        double dz = aimPos.z - eye.z;
-        double range = Math.sqrt(dx * dx + dz * dz);
-        double dy = aimPos.y - eye.y;
-        if (range < 1.0 || gravity <= 1.0E-4 || speed <= 0.0) {
-            return 0.0;   // point-blank or a flat shooter: aim straight
-        }
-        double v2 = speed * speed;
-        double disc = v2 * v2 - gravity * (gravity * range * range + 2.0 * dy * v2);
-        if (disc <= 0.0) {
-            return Math.min(range, 30.0);
-        }
-        double tan = (v2 - Math.sqrt(disc)) / (gravity * range);
-        return Math.min(range * tan - dy, 30.0);
-    }
-
     // ---- crouch firing stance ----------------------------------------------
     // Goal lifecycle methods are vanilla (remap stays default). start() puts
     // crouching classes into sneak - the shared entity flag syncs to the
@@ -497,16 +457,35 @@ public abstract class MixinRangedGunAttackGoal {
         if (this.target != null && this.target.isAlive()) {
             this.cachedHasLoS = this.hasLineOfSightToTarget(this.target);
         }
+        if (this.mob.isSprinting()) {
+            this.mob.setSprinting(false);
+        }
         WeaponClass cls = WeaponClassSupport.getEffective(this.mob);
         if (cls != null && ClassSystemConfig.classCrouchWhileFiring(cls)
                 && cls != WeaponClass.SHOTGUN && cls != WeaponClass.SMG) {
             this.mob.setShiftKeyDown(true);
             this.semcs$crouching = true;
         }
+        // Re-assert aim after SEM's start() draw() resets aiming state.
+        if ((cls == WeaponClass.SNIPER || cls == WeaponClass.HEAVY)
+                && this.target != null && this.target.isAlive()
+                && WeaponClassSupport.hasCombatLineOfSight(this.mob, this.target)) {
+            IGunOperator op = IGunOperator.fromLivingEntity(this.mob);
+            if (op != null) {
+                op.aim(true);
+                this.semcs$aiming = true;
+            }
+        }
     }
 
     @Unique
     private LivingEntity semcs$seenTarget = null;
+
+    @Unique
+    private long semcs$losCacheTick = Long.MIN_VALUE;
+
+    @Unique
+    private boolean semcs$losCacheVal = false;
 
     // ---- camper scoped aim & close-range responsiveness --------------------
     @Inject(method = "tick", at = @At("HEAD"))
@@ -514,14 +493,26 @@ public abstract class MixinRangedGunAttackGoal {
         // Keep burst/cooldown/distance tuned live when swapping weapons mid-combat (e.g. launcher -> pistol).
         semcs$applyTuning();
 
+        long tickNow = this.mob.level().getGameTime();
         if (this.target != this.semcs$seenTarget) {
             this.semcs$seenTarget = this.target;
             this.semcs$lastSeenTick = Long.MIN_VALUE;
+            this.semcs$losCacheTick = Long.MIN_VALUE;
+            this.semcs$losCacheVal = false;
         }
-        boolean seesTarget = this.target != null && this.target.isAlive()
-                && this.mob.getSensing().hasLineOfSight(this.target);
+        boolean seesTarget;
+        if (this.target == null || !this.target.isAlive()) {
+            seesTarget = false;
+            this.semcs$losCacheVal = false;
+        } else if (tickNow - this.semcs$losCacheTick >= 3L) {
+            this.semcs$losCacheTick = tickNow;
+            this.semcs$losCacheVal = WeaponClassSupport.hasCombatLineOfSight(this.mob, this.target);
+            seesTarget = this.semcs$losCacheVal;
+        } else {
+            seesTarget = this.semcs$losCacheVal;
+        }
         if (seesTarget) {
-            this.semcs$lastSeenTick = this.mob.level().getGameTime();
+            this.semcs$lastSeenTick = tickNow;
         }
 
         if (this.semcs$proneCooldownTicks > 0) {
@@ -784,11 +775,14 @@ public abstract class MixinRangedGunAttackGoal {
     // alone: aim stays on the target itself.
     @Unique
     private Vec3 semcs$clusterCentroid(LivingEntity target) {
-        var ownFaction = com.poseidon.sem_classsystem.faction.UnitClass.of(this.mob);
+        // Never bias an explosion cluster if any teammate/protected mob is near target.
+        if (WeaponClassSupport.hasFriendlyNearPoint(this.mob, target, target.position(), 6.0D, 36.0D)) {
+            return null;
+        }
         java.util.List<LivingEntity> crowd = target.level().getEntitiesOfClass(
                 LivingEntity.class, target.getBoundingBox().inflate(5.0),
                 e -> e.isAlive() && e != this.mob && e != target
-                        && com.poseidon.sem_classsystem.faction.UnitClass.of(e) != ownFaction);
+                        && !WeaponClassSupport.isProtectedOrSameTeam(this.mob, e));
         if (crowd.size() < 2) {
             return null;   // one bystander is not a cluster - aim at target
         }
@@ -798,44 +792,66 @@ public abstract class MixinRangedGunAttackGoal {
             cz += e.getZ();
         }
         int n = crowd.size() + 1;
-        return new Vec3(cx / n, target.getY(), cz / n);
+        Vec3 centroid = new Vec3(cx / n, target.getY(), cz / n);
+        if (WeaponClassSupport.hasFriendlyNearPoint(this.mob, target, centroid, 6.0D, 36.0D)) {
+            return null;
+        }
+        return centroid;
     }
 
-    // ---- demolisher indirect fire -------------------------------------------
-    // SEM refuses to engage or keep firing without line of sight. A grenade
-    // launcher exists to break exactly that rule: a Demolisher (or Jack
-    // carrying a lobber) may fire BLIND - the ballistic prediction aims the
-    // arc and the fire-correction loop walks impacts onto the target.
-    // Flat shooters keep the LoS rule - an RPG fired through a wall just
-    // digs a hole in it.
-    //
-    // The goal's LoS gates all funnel through its own private cached
-    // helpers (rough = foliage-transparent, clear = strict). HEAD-injecting
-    // them covers every caller - canUse, tick, burst - at once.
-    // remap=false: SEM-internal method names, same in dev and production.
+    // ---- partial-cover / collider LoS & demolisher indirect fire -----------
+    // Vanilla Sensing uses Block.VISUAL, so leaves/tall grass/panes cause
+    // units of all classes to stare without firing.
+    // SEM 0.1.5 calls Sensing#hasLineOfSight directly in canUse/tick;
+    // SEM 0.1.6+ routes rough LoS through getCachedRoughLineOfSight(LivingEntity).
+    // Both hooks use require = 0 so the same jar loads cleanly on either SEM build.
+    @Redirect(method = {"canUse", "tick"},
+            at = @At(value = "INVOKE",
+                    target = "Lnet/minecraft/world/entity/ai/sensing/Sensing;hasLineOfSight(Lnet/minecraft/world/entity/Entity;)Z"),
+            require = 0)
+    private boolean semcs$hasCombatLineOfSight(Sensing sensing, Entity entity) {
+        if (sensing.hasLineOfSight(entity)) {
+            return true;
+        }
+        if (entity instanceof LivingEntity living) {
+            return WeaponClassSupport.hasCombatLineOfSight(this.mob, living);
+        }
+        return false;
+    }
+
+    @Inject(method = "getCachedRoughLineOfSight(Lnet/minecraft/world/entity/LivingEntity;)Z",
+            at = @At("RETURN"), cancellable = true, remap = false, require = 0)
+    private void semcs$hasCachedRoughCombatLineOfSight(LivingEntity entity,
+                                                       CallbackInfoReturnable<Boolean> cir) {
+        if (!cir.getReturnValueZ() && entity != null
+                && WeaponClassSupport.hasCombatLineOfSight(this.mob, entity)) {
+            cir.setReturnValue(true);
+        }
+    }
+
     @Unique
     private long semcs$lastSeenTick = Long.MIN_VALUE;
 
     @Inject(method = "hasLineOfSightToTarget",
             at = @At("HEAD"), cancellable = true, remap = false)
     private void semcs$indirectFire(LivingEntity entity, CallbackInfoReturnable<Boolean> cir) {
+        boolean sees = WeaponClassSupport.hasCombatLineOfSight(this.mob, entity);
+        if (sees) {
+            if (entity == this.target) {
+                this.semcs$lastSeenTick = this.mob.level().getGameTime();
+            }
+            cir.setReturnValue(true);
+            return;
+        }
         if (entity != this.target) {
             return;
         }
         long now = this.mob.level().getGameTime();
-        boolean sees = this.mob.getSensing().hasLineOfSight(entity);
-        if (sees) {
-            this.semcs$lastSeenTick = now;
-        }
-        // Suppressor stagger: the machine-gunner keeps hosing the target's
-        // last-known position for ~5s after losing sight - rounds bite into
-        // whatever the target ducked behind, pinning it while the squad
-        // pushes up. Past the window the goal's real LoS check returns.
         boolean recentlySeen = this.semcs$lastSeenTick != Long.MIN_VALUE
                 && now >= this.semcs$lastSeenTick
                 && now - this.semcs$lastSeenTick <= 100L;
         if (WeaponClassSupport.getEffective(this.mob) == WeaponClass.HEAVY_MG) {
-            if (!sees && recentlySeen) {
+            if (recentlySeen) {
                 cir.setReturnValue(true);
                 return;
             }
@@ -843,7 +859,7 @@ public abstract class MixinRangedGunAttackGoal {
         // Lobber indirect fire: only allow blind arcing when the shooter
         // actually spotted the target recently AND both shooter and target
         // are in open sky (not underground in caves or under a solid roof).
-        if (semcs$heldIsLobber() && !sees && recentlySeen && semcs$hasOpenSkyArc(entity)) {
+        if (semcs$heldIsLobber() && recentlySeen && semcs$hasOpenSkyArc(entity)) {
             cir.setReturnValue(true);
         }
     }
@@ -927,15 +943,29 @@ public abstract class MixinRangedGunAttackGoal {
             }
         }
         WeaponClass cls = WeaponClassSupport.getEffective(this.mob);
-        // Blast standoff: if holding an explosive launcher inside its danger zone,
-        // hold fire while our sidearm swap engages (or if dangerously close < 5m).
-        if ((cls == WeaponClass.HEAVY || cls == WeaponClass.JACK)
-                && this.target != null && semcs$insideBlastRadius()) {
-            boolean hasBackup = this.mob instanceof PathfinderMob pm
-                    && UnitWeaponFallbackGoal.hasUsableBackup(pm, WeaponClassSupport.get(this.mob));
-            if (hasBackup || this.mob.distanceToSqr(this.target) < 25.0D) {
-                return ShootResult.COOL_DOWN;
+        CommonGunIndex heldIndex = semcs$getHeldGunIndex(this.mob.getMainHandItem());
+        BulletData heldBullet = heldIndex == null ? null : heldIndex.getBulletData();
+        boolean isExplosive = heldBullet != null && heldBullet.getExplosionData() != null
+                && heldBullet.getExplosionData().isExplode();
+        float shotPitch = pitch.get();
+        float shotYaw = yaw.get();
+
+        // Explosive blast & teammate protection: never fire an explosive shell if the
+        // target, predicted trajectory impact, or near-muzzle obstacle falls within blast radius
+        // of the shooter or any friendly/protected unit; fall back to sidearm when possible.
+        if (isExplosive && (semcs$insideBlastRadius()
+                || WeaponClassSupport.isExplosiveShotUnsafe(this.mob, this.target, heldIndex, shotPitch, shotYaw))) {
+            if (this.mob instanceof PathfinderMob pm) {
+                WeaponClass assigned = WeaponClassSupport.get(this.mob);
+                long swapNow = this.mob.level().getGameTime();
+                if (assigned != null && assigned != WeaponClass.PISTOL
+                        && UnitWeaponFallbackGoal.canSwapNow(pm, swapNow)
+                        && UnitWeaponFallbackGoal.hasUsableBackup(pm, assigned)
+                        && UnitWeaponFallbackGoal.swapToBackup(pm, assigned, swapNow)) {
+                    semcs$applyTuning();
+                }
             }
+            return ShootResult.COOL_DOWN;
         }
         boolean sniper = cls == WeaponClass.SNIPER;
         if (sniper && this.target != null) {
@@ -946,7 +976,7 @@ public abstract class MixinRangedGunAttackGoal {
                 return ShootResult.COOL_DOWN;
             }
         }
-        ShootResult result = operator.shoot(pitch, yaw);
+        ShootResult result = operator.shoot(() -> shotPitch, () -> shotYaw);
         // Camper shoot-and-scoot: after a couple of landed shots, arc to a
         // new firing position at the same range so he isn't a fixed turret.
         if (sniper && result == ShootResult.SUCCESS
@@ -957,16 +987,14 @@ public abstract class MixinRangedGunAttackGoal {
         // Start tracking the shell that just left the tube - observeFire()
         // scores its landing point on the next ticks.
         if (result == ShootResult.SUCCESS
-                && (cls == WeaponClass.HEAVY || cls == WeaponClass.JACK)) {
+                && (cls == WeaponClass.HEAVY || cls == WeaponClass.JACK || isExplosive)) {
             semcs$trackNewestShell();
         }
         return result;
     }
 
-    // True when the target is inside the held gun's own blast radius (plus
-    // a small margin) - i.e. firing would splash the shooter. Non-explosive
-    // guns always report safe. Reads the same per-gun bullet data the lead
-    // code uses.
+    // True when firing an explosive weapon risks splashing the shooter or any
+    // protected teammate near the target.
     @Unique
     private boolean semcs$insideBlastRadius() {
         CommonGunIndex index = semcs$getHeldGunIndex(this.mob.getMainHandItem());
@@ -975,27 +1003,28 @@ public abstract class MixinRangedGunAttackGoal {
                 || !bullet.getExplosionData().isExplode()) {
             return false;
         }
-        double danger = Math.min(bullet.getExplosionData().getRadius() + 2.5D, 12.0D);
-        return this.mob.distanceToSqr(this.target) < danger * danger;
+        double danger = Math.min(Math.max(4.5D, bullet.getExplosionData().getRadius() + 2.5D), 12.0D);
+        double dangerSqr = danger * danger;
+        if (this.target == null) {
+            return false;
+        }
+        return WeaponClassSupport.hasFriendlyNearPoint(
+                this.mob, this.target, this.target.position(), danger, dangerSqr);
     }
 
-    // True if a friendly unit or allied player intersects the firing ray
+    // True if a friendly/protected unit intersects the firing ray
     // between this shooter and its target. Also nudges the shooter sideways
     // so it clears the friendly's back on the next ticks.
     @Unique
     private boolean semcs$allyInFireLine() {
         Vec3 start = this.mob.getEyePosition();
         Vec3 end = this.target.getEyePosition();
-        var ownFaction = com.poseidon.sem_classsystem.faction.UnitClass.of(this.mob);
-        boolean isFriendlyPmc = this.mob instanceof net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity;
 
         var allies = this.mob.level().getEntitiesOfClass(
                 LivingEntity.class,
                 this.mob.getBoundingBox().expandTowards(end.subtract(start)).inflate(0.6D),
                 other -> other != this.mob && other != this.target && other.isAlive()
-                        && (this.mob.isAlliedTo(other)
-                        || (ownFaction != null && ownFaction == com.poseidon.sem_classsystem.faction.UnitClass.of(other))
-                        || (isFriendlyPmc && other instanceof net.minecraft.world.entity.player.Player)));
+                        && WeaponClassSupport.isProtectedOrSameTeam(this.mob, other));
 
         for (LivingEntity ally : allies) {
             if (ally.getBoundingBox().inflate(0.45D).clip(start, end).isPresent()) {
@@ -1071,10 +1100,10 @@ public abstract class MixinRangedGunAttackGoal {
                 + (impact.z - this.mob.getZ()) * tz) / axisLen;
         double err = axisLen - along;
         WeaponClass cls = WeaponClassSupport.getEffective(this.mob);
-        double gain = cls == WeaponClass.HEAVY ? 0.35 : 0.2;
-        this.semcs$aimAdjustY = Math.max(-15.0,
-                Math.min(15.0, this.semcs$aimAdjustY
-                        + Math.max(-4.0, Math.min(4.0, err * gain))));
+        double gain = cls == WeaponClass.HEAVY ? 0.25 : 0.15;
+        this.semcs$aimAdjustY = Math.max(-10.0,
+                Math.min(10.0, this.semcs$aimAdjustY
+                        + Math.max(-3.0, Math.min(3.0, err * gain))));
     }
 
     // Picks a new firing point on the same range-ring around the target,
@@ -1135,9 +1164,20 @@ public abstract class MixinRangedGunAttackGoal {
     // (commands, NBT edits, another mod), the unit simply will not fire it.
     // remap stays default (true): canUse is a vanilla Goal method, the refmap
     // translates it to the obfuscated name in production.
-    @Inject(method = "canUse", at = @At("HEAD"))
+    @Inject(method = "canUse", at = @At("HEAD"), cancellable = true)
     private void semcs$retuneBeforeCanUse(CallbackInfoReturnable<Boolean> cir) {
+        if (UnitCrewPresentation.shouldHideHeldWeapon(this.mob)) {
+            cir.setReturnValue(false);
+            return;
+        }
         semcs$applyTuning();
+    }
+
+    @Inject(method = "canContinueToUse", at = @At("HEAD"), cancellable = true)
+    private void semcs$stopWhenCrewOccupied(CallbackInfoReturnable<Boolean> cir) {
+        if (UnitCrewPresentation.shouldHideHeldWeapon(this.mob)) {
+            cir.setReturnValue(false);
+        }
     }
 
     @Inject(method = "canUse", at = @At("RETURN"), cancellable = true)
@@ -1165,8 +1205,10 @@ public abstract class MixinRangedGunAttackGoal {
         ResourceLocation gunId = iGun != null ? iGun.getGunId(this.mob.getMainHandItem()) : null;
         WeaponClass gunClass = gunId == null ? null : ClassLoadouts.inferClass(gunId);
         // Known gun of another MAIN class -> goal cannot run (unit holds fire).
-        // Subclass guns (pistols) and valid CQB backup weapons are exempt.
+        // Weapons listed in this unit's own faction+class pool, subclass guns,
+        // and valid CQB backup weapons are exempt.
         if (gunClass != null && gunClass != cls && !gunClass.isSubclass()
+                && !ClassLoadoutManager.isInClassPool(UnitClass.of(this.mob), cls, gunId)
                 && !UnitWeaponFallbackGoal.isCqbBackupItem(this.mob.getMainHandItem(), cls)) {
             cir.setReturnValue(false);
         }

@@ -110,13 +110,16 @@ public class PacketAssignRoute {
                 if (!(e instanceof PmcUnitEntity unit) || !unit.isOwnedBy(sender)) {
                     continue;
                 }
-                if (msg.flyPatrol && !TanyaFlightEvents.hasFullTanyaSet(unit)) {
+                if (msg.flyPatrol && !TanyaFlightEvents.hasFullTanyaSet(unit)
+                        && !com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isInHelicopter(unit)) {
                     skippedNonMage++;
                     continue;
                 }
                 unit.setTarget(null);
                 unit.releaseMovementLock();
                 unit.setOrder(OrderType.HOLD_POSITION);   // also clears stale duty via mixin
+                unit.getPersistentData().remove("semcs_heli_land_pos");
+                unit.getPersistentData().putBoolean("semcs_heli_parked", false);
                 unit.resetCommanderGoalCooldown();
                 if (msg.flyPatrol) {
                     UnitChunkDutyGoal.assignFlyRoute(unit, dim, msg.waypoints);
@@ -127,7 +130,7 @@ public class PacketAssignRoute {
             }
             if (msg.flyPatrol && assigned == 0) {
                 sender.displayClientMessage(Component.literal(
-                        "§cFly Patrol route requires units wearing full Imperial Aerial Mage (Tanya) armor."), true);
+                        "§cFly Patrol route requires Aerial Mage (Tanya) armor or a crewed helicopter."), true);
                 return;
             }
             String extra = skippedNonMage > 0 ? " (" + skippedNonMage + " non-mage skipped)" : "";

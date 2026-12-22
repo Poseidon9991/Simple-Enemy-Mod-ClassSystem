@@ -3,6 +3,7 @@ package com.poseidon.sem_classsystem.client;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
+import com.poseidon.sem_classsystem.entity.UnitCrewPresentation;
 import com.poseidon.sem_classsystem.entity.VdfUnitEntity;
 import com.tacz.guns.api.item.IGun;
 import net.minecraft.client.model.geom.ModelPart;
@@ -52,6 +53,30 @@ public class VdfHeldItemLayer extends RenderLayer<VdfUnitEntity, VdfUnitModel> {
         }
         ModelPart fakeRoot = part.getChild("fakeRoot");
         ModelPart unit = fakeRoot.getChild("unit");
+
+        if (UnitCrewPresentation.shouldHideHeldWeapon(entity)) {
+            if (UnitCrewPresentation.getCrewActivity(entity) == UnitCrewPresentation.ACTIVITY_LOADING_MORTAR) {
+                ItemStack ordnance = UnitCrewPresentation.getCrewOrdnance(entity);
+                if (!ordnance.isEmpty() && unit.hasChild("rightArm")
+                        && unit.getChild("rightArm").hasChild("rightHandAnchor")) {
+                    ModelPart rightArm = unit.getChild("rightArm");
+                    ModelPart anchor = rightArm.getChild("rightHandAnchor");
+                    poseStack.pushPose();
+                    unit.translateAndRotate(poseStack);
+                    rightArm.translateAndRotate(poseStack);
+                    anchor.translateAndRotate(poseStack);
+                    poseStack.translate(0.11D, 0.04D, -0.05D);
+                    poseStack.mulPose(Axis.XP.rotationDegrees(-95.0F));
+                    poseStack.mulPose(Axis.YP.rotationDegrees(180.0F));
+                    poseStack.scale(0.85F, 0.85F, 0.85F);
+                    this.itemInHandRenderer.renderItem(entity, ordnance,
+                            ItemDisplayContext.THIRD_PERSON_RIGHT_HAND, false,
+                            poseStack, buffer, packedLight);
+                    poseStack.popPose();
+                }
+            }
+            return;
+        }
 
         // Render offhand bandage / IFAK kit in the left hand while the unit is using it
         if (entity.isUsingItem() && !entity.getOffhandItem().isEmpty() && unit.hasChild("leftArm")) {

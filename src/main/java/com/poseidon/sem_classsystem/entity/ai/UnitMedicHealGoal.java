@@ -1,5 +1,6 @@
 package com.poseidon.sem_classsystem.entity.ai;
 
+import com.poseidon.sem_classsystem.entity.UnitCrewPresentation;
 import com.poseidon.sem_classsystem.entity.VdfUnitEntity;
 import com.poseidon.sem_classsystem.event.UnitMarkerTracker;
 import com.poseidon.sem_classsystem.faction.UnitClass;
@@ -110,9 +111,8 @@ public class UnitMedicHealGoal extends Goal {
 
         SoundEvent event = resolveVoiceSound(speaker, kind);
         if (event != null) {
-            float pitch = 0.96F + speaker.getRandom().nextFloat() * 0.08F;
             speaker.level().playSound(null, speaker.blockPosition(), event,
-                    SoundSource.NEUTRAL, 1.0F, pitch);
+                    SoundSource.NEUTRAL, 1.0F, 1.0F);
         }
     }
 
@@ -160,7 +160,8 @@ public class UnitMedicHealGoal extends Goal {
         if (this.smokeCooldown > 0) {
             this.smokeCooldown--;
         }
-        if (WeaponClassSupport.get(this.mob) != WeaponClass.MEDIC
+        if (this.mob.isPassenger() || UnitCrewPresentation.shouldHideHeldWeapon(this.mob)
+                || WeaponClassSupport.get(this.mob) != WeaponClass.MEDIC
                 || !this.mob.isAlive()
                 || !canPerformTriage()) {
             return false;
@@ -181,6 +182,8 @@ public class UnitMedicHealGoal extends Goal {
     public boolean canContinueToUse() {
         if (this.patient == null || !this.patient.isAlive()
                 || !this.mob.isAlive()
+                || this.mob.isPassenger()
+                || UnitCrewPresentation.shouldHideHeldWeapon(this.mob)
                 || !canPerformTriage()) {
             return false;
         }

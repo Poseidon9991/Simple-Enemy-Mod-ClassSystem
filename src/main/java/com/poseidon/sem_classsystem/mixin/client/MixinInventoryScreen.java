@@ -63,9 +63,12 @@ public abstract class MixinInventoryScreen {
             ItemStack armor = plateSlot.getWornArmor();
             int maxTier = Math.max(1, ArmorPlateItem.maxAllowedTier(armor));
             String titleKey = semcs$slotTitleKey(plateSlot);
+            String acceptsKey = plateSlot.getEquipSlot() == EquipmentSlot.HEAD
+                    ? "gui.sem_classsystem.plate.accepts_head_up_to"
+                    : "gui.sem_classsystem.plate.accepts_body_up_to";
             List<Component> tooltip = List.of(
                     Component.translatable(titleKey).withStyle(ChatFormatting.GOLD),
-                    Component.translatable("gui.sem_classsystem.plate.accepts_up_to", maxTier).withStyle(ChatFormatting.GRAY),
+                    Component.translatable(acceptsKey, maxTier).withStyle(ChatFormatting.GRAY),
                     Component.translatable("gui.sem_classsystem.plate.inv_hint").withStyle(ChatFormatting.DARK_GRAY)
             );
             graphics.renderComponentTooltip(Minecraft.getInstance().font, tooltip, mouseX, mouseY);

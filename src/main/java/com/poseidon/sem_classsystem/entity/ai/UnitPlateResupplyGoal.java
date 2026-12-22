@@ -3,9 +3,9 @@ package com.poseidon.sem_classsystem.entity.ai;
 import com.poseidon.sem_classsystem.block.ArmorerBenchBlockEntity;
 import com.poseidon.sem_classsystem.event.ArmorPlateCombatEvents;
 import com.poseidon.sem_classsystem.item.ArmorPlateItem;
+import com.poseidon.sem_classsystem.registry.SemcsRegistries;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.item.ItemStack;
@@ -78,7 +78,7 @@ public class UnitPlateResupplyGoal extends Goal {
                 this.benchPos.getY() + 0.5, this.benchPos.getZ() + 0.5) <= REACH_SQR) {
             if (level.getBlockEntity(this.benchPos) instanceof ArmorerBenchBlockEntity bench) {
                 if (resupplyFrom(bench)) {
-                    this.unit.playSound(SoundEvents.ARMOR_EQUIP_IRON, 0.85F, 1.15F);
+                    this.unit.playSound(SemcsRegistries.PLATE_INSERT_FINISH.get(), 0.65F, 1.05F);
                 }
             }
             this.benchPos = null;

@@ -65,6 +65,17 @@ public class SemcsOrderOption extends RightClickOption {
         FLY_PATROL_REGION("fly_patrol_region", true, Category.MOVEMENT),
         PLOT_FLY_ROUTE("plot_fly_route", false, Category.MOVEMENT),
         RETURN_POST("return_post", false, Category.DUTY),
+        SBW_FIRE_MISSION("fire_mission", true, Category.ATTACK),
+        SBW_BOARD_VEH("board_vehicle", true, Category.MOVEMENT),
+        SBW_MAN_MORTAR("man_mortar", true, Category.DUTY),
+        SBW_DISMOUNT("dismount_vehicle", false, Category.MOVEMENT),
+        SBW_PARK_DEPOT("park_depot", true, Category.DUTY),
+        SBW_PARK_HERE("park_here", true, Category.DUTY),
+        SBW_OPERATE_DRONE("operate_drone", true, Category.DUTY),
+        SBW_DRONE_STRIKE("drone_strike", true, Category.ATTACK),
+        SBW_HELI_LAND("heli_land", true, Category.MOVEMENT),
+        SBW_HELI_TAKEOFF("heli_takeoff", false, Category.MOVEMENT),
+        SBW_HELI_EXFIL("heli_exfil", true, Category.MOVEMENT),
         CLAIM_CHUNK("claim_chunk", true, Category.CLAIM),
         UNCLAIM_CHUNK("unclaim_chunk", true, Category.CLAIM);
 
@@ -87,14 +98,30 @@ public class SemcsOrderOption extends RightClickOption {
     private final int attackTargetId;
     private final String attackTargetLabel;
 
+    private static String resolveLabelKey(Action action, String attackTargetLabel) {
+        if (action == Action.ATTACK_THAT && (attackTargetLabel == null || attackTargetLabel.isEmpty())) {
+            return "gui.sem_classsystem.map.attack_designated";
+        }
+        var veh = UnitMarkerStore.rightClickedVehicle();
+        if (veh != null && !veh.label().isEmpty()) {
+            if (action == Action.SBW_BOARD_VEH && !veh.isMortar() && !"DRONE".equals(veh.roleTag())) {
+                return "gui.sem_classsystem.map.board_target_vehicle";
+            }
+            if (action == Action.SBW_MAN_MORTAR && veh.isMortar()) {
+                return "gui.sem_classsystem.map.man_target_mortar";
+            }
+            if (action == Action.SBW_DISMOUNT && veh.ownedCrewIds() != null && veh.ownedCrewIds().length > 0) {
+                return "gui.sem_classsystem.map.dismount_target_vehicle";
+            }
+        }
+        return action.labelKey;
+    }
+
     public SemcsOrderOption(int index, IRightClickableElement target, Action action,
                             int x, int y, int z, ResourceKey<Level> dimension,
                             int selectedCount, int attackTargetId, String attackTargetLabel,
                             boolean clickedClaimed, boolean clickedMine) {
-        super(action == Action.ATTACK_THAT && (attackTargetLabel == null || attackTargetLabel.isEmpty())
-                        ? "gui.sem_classsystem.map.attack_designated"
-                        : action.labelKey,
-                action.category.style, index, target);
+        super(resolveLabelKey(action, attackTargetLabel), action.category.style, index, target);
         this.action = action;
         this.x = x;
         this.y = y;
@@ -103,17 +130,30 @@ public class SemcsOrderOption extends RightClickOption {
         this.attackTargetId = attackTargetId;
         this.attackTargetLabel = attackTargetLabel == null ? "" : attackTargetLabel;
 
+        var clickedVeh = UnitMarkerStore.rightClickedVehicle();
+        boolean clickedHasOwnCrew = clickedVeh != null
+                && clickedVeh.ownedCrewIds() != null && clickedVeh.ownedCrewIds().length > 0;
         boolean active = switch (action) {
             case MOVE, FOLLOW, HOLD, FREE_FIRE, CEASE_FIRE -> selectedCount > 0;
             case ATTACK_THAT -> selectedCount > 0 && attackTargetId >= 0;
             case GUARD_CHUNK, PATROL_CHUNK, PATROL_REGION, FLY_PATROL_REGION -> selectedCount > 0 && clickedMine;
-            case PLOT_ROUTE, PLOT_FLY_ROUTE, RETURN_POST -> selectedCount > 0;
+            case SBW_DISMOUNT -> selectedCount > 0 || clickedHasOwnCrew;
+            case PLOT_ROUTE, PLOT_FLY_ROUTE, RETURN_POST,
+                    SBW_FIRE_MISSION, SBW_BOARD_VEH, SBW_MAN_MORTAR, SBW_PARK_DEPOT, SBW_PARK_HERE,
+                    SBW_OPERATE_DRONE, SBW_DRONE_STRIKE, SBW_HELI_LAND, SBW_HELI_TAKEOFF, SBW_HELI_EXFIL -> selectedCount > 0;
             case CLAIM_CHUNK -> !clickedClaimed;
             case UNCLAIM_CHUNK -> clickedMine;
         };
         setActive(active);
         if (action == Action.ATTACK_THAT && !this.attackTargetLabel.isEmpty()) {
             setNameFormatArgs(this.attackTargetLabel, selectedCount);
+        } else if (clickedVeh != null && !clickedVeh.label().isEmpty()
+                && ((action == Action.SBW_BOARD_VEH && !clickedVeh.isMortar() && !"DRONE".equals(clickedVeh.roleTag()))
+                || (action == Action.SBW_MAN_MORTAR && clickedVeh.isMortar())
+                || (action == Action.SBW_DISMOUNT && clickedHasOwnCrew))) {
+            int countArg = (action == Action.SBW_DISMOUNT && selectedCount <= 0)
+                    ? clickedVeh.ownedCrewIds().length : selectedCount;
+            setNameFormatArgs(clickedVeh.label(), countArg);
         } else {
             setNameFormatArgs(selectedCount);
         }
@@ -191,6 +231,56 @@ public class SemcsOrderOption extends RightClickOption {
                 }
                 return;
             }
+            case SBW_FIRE_MISSION, SBW_BOARD_VEH, SBW_MAN_MORTAR, SBW_DISMOUNT, SBW_PARK_DEPOT, SBW_PARK_HERE,
+                    SBW_OPERATE_DRONE, SBW_DRONE_STRIKE, SBW_HELI_LAND, SBW_HELI_TAKEOFF, SBW_HELI_EXFIL -> {
+                Set<Integer> ids = UnitMarkerStore.selectedUnitIds();
+                var clickedVeh = UnitMarkerStore.rightClickedVehicle();
+                int[] rawIds;
+                if (!ids.isEmpty()) {
+                    rawIds = ids.stream().mapToInt(Integer::intValue).toArray();
+                } else if (this.action == Action.SBW_DISMOUNT && clickedVeh != null
+                        && clickedVeh.ownedCrewIds() != null && clickedVeh.ownedCrewIds().length > 0) {
+                    rawIds = clickedVeh.ownedCrewIds();
+                } else {
+                    return;
+                }
+                if (this.action.positional
+                        && !dim.equals(player.level().dimension().location().toString())) {
+                    hint("message.sem_classsystem.map.wrong_dimension");
+                    return;
+                }
+                Vec3 dest = destination(player);
+                net.minecraft.core.BlockPos pos = net.minecraft.core.BlockPos.containing(dest);
+                var targetVeh = clickedVeh != null ? clickedVeh : UnitMarkerStore.selectedVehicle();
+                int targetEntId = -1;
+                if (targetVeh != null) {
+                    if (this.action == Action.SBW_BOARD_VEH
+                            && !targetVeh.isMortar() && !"DRONE".equals(targetVeh.roleTag())) {
+                        targetEntId = targetVeh.entityId();
+                    } else if (this.action == Action.SBW_MAN_MORTAR && targetVeh.isMortar()) {
+                        targetEntId = targetVeh.entityId();
+                    } else if (this.action == Action.SBW_OPERATE_DRONE && "DRONE".equals(targetVeh.roleTag())) {
+                        targetEntId = targetVeh.entityId();
+                    }
+                }
+                var pktAction = switch (this.action) {
+                    case SBW_FIRE_MISSION -> com.poseidon.sem_classsystem.network.PacketSbwOrder.Action.FIRE_MISSION;
+                    case SBW_BOARD_VEH -> com.poseidon.sem_classsystem.network.PacketSbwOrder.Action.BOARD_NEAREST_VEHICLE;
+                    case SBW_MAN_MORTAR -> com.poseidon.sem_classsystem.network.PacketSbwOrder.Action.MAN_NEAREST_MORTAR;
+                    case SBW_PARK_DEPOT -> com.poseidon.sem_classsystem.network.PacketSbwOrder.Action.PARK_AT_DEPOT;
+                    case SBW_PARK_HERE -> com.poseidon.sem_classsystem.network.PacketSbwOrder.Action.PARK_AT_POS;
+                    case SBW_OPERATE_DRONE -> com.poseidon.sem_classsystem.network.PacketSbwOrder.Action.OPERATE_DRONE;
+                    case SBW_DRONE_STRIKE -> com.poseidon.sem_classsystem.network.PacketSbwOrder.Action.DRONE_STRIKE;
+                    case SBW_HELI_LAND -> com.poseidon.sem_classsystem.network.PacketSbwOrder.Action.HELI_LAND_HERE;
+                    case SBW_HELI_TAKEOFF -> com.poseidon.sem_classsystem.network.PacketSbwOrder.Action.HELI_TAKEOFF;
+                    case SBW_HELI_EXFIL -> com.poseidon.sem_classsystem.network.PacketSbwOrder.Action.HELI_EXFIL;
+                    default -> com.poseidon.sem_classsystem.network.PacketSbwOrder.Action.DISMOUNT_VEHICLE;
+                };
+                SemcsNetwork.CHANNEL.sendToServer(
+                        new com.poseidon.sem_classsystem.network.PacketSbwOrder(pktAction, rawIds, pos, targetEntId));
+                UiSounds.confirm();
+                return;
+            }
             default -> {
             }
         }
@@ -256,8 +346,31 @@ public class SemcsOrderOption extends RightClickOption {
                                                 String attackTargetLabel,
                                                 boolean clickedClaimed, boolean clickedMine) {
         List<RightClickOption> options = new ArrayList<>();
+        var clickedVeh = UnitMarkerStore.rightClickedVehicle();
+        boolean clickedHasOwnCrew = clickedVeh != null
+                && clickedVeh.ownedCrewIds() != null && clickedVeh.ownedCrewIds().length > 0;
         for (Action action : Action.values()) {
             if (action == Action.ATTACK_THAT && (attackTargetId < 0 || selectedCount <= 0)) {
+                continue;
+            }
+            if (action == Action.SBW_DISMOUNT
+                    && (!com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()
+                    || (selectedCount <= 0 && !clickedHasOwnCrew))) {
+                continue;
+            }
+            if ((action == Action.SBW_FIRE_MISSION || action == Action.SBW_BOARD_VEH
+                    || action == Action.SBW_MAN_MORTAR
+                    || action == Action.SBW_PARK_DEPOT
+                    || action == Action.SBW_OPERATE_DRONE || action == Action.SBW_DRONE_STRIKE)
+                    && (!com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded() || selectedCount <= 0)) {
+                continue;
+            }
+            if ((action == Action.SBW_PARK_HERE)
+                    && (!com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded() || !selectedHasVehicleOrHeli())) {
+                continue;
+            }
+            if ((action == Action.SBW_HELI_LAND || action == Action.SBW_HELI_TAKEOFF || action == Action.SBW_HELI_EXFIL)
+                    && (!com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded() || !selectedHasHeli())) {
                 continue;
             }
             options.add(new SemcsOrderOption(firstIndex + options.size(), target, action,
@@ -265,6 +378,25 @@ public class SemcsOrderOption extends RightClickOption {
                     clickedClaimed, clickedMine));
         }
         return options;
+    }
+
+    private static boolean selectedHasVehicleOrHeli() {
+        for (int id : UnitMarkerStore.selectedUnitIds()) {
+            var m = UnitMarkerStore.marker(id);
+            if (m != null && ("HELI".equals(m.sbwBadge()) || "CREW".equals(m.sbwBadge())
+                    || "SPAA".equals(m.sbwBadge()) || "ARTY".equals(m.sbwBadge()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean selectedHasHeli() {
+        for (int id : UnitMarkerStore.selectedUnitIds()) {
+            var m = UnitMarkerStore.marker(id);
+            if (m != null && "HELI".equals(m.sbwBadge())) return true;
+        }
+        return false;
     }
 
     private static void hint(String key, Object... args) {

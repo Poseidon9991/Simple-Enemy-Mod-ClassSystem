@@ -1,0 +1,21 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "L L",
+    "SCS"
+  ],
+  "key": {
+    "L": {
+      "item": "minecraft:black_wool"
+    },
+    "S": {
+      "item": "minecraft:black_dye"
+    },
+    "C": {
+      "item": "minecraft:iron_boots"
+    }
+  },
+  "result": {
+    "item": "sem_classsystem:terrorist_black_boots"
+  }
+}

@@ -22,17 +22,17 @@ public class ArmorPlateScreen extends AbstractContainerScreen<ArmorPlateMenu> {
 
     private static final List<Component> INSERT_EMPTY_TOOLTIP = List.of(
             Component.translatable("gui.sem_classsystem.plate.slot_insert").withStyle(ChatFormatting.GOLD),
-            Component.translatable("gui.sem_classsystem.plate.accepts_range").withStyle(ChatFormatting.GRAY),
+            Component.translatable("gui.sem_classsystem.plate.accepts_head_range").withStyle(ChatFormatting.GRAY),
             Component.translatable("gui.sem_classsystem.plate.click_hint").withStyle(ChatFormatting.DARK_GRAY)
     );
     private static final List<Component> FRONT_EMPTY_TOOLTIP = List.of(
             Component.translatable("gui.sem_classsystem.plate.slot_front").withStyle(ChatFormatting.GOLD),
-            Component.translatable("gui.sem_classsystem.plate.accepts_range").withStyle(ChatFormatting.GRAY),
+            Component.translatable("gui.sem_classsystem.plate.accepts_body_range").withStyle(ChatFormatting.GRAY),
             Component.translatable("gui.sem_classsystem.plate.click_hint").withStyle(ChatFormatting.DARK_GRAY)
     );
     private static final List<Component> BACK_EMPTY_TOOLTIP = List.of(
             Component.translatable("gui.sem_classsystem.plate.slot_back").withStyle(ChatFormatting.GOLD),
-            Component.translatable("gui.sem_classsystem.plate.accepts_range").withStyle(ChatFormatting.GRAY),
+            Component.translatable("gui.sem_classsystem.plate.accepts_body_range").withStyle(ChatFormatting.GRAY),
             Component.translatable("gui.sem_classsystem.plate.click_hint").withStyle(ChatFormatting.DARK_GRAY)
     );
 
@@ -133,7 +133,8 @@ public class ArmorPlateScreen extends AbstractContainerScreen<ArmorPlateMenu> {
                 rawBullet = Math.min(0.92F, rawBullet + 0.05F);
                 rawGeneral = Math.min(0.92F, rawGeneral + 0.05F);
             }
-        } else {
+        } else if (bestPlate != null && !bestPlate.isHelmetPlate()) {
+            // Legacy body plate left inside a helmet before separation
             rawBullet *= 0.25F;
             rawGeneral *= 0.25F;
         }

@@ -15,7 +15,7 @@ import net.minecraftforge.network.simple.SimpleChannel;
 @Mod.EventBusSubscriber(modid = SemClassSystem.MODID, bus = Mod.EventBusSubscriber.Bus.MOD)
 public final class SemcsNetwork {
 
-    private static final String VERSION = "9";
+    private static final String VERSION = "22";
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "main"),
@@ -84,6 +84,27 @@ public final class SemcsNetwork {
             CHANNEL.registerMessage(id++, PacketCallMedic.class,
                     PacketCallMedic::encode, PacketCallMedic::decode,
                     PacketCallMedic::handle);
+            CHANNEL.registerMessage(id++, PacketTanyaBarrierHit.class,
+                    PacketTanyaBarrierHit::encode, PacketTanyaBarrierHit::decode,
+                    PacketTanyaBarrierHit::handle);
+            CHANNEL.registerMessage(id++, PacketSbwOrder.class,
+                    PacketSbwOrder::encode, PacketSbwOrder::decode,
+                    PacketSbwOrder::handle);
+            CHANNEL.registerMessage(id++, PacketSyncVehicleMarkers.class,
+                    PacketSyncVehicleMarkers::encode, PacketSyncVehicleMarkers::decode,
+                    PacketSyncVehicleMarkers::handle);
+            CHANNEL.registerMessage(id++, PacketOpenArtilleryRadio.class,
+                    PacketOpenArtilleryRadio::encode, PacketOpenArtilleryRadio::decode,
+                    PacketOpenArtilleryRadio::handle);
+            CHANNEL.registerMessage(id++, PacketArtilleryRadioAction.class,
+                    PacketArtilleryRadioAction::encode, PacketArtilleryRadioAction::decode,
+                    PacketArtilleryRadioAction::handle);
+            CHANNEL.registerMessage(id++, PacketSyncVehiclePools.class,
+                    PacketSyncVehiclePools::encode, PacketSyncVehiclePools::decode,
+                    PacketSyncVehiclePools::handle);
+            CHANNEL.registerMessage(id++, PacketUpdateVehiclePool.class,
+                    PacketUpdateVehiclePool::encode, PacketUpdateVehiclePool::decode,
+                    PacketUpdateVehiclePool::handle);
         });
     }
 }

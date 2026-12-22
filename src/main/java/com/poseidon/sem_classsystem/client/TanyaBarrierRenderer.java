@@ -67,9 +67,10 @@ public final class TanyaBarrierRenderer {
 
     private static final long BLAST_EFFECT_DURATION_MS = 3200L;
 
-    // 32 uniformly spaced unit directions on a sphere (12 icosahedron vertices
-    // + 20 face centers) for an authentic geodesic hexagonal barrier dome.
-    private static final Vector3f[] SPHERE_DIRS = buildGeodesicDirs();
+    // 32 uniformly spaced unit directions for blast domes;
+    // 62 high-density geodesic directions for localized hit-sector hex barriers.
+    private static final Vector3f[] SPHERE_DIRS = buildGeodesicDirs(false);
+    private static final Vector3f[] BARRIER_HEX_DIRS = buildGeodesicDirs(true);
 
     private static final class ArtilleryBlastEffect {
         final double x, y, z;
@@ -143,7 +144,7 @@ public final class TanyaBarrierRenderer {
         TanyaMuzzleTracker.clear();
     }
 
-    private static Vector3f[] buildGeodesicDirs() {
+    private static Vector3f[] buildGeodesicDirs(boolean includeEdgeMidpoints) {
         float phi = (1.0F + Mth.sqrt(5.0F)) * 0.5F;
         Vector3f[] verts = new Vector3f[]{
                 new Vector3f(-1, phi, 0).normalize(), new Vector3f(1, phi, 0).normalize(),
@@ -153,7 +154,7 @@ public final class TanyaBarrierRenderer {
                 new Vector3f(phi, 0, -1).normalize(), new Vector3f(phi, 0, 1).normalize(),
                 new Vector3f(-phi, 0, -1).normalize(), new Vector3f(-phi, 0, 1).normalize()
         };
-        List<Vector3f> dirs = new ArrayList<>(32);
+        List<Vector3f> dirs = new ArrayList<>(includeEdgeMidpoints ? 62 : 32);
         for (Vector3f v : verts) {
             dirs.add(new Vector3f(v));
         }
@@ -162,6 +163,9 @@ public final class TanyaBarrierRenderer {
             for (int j = i + 1; j < verts.length; j++) {
                 if (verts[i].dot(verts[j]) < 0.35F) {
                     continue;
+                }
+                if (includeEdgeMidpoints) {
+                    dirs.add(new Vector3f(verts[i]).add(verts[j]).normalize());
                 }
                 for (int k = j + 1; k < verts.length; k++) {
                     if (verts[i].dot(verts[k]) > 0.35F && verts[j].dot(verts[k]) > 0.35F) {
@@ -224,6 +228,7 @@ public final class TanyaBarrierRenderer {
         VertexConsumer barrierVc = null;
 
         List<LivingEntity> mandalaCasters = null;
+        List<LivingEntity> hitBarrierEntities = null;
         List<EntityKineticBullet> manaBullets = null;
 
         if (hasTanyaState) {
@@ -249,19 +254,19 @@ public final class TanyaBarrierRenderer {
                 if (state == null) {
                     continue;
                 }
-                if (state.barrierActive && state.manaTicks > 0) {
-                    if (barrierVc == null) {
-                        barrierVc = buffers.getBuffer(barrierType);
-                    }
-                    float hitPulse = 0.0F;
-                    if (state.lastHitTimeMs > 0L) {
-                        long age = nowMs - state.lastHitTimeMs;
-                        if (age >= 0L && age < 320L) {
-                            hitPulse = 1.0F - (age / 320.0F);
+                if (state.barrierActive && state.manaTicks > 0 && !state.barrierImpacts.isEmpty()) {
+                    state.barrierImpacts.removeIf(imp -> nowMs - imp.startMs > 650L);
+                    if (!state.barrierImpacts.isEmpty()) {
+                        if (barrierVc == null) {
+                            barrierVc = buffers.getBuffer(barrierType);
                         }
+                        boolean firstPersonLocal = (living == mc.player && mc.options.getCameraType().isFirstPerson());
+                        renderLocalizedHitBarrier(poseStack, barrierVc, camPos, living, state, partialTick, nowMs, firstPersonLocal);
+                        if (hitBarrierEntities == null) {
+                            hitBarrierEntities = new ArrayList<>(4);
+                        }
+                        hitBarrierEntities.add(living);
                     }
-                    boolean firstPersonLocal = (living == mc.player && mc.options.getCameraType().isFirstPerson());
-                    renderSphericalHexBarrier(poseStack, barrierVc, camPos, living, partialTick, hitPulse, nowMs, firstPersonLocal);
                 }
                 if (state.artilleryCastTicks > 0 || state.artilleryArmed) {
                     if (mandalaCasters == null) {
@@ -291,6 +296,17 @@ public final class TanyaBarrierRenderer {
 
         if (barrierVc != null) {
             buffers.endBatch(barrierType);
+        }
+
+        // B2. Tangential deflection sigils & impact flash stars on hit barrier sectors
+        if (hitBarrierEntities != null) {
+            for (LivingEntity defender : hitBarrierEntities) {
+                ClientTanyaState.Entry state = ClientTanyaState.get(defender.getId());
+                if (state != null && !state.barrierImpacts.isEmpty()) {
+                    boolean fpLocal = (defender == mc.player && mc.options.getCameraType().isFirstPerson());
+                    renderBarrierImpactSigils(poseStack, buffers, camPos, defender, state, partialTick, nowMs, fpLocal);
+                }
+            }
         }
 
         // C. Multi-Ring Runic Casting Mandalas & Blast Ground Sigils
@@ -1291,12 +1307,12 @@ public final class TanyaBarrierRenderer {
         buffers.endBatch(rt);
     }
 
-    private static void renderSphericalHexBarrier(PoseStack poseStack,
+    private static void renderLocalizedHitBarrier(PoseStack poseStack,
                                                   VertexConsumer vc,
                                                   Vec3 camPos,
                                                   LivingEntity entity,
+                                                  ClientTanyaState.Entry state,
                                                   float partialTick,
-                                                  float hitPulse,
                                                   long nowMs,
                                                   boolean firstPersonLocal) {
         double ex = Mth.lerp(partialTick, entity.xo, entity.getX());
@@ -1327,22 +1343,15 @@ public final class TanyaBarrierRenderer {
         }
 
         float timeSec = (nowMs % 100000L) / 1000.0F;
-        float breathe = 0.025F * Mth.sin(timeSec * 3.0F);
         float baseRadius = Math.max(1.18F, entity.getBbWidth() * 1.15F + 0.48F);
-        float radius = baseRadius + breathe + hitPulse * 0.12F;
-        float tileHalfSize = radius * 0.36F;
 
-        float spin = timeSec * 0.28F;
+        float spin = timeSec * 0.22F;
         float cosSpin = Mth.cos(spin);
         float sinSpin = Mth.sin(spin);
 
         poseStack.pushPose();
         Matrix4f mat = poseStack.last().pose();
         Matrix3f nMat = poseStack.last().normal();
-
-        float rTint = 0.85F + hitPulse * 0.15F;
-        float gTint = 1.0F;
-        float bTint = 1.0F;
 
         Vector3f worldDir = new Vector3f();
         Vector3f tileCenter = new Vector3f();
@@ -1351,11 +1360,10 @@ public final class TanyaBarrierRenderer {
         Vector3f tileUp = new Vector3f();
         Vector3f revNorm = new Vector3f();
 
-        // Two-pass rendering: far/back tiles first, near/front tiles second for crisp translucent layering
         int passCount = firstPersonLocal ? 1 : 2;
         for (int pass = 0; pass < passCount; pass++) {
-            for (int i = 0; i < SPHERE_DIRS.length; i++) {
-                Vector3f localDir = SPHERE_DIRS[i];
+            for (int i = 0; i < BARRIER_HEX_DIRS.length; i++) {
+                Vector3f localDir = BARRIER_HEX_DIRS[i];
                 worldDir.set(
                         localDir.x * cosSpin + localDir.z * sinSpin,
                         localDir.y,
@@ -1369,6 +1377,50 @@ public final class TanyaBarrierRenderer {
                     }
                 }
 
+                // Evaluate localized impact ripple across active hits; skip untouched sectors!
+                float maxAlpha = 0.0F;
+                float maxGlow = 0.0F;
+                float maxPop = 0.0F;
+                for (ClientTanyaState.BarrierImpact imp : state.barrierImpacts) {
+                    long age = nowMs - imp.startMs;
+                    if (age < 0L || age > 650L) {
+                        continue;
+                    }
+                    float dot = worldDir.x * imp.dirX + worldDir.y * imp.dirY + worldDir.z * imp.dirZ;
+                    if (dot <= 0.34F) {
+                        continue;
+                    }
+                    float t = age / 650.0F;
+                    float inv = 1.0F - t;
+                    float easeOut = 1.0F - inv * inv;
+                    float waveDot = Mth.lerp(easeOut, 0.99F, 0.42F);
+                    float waveDist = dot - waveDot;
+                    float waveGlow = (float) Math.exp(-(waveDist * waveDist) / 0.024D);
+                    float coreFlash = (dot > 0.72F && t < 0.35F)
+                            ? (1.0F - t / 0.35F) * ((dot - 0.72F) / 0.28F)
+                            : 0.0F;
+                    float coneNorm = Mth.clamp((dot - 0.34F) / 0.24F, 0.0F, 1.0F);
+                    float coneFade = coneNorm * coneNorm * (3.0F - 2.0F * coneNorm);
+                    float timeFade = (1.0F - t) * (1.0F - 0.35F * t);
+
+                    float energy = Mth.clamp((0.36F + 0.78F * waveGlow + 0.65F * coreFlash) * coneFade * timeFade * imp.intensity, 0.0F, 1.0F);
+                    if (energy > maxAlpha) {
+                        maxAlpha = energy;
+                    }
+                    float glow = Mth.clamp((waveGlow * 0.75F + coreFlash) * timeFade, 0.0F, 1.0F);
+                    if (glow > maxGlow) {
+                        maxGlow = glow;
+                    }
+                    float pop = waveGlow * timeFade * imp.intensity;
+                    if (pop > maxPop) {
+                        maxPop = pop;
+                    }
+                }
+
+                if (maxAlpha < 0.02F) {
+                    continue;
+                }
+
                 if (Math.abs(worldDir.y) < 0.92F) {
                     refAxis.set(0.0F, 1.0F, 0.0F);
                 } else {
@@ -1377,26 +1429,99 @@ public final class TanyaBarrierRenderer {
                 refAxis.cross(worldDir, tileRight).normalize();
                 worldDir.cross(tileRight, tileUp).normalize();
 
-                tileCenter.set(sphereCenter).fma(radius, worldDir);
+                float tileRadius = baseRadius + 0.055F * Mth.clamp(maxPop, 0.0F, 1.3F);
+                float tileHalfSize = baseRadius * (0.235F + 0.045F * maxGlow);
+                tileCenter.set(sphereCenter).fma(tileRadius, worldDir);
 
-                float shimmer = 0.10F * Mth.sin(timeSec * 4.2F + i * 0.85F);
+                // White-hot arcane core at impact crest, electric cyan on surrounding hex cells
+                float rTint = Mth.lerp(maxGlow, 0.28F, 1.00F);
+                float gTint = Mth.lerp(maxGlow, 0.94F, 1.00F);
+                float bTint = 1.00F;
+
                 if (firstPersonLocal) {
                     float lookAlign = worldDir.dot(camForward);
-                    float sightFade = 1.0F - Mth.clamp((lookAlign - 0.55F) / 0.35F, 0.0F, 0.86F);
-                    float fpAlpha = Mth.clamp((0.28F + shimmer * 0.5F + hitPulse * 0.38F) * sightFade, 0.04F, 0.72F);
+                    float sightFade = 1.0F - Mth.clamp((lookAlign - 0.58F) / 0.38F, 0.0F, 0.62F);
+                    float fpAlpha = Mth.clamp(maxAlpha * 0.76F * sightFade, 0.02F, 0.85F);
                     revNorm.set(worldDir).negate();
                     drawSingleFace(mat, nMat, vc, tileCenter, tileRight, tileUp, revNorm, tileHalfSize,
                             rTint, gTint, bTint, fpAlpha, true);
                 } else if (pass == 0) {
-                    float backAlpha = Mth.clamp(0.32F + shimmer * 0.6F + hitPulse * 0.24F, 0.18F, 0.72F);
+                    float backAlpha = Mth.clamp(maxAlpha * 0.62F, 0.02F, 0.72F);
                     revNorm.set(worldDir).negate();
                     drawSingleFace(mat, nMat, vc, tileCenter, tileRight, tileUp, revNorm, tileHalfSize,
                             rTint, gTint, bTint, backAlpha, true);
                 } else {
-                    float frontAlpha = Mth.clamp(0.62F + shimmer + hitPulse * 0.32F, 0.40F, 0.96F);
+                    float frontAlpha = Mth.clamp(maxAlpha * 0.96F, 0.04F, 0.98F);
                     drawSingleFace(mat, nMat, vc, tileCenter, tileRight, tileUp, worldDir, tileHalfSize,
                             rTint, gTint, bTint, frontAlpha, false);
                 }
+            }
+        }
+
+        poseStack.popPose();
+    }
+
+    private static void renderBarrierImpactSigils(PoseStack poseStack,
+                                                  MultiBufferSource.BufferSource buffers,
+                                                  Vec3 camPos,
+                                                  LivingEntity entity,
+                                                  ClientTanyaState.Entry state,
+                                                  float partialTick,
+                                                  long nowMs,
+                                                  boolean firstPersonLocal) {
+        double ex = Mth.lerp(partialTick, entity.xo, entity.getX());
+        double ey = Mth.lerp(partialTick, entity.yo, entity.getY()) + entity.getBbHeight() * 0.52D;
+        double ez = Mth.lerp(partialTick, entity.zo, entity.getZ());
+
+        Vector3f sphereCenter = new Vector3f(
+                (float) (ex - camPos.x),
+                (float) (ey - camPos.y),
+                (float) (ez - camPos.z)
+        );
+        float baseRadius = Math.max(1.18F, entity.getBbWidth() * 1.15F + 0.48F);
+
+        poseStack.pushPose();
+        Matrix4f mat = poseStack.last().pose();
+        Matrix3f nMat = poseStack.last().normal();
+
+        Vector3f impDir = new Vector3f();
+        Vector3f hitPos = new Vector3f();
+        Vector3f refAxis = new Vector3f();
+        Vector3f right = new Vector3f();
+        Vector3f up = new Vector3f();
+
+        for (ClientTanyaState.BarrierImpact imp : state.barrierImpacts) {
+            long age = nowMs - imp.startMs;
+            if (age < 0L || age > 420L) {
+                continue;
+            }
+            impDir.set(imp.dirX, imp.dirY, imp.dirZ).normalize();
+            hitPos.set(sphereCenter).fma(baseRadius + 0.045F, impDir);
+
+            if (Math.abs(impDir.y) < 0.92F) {
+                refAxis.set(0.0F, 1.0F, 0.0F);
+            } else {
+                refAxis.set(1.0F, 0.0F, 0.0F);
+            }
+            refAxis.cross(impDir, right).normalize();
+            impDir.cross(right, up).normalize();
+
+            float t = age / 420.0F;
+            float fade = (1.0F - t) * (1.0F - t);
+            float fpScale = firstPersonLocal ? 0.65F : 1.0F;
+            float ringR = (0.22F + 0.68F * (1.0F - (1.0F - t) * (1.0F - t))) * fpScale;
+
+            drawMandalaQuad(buffers, CIRCLE_RETICLE_TEX, mat, nMat,
+                    hitPos, right, up, impDir,
+                    ringR, ringR, t * 2.1F,
+                    0.45F, 0.98F, 1.00F, fade * 0.85F * fpScale);
+
+            if (age < 170L) {
+                float st = age / 170.0F;
+                float sFade = (1.0F - st) * (1.0F - st);
+                drawBillboardStar(buffers, mat, nMat, hitPos,
+                        (0.38F + 0.34F * st) * fpScale,
+                        0.72F, 0.99F, 1.00F, sFade * 0.92F * fpScale);
             }
         }
 

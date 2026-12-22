@@ -90,15 +90,14 @@ public final class NvgCurioRenderer implements ICurioRenderer {
             return;
         }
 
-        this.model.prepareMobModel(entity, limbSwing, limbSwingAmount, partialTicks);
-        this.model.setupAnim(entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch);
-        ICurioRenderer.followBodyRotations(entity, this.model);
-
+        if (renderLayerParent.getModel() instanceof HumanoidModel<?> parentHumanoid) {
+            this.model.head.copyFrom(parentHumanoid.head);
+        } else {
+            ICurioRenderer.followHeadRotations(entity, this.model.head);
+        }
         this.glowModel.head.copyFrom(this.model.head);
 
         poseStack.pushPose();
-        ICurioRenderer.translateIfSneaking(poseStack, entity);
-        ICurioRenderer.rotateIfSneaking(poseStack, entity);
 
         VertexConsumer bodyConsumer = bufferSource.getBuffer(RenderType.entityCutoutNoCull(this.texture));
         this.model.head.render(poseStack, bodyConsumer, light, OverlayTexture.NO_OVERLAY,

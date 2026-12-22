@@ -6,15 +6,29 @@ import com.poseidon.sem_classsystem.bridge.IClassifiedUnit;
 import com.poseidon.sem_classsystem.config.ClassSystemConfig;
 import com.tacz.guns.api.TimelessAPI;
 import com.tacz.guns.api.item.IGun;
+import com.tacz.guns.resource.index.CommonGunIndex;
+import com.tacz.guns.resource.pojo.data.gun.BulletData;
+import com.tacz.guns.resource.pojo.data.gun.ExplosionData;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.OwnableEntity;
+import net.minecraft.world.entity.animal.IronGolem;
+import net.minecraft.world.entity.npc.AbstractVillager;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 import net.nekoyuni.SimpleEnemyMod.entity.unit.AbstractUnit;
+import net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity;
 
 import javax.annotation.Nullable;
+import java.util.List;
 
 public final class WeaponClassSupport {
 
@@ -247,5 +261,243 @@ public final class WeaponClassSupport {
     public static String recruitPreferenceLabel(net.minecraft.world.entity.player.Player player) {
         WeaponClass cls = getRecruitPreference(player);
         return cls == null ? "Random" : ClassSystemConfig.classNickname(cls);
+    }
+
+    // ---- combat line-of-sight & friendly classification ------------------
+
+    // Vanilla Sensing uses Block.VISUAL (fails on leaves, tall grass, panes).
+    // When visual LoS fails, probe eye, chest, and crown with Block.COLLIDER so
+    // units shoot targets visible through foliage or partial cover instead of staring.
+    public static boolean hasCombatLineOfSight(Mob shooter, LivingEntity target) {
+        if (shooter.getSensing().hasLineOfSight(target)) {
+            return true;
+        }
+        Vec3 eye = shooter.getEyePosition();
+        Vec3[] aims = {
+                target.getEyePosition(),
+                target.position().add(0.0D, target.getBbHeight() * 0.55D, 0.0D),
+                target.getEyePosition().add(0.0D, 0.15D, 0.0D)
+        };
+        for (Vec3 aim : aims) {
+            var hit = shooter.level().clip(new ClipContext(
+                    eye, aim, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, shooter));
+            if (hit.getType() == HitResult.Type.MISS) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Unified friendly/protected check so blast safety, centroids, and fire-line
+    // checks never exclude Player/VDF/BHQ/Golem/Villager teammates.
+    public static boolean isProtectedOrSameTeam(LivingEntity shooter, Entity other) {
+        if (other == shooter) {
+            return true;
+        }
+        if (!(other instanceof LivingEntity living)) {
+            return false;
+        }
+        if (shooter.isAlliedTo(living)) {
+            return true;
+        }
+        UnitClass own = UnitClass.of(shooter);
+        UnitClass their = UnitClass.of(living);
+        if (own != null && own == their) {
+            return true;
+        }
+        boolean ownFriendlySide = own == UnitClass.PMC_UNIT
+                || own == UnitClass.BHQ_UNIT
+                || own == UnitClass.VDF_UNIT
+                || shooter instanceof PmcUnitEntity;
+        if (!ownFriendlySide) {
+            return false;
+        }
+        if (their == UnitClass.PMC_UNIT || their == UnitClass.BHQ_UNIT || their == UnitClass.VDF_UNIT) {
+            return true;
+        }
+        if (living instanceof Player || living instanceof IronGolem || living instanceof AbstractVillager) {
+            return true;
+        }
+        if (living instanceof OwnableEntity ownable) {
+            LivingEntity owner = ownable.getOwner();
+            if (owner instanceof Player || (owner != null && owner != living && isProtectedOrSameTeam(shooter, owner))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ---- launcher ballistics & explosive blast safety --------------------
+
+    // Solves the flattest TaCZ projectile pitch (including gravity + air friction)
+    // from eye -> aimPos, writing predicted flight ticks into outFlightTicks[0]
+    // and returning the aim-Y offset above aimPos.
+    public static double solveBallisticAimUp(Vec3 eye, Vec3 aimPos, BulletData bullet,
+                                             @Nullable double[] outFlightTicks) {
+        double dx = aimPos.x - eye.x;
+        double dz = aimPos.z - eye.z;
+        double range = Math.sqrt(dx * dx + dz * dz);
+        double dy = aimPos.y - eye.y;
+        double speed = bullet.getSpeed() / 20.0D;
+        double gravity = bullet.getGravity();
+        double friction = Math.max(0.0D, bullet.getFriction());
+        if (range < 1.0D || gravity <= 1.0E-4D || speed <= 0.0D) {
+            if (outFlightTicks != null) {
+                outFlightTicks[0] = speed > 0.0D ? Math.min(range / speed, 45.0D) : 0.0D;
+            }
+            return 0.0D;
+        }
+        double basePitch = Math.atan2(dy, range);
+        double low = basePitch;
+        double high = Math.min(Math.PI * 0.42D, Math.max(basePitch + 0.08D, Math.toRadians(45.0D)));
+        double[] ticksBuf = new double[1];
+        double highY = simulateArcHeightAtRange(speed, gravity, friction, range, high, ticksBuf);
+        if (highY < dy) {
+            if (outFlightTicks != null) {
+                outFlightTicks[0] = Math.min(ticksBuf[0], 45.0D);
+            }
+            return Math.min(range * Math.tan(high) - dy, 34.0D);
+        }
+        double bestPitch = high;
+        double bestTicks = ticksBuf[0];
+        for (int i = 0; i < 12; i++) {
+            double mid = 0.5D * (low + high);
+            double h = simulateArcHeightAtRange(speed, gravity, friction, range, mid, ticksBuf);
+            if (h >= dy) {
+                bestPitch = mid;
+                bestTicks = ticksBuf[0];
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+        if (outFlightTicks != null) {
+            outFlightTicks[0] = Math.min(bestTicks, 45.0D);
+        }
+        return Math.max(-5.0D, Math.min(range * Math.tan(bestPitch) - dy, 34.0D));
+    }
+
+    private static double simulateArcHeightAtRange(double speed, double gravity, double friction,
+                                                   double range, double pitch, double[] outTicks) {
+        double vx = speed * Math.cos(pitch);
+        double vy = speed * Math.sin(pitch);
+        double x = 0.0D;
+        double y = 0.0D;
+        double damping = Math.max(0.0D, 1.0D - friction);
+        for (int tick = 1; tick <= 55; tick++) {
+            double prevX = x;
+            double prevY = y;
+            x += vx;
+            y += vy;
+            if (x >= range) {
+                double frac = (range - prevX) / Math.max(1.0E-6D, x - prevX);
+                outTicks[0] = (tick - 1) + frac;
+                return prevY + (y - prevY) * frac;
+            }
+            vy -= gravity;
+            vx *= damping;
+            vy *= damping;
+            if (vx < 0.02D) {
+                outTicks[0] = tick;
+                return Double.NEGATIVE_INFINITY;
+            }
+        }
+        outTicks[0] = 55.0D;
+        return Double.NEGATIVE_INFINITY;
+    }
+
+    // Returns true if firing an explosive round along (pitchDeg, yawDeg) risks
+    // detonating inside danger radius of shooter or any friendly/protected unit.
+    public static boolean isExplosiveShotUnsafe(Mob shooter, @Nullable LivingEntity target,
+                                                @Nullable CommonGunIndex index,
+                                                float pitchDeg, float yawDeg) {
+        BulletData bullet = index == null ? null : index.getBulletData();
+        ExplosionData exp = bullet == null ? null : bullet.getExplosionData();
+        if (exp == null || !exp.isExplode()) {
+            return false;
+        }
+        double danger = Math.min(Math.max(4.5D, exp.getRadius() + 2.5D), 12.0D);
+        double dangerSqr = danger * danger;
+
+        if (target != null && hasFriendlyNearPoint(shooter, target, target.position(), danger, dangerSqr)) {
+            return true;
+        }
+
+        Vec3 eye = shooter.getEyePosition();
+        double speed = bullet.getSpeed() / 20.0D;
+        if (speed <= 0.0D) {
+            return false;
+        }
+        Vec3 dir = Vec3.directionFromRotation(pitchDeg, yawDeg);
+        Vec3 vel = dir.scale(speed);
+        double gravity = bullet.getGravity();
+        double damping = Math.max(0.0D, 1.0D - Math.max(0.0D, bullet.getFriction()));
+
+        Vec3 farEnd = target != null
+                ? target.position()
+                : eye.add(dir.scale(Math.min(speed * 35.0D, 96.0D)));
+        AABB searchBox = new AABB(eye, farEnd).inflate(danger + 6.0D);
+        List<LivingEntity> allies = shooter.level().getEntitiesOfClass(
+                LivingEntity.class, searchBox,
+                other -> other != shooter && other.isAlive() && isProtectedOrSameTeam(shooter, other));
+
+        Vec3 simPos = eye;
+        Vec3 impact = null;
+        for (int tick = 1; tick <= 48; tick++) {
+            Vec3 nextPos = simPos.add(vel);
+            var blockHit = shooter.level().clip(new ClipContext(
+                    simPos, nextPos, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, shooter));
+            if (blockHit.getType() != HitResult.Type.MISS) {
+                impact = blockHit.getLocation();
+            }
+            for (LivingEntity ally : allies) {
+                if (ally.getBoundingBox().inflate(0.45D).clip(simPos, nextPos).isPresent()) {
+                    return true;
+                }
+            }
+            if (impact != null) {
+                break;
+            }
+            if (target != null && target.getBoundingBox().inflate(0.35D).clip(simPos, nextPos).isPresent()) {
+                impact = target.position();
+                break;
+            }
+            simPos = nextPos;
+            vel = new Vec3(vel.x * damping, (vel.y - gravity) * damping, vel.z * damping);
+            if (vel.lengthSqr() < 1.0E-4D) {
+                break;
+            }
+        }
+        if (impact == null) {
+            return false;
+        }
+        if (shooter.position().distanceToSqr(impact) < dangerSqr) {
+            return true;
+        }
+        for (LivingEntity ally : allies) {
+            if (ally.position().distanceToSqr(impact) <= dangerSqr) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean hasFriendlyNearPoint(Mob shooter, @Nullable LivingEntity excludedTarget,
+                                                Vec3 point, double danger, double dangerSqr) {
+        if (shooter.position().distanceToSqr(point) < dangerSqr) {
+            return true;
+        }
+        AABB box = new AABB(point.x - danger, point.y - danger, point.z - danger,
+                point.x + danger, point.y + danger, point.z + danger);
+        List<LivingEntity> allies = shooter.level().getEntitiesOfClass(
+                LivingEntity.class, box,
+                other -> other != shooter && other != excludedTarget && other.isAlive()
+                        && isProtectedOrSameTeam(shooter, other));
+        for (LivingEntity ally : allies) {
+            if (ally.position().distanceToSqr(point) <= dangerSqr) {
+                return true;
+            }
+        }
+        return false;
     }
 }

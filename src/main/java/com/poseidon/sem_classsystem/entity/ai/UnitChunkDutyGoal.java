@@ -164,7 +164,9 @@ public class UnitChunkDutyGoal extends Goal {
     public static Vec3 currentFlyPatrolTarget(PmcUnitEntity unit) {
         CompoundTag data = unit.getPersistentData();
         int duty = data.getInt(TAG_DUTY);
-        if (!isFlyDuty(duty) || !TanyaFlightEvents.hasFullTanyaSet(unit)) {
+        if (!isFlyDuty(duty)
+                || (!TanyaFlightEvents.hasFullTanyaSet(unit)
+                        && !com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isInHelicopter(unit))) {
             return null;
         }
         if (unit.getTarget() != null && unit.getTarget().isAlive()) {

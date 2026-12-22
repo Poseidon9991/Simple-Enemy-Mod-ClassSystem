@@ -1,5 +1,6 @@
 package com.poseidon.sem_classsystem.entity.ai;
 
+import com.poseidon.sem_classsystem.entity.UnitCrewPresentation;
 import com.poseidon.sem_classsystem.faction.UnitClass;
 import com.tacz.guns.api.item.gun.AbstractGunItem;
 import com.tacz.guns.api.item.nbt.GunItemDataAccessor;
@@ -55,6 +56,9 @@ public class UnitMeleeAttackGoal extends MeleeAttackGoal {
 
     @Override
     public boolean canUse() {
+        if (this.mob.isPassenger() || UnitCrewPresentation.shouldHideHeldWeapon(this.mob)) {
+            return false;
+        }
         if (!isMeleeWeapon(this.mob.getMainHandItem())) {
             return false;
         }
@@ -73,6 +77,9 @@ public class UnitMeleeAttackGoal extends MeleeAttackGoal {
 
     @Override
     public boolean canContinueToUse() {
+        if (this.mob.isPassenger() || UnitCrewPresentation.shouldHideHeldWeapon(this.mob)) {
+            return false;
+        }
         if (!isMeleeWeapon(this.mob.getMainHandItem())) {
             return false;
         }

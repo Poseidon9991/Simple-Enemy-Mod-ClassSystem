@@ -60,6 +60,8 @@ public class PacketSyncUnitMarkers {
             buf.writeByte(m.morale());
             buf.writeBoolean(m.sleeping());
             buf.writeUtf(m.squad(), 12);
+            buf.writeUtf(m.sbwBadge() != null ? m.sbwBadge() : "", 12);
+            buf.writeBoolean(m.mounted());
         }
     }
 
@@ -107,7 +109,7 @@ public class PacketSyncUnitMarkers {
                     buf.readByte(), buf.readVarInt(), buf.readBoolean(),
                     buf.readBoolean(), buf.readBoolean(),
                     buf.readByte(), buf.readByte(), buf.readByte(), buf.readBoolean(),
-                    buf.readUtf(12)));
+                    buf.readUtf(12), buf.readUtf(12), buf.readBoolean()));
         }
         return new PacketSyncUnitMarkers(markers);
     }

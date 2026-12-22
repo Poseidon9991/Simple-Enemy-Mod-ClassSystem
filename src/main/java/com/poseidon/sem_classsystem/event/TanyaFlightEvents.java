@@ -8,6 +8,7 @@ import com.poseidon.sem_classsystem.entity.ai.UnitRaidDefenseGoal;
 import com.poseidon.sem_classsystem.faction.WeaponClass;
 import com.poseidon.sem_classsystem.faction.WeaponClassSupport;
 import com.poseidon.sem_classsystem.network.PacketSyncTanyaState;
+import com.poseidon.sem_classsystem.network.PacketTanyaBarrierHit;
 import com.poseidon.sem_classsystem.network.SemcsNetwork;
 import com.poseidon.sem_classsystem.registry.SemcsRegistries;
 import net.minecraft.ChatFormatting;
@@ -264,14 +265,40 @@ public final class TanyaFlightEvents {
                         impactPos.x, impactPos.y, impactPos.z, sparks, 0.30D, 0.30D, 0.30D, 0.10D);
                 sendParticlesLongDistance(server, MANA_DUST,
                         impactPos.x, impactPos.y, impactPos.z, 8, 0.35D, 0.35D, 0.35D, 0.04D);
-                float pitch = Mth.clamp(1.18F - incomingDamage * 0.012F, 0.65F, 1.20F);
-                server.playSound(null, defender.blockPosition(),
-                        SemcsRegistries.TANYA_BARRIER_HIT.get(), SoundSource.PLAYERS, 0.95F, pitch);
+                long nowTick = server.getGameTime();
+                long lastHitSfx = defender.getPersistentData().getLong("semcs_tanya_bar_sfx_tick");
+                if (nowTick - lastHitSfx >= 4L) {
+                    defender.getPersistentData().putLong("semcs_tanya_bar_sfx_tick", nowTick);
+                    float pitch = Mth.clamp(1.06F - incomingDamage * 0.008F, 0.78F, 1.10F);
+                    server.playSound(null, defender.blockPosition(),
+                            SemcsRegistries.TANYA_BARRIER_HIT.get(), SoundSource.PLAYERS, 0.38F, pitch);
+                }
             }
             syncState(defender, true);
+            sendBarrierHit(defender, impactPos, incomingDamage);
         }
 
         return Math.max(0.1F, incomingDamage - actualBlocked);
+    }
+
+    public static void sendBarrierHit(LivingEntity defender, Vec3 impactPos, float incomingDamage) {
+        Vec3 center = defender.position().add(0.0D, defender.getBbHeight() * 0.52D, 0.0D);
+        Vec3 dir = impactPos.subtract(center);
+        if (dir.lengthSqr() < 1.0E-4D) {
+            dir = defender.getLookAngle();
+        }
+        if (dir.lengthSqr() < 1.0E-4D) {
+            dir = new Vec3(0.0D, 0.25D, 1.0D);
+        }
+        dir = dir.normalize();
+        float intensity = Mth.clamp(0.70F + incomingDamage * 0.055F, 0.70F, 1.75F);
+        PacketTanyaBarrierHit pkt = new PacketTanyaBarrierHit(
+                defender.getId(), (float) dir.x, (float) dir.y, (float) dir.z, intensity);
+        if (defender instanceof ServerPlayer sp) {
+            SemcsNetwork.CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> sp), pkt);
+        } else {
+            SemcsNetwork.CHANNEL.send(PacketDistributor.TRACKING_ENTITY.with(() -> defender), pkt);
+        }
     }
 
     public static void toggleBoost(ServerPlayer player) {
@@ -291,10 +318,10 @@ public final class TanyaFlightEvents {
         applyPlayerFlightSpeed(player, next && player.getAbilities().flying);
         if (next) {
             player.level().playSound(null, player.blockPosition(),
-                    SemcsRegistries.TANYA_FLIGHT_BOOST.get(), SoundSource.PLAYERS, 0.85F, 1.0F);
+                    SemcsRegistries.TANYA_FLIGHT_BOOST.get(), SoundSource.PLAYERS, 0.38F, 1.0F);
         } else {
             player.level().playSound(null, player.blockPosition(),
-                    SoundEvents.BEACON_DEACTIVATE, SoundSource.PLAYERS, 0.55F, 1.15F);
+                    SoundEvents.BEACON_DEACTIVATE, SoundSource.PLAYERS, 0.28F, 1.12F);
         }
         player.displayClientMessage(Component.translatable(next
                         ? "message.sem_classsystem.tanya_boost_on"
@@ -350,7 +377,7 @@ public final class TanyaFlightEvents {
         }
         player.level().playSound(null, player.blockPosition(),
                 next ? SemcsRegistries.TANYA_BARRIER_DEPLOY.get() : SoundEvents.BEACON_DEACTIVATE,
-                SoundSource.PLAYERS, 0.75F, next ? 1.0F : 1.15F);
+                SoundSource.PLAYERS, next ? 0.38F : 0.28F, next ? 1.0F : 1.10F);
         player.displayClientMessage(Component.translatable(next
                         ? "message.sem_classsystem.tanya_barrier_on"
                         : "message.sem_classsystem.tanya_barrier_off")
@@ -368,7 +395,7 @@ public final class TanyaFlightEvents {
         player.getPersistentData().putBoolean(NBT_SPELL_BULLETS, next);
         player.level().playSound(null, player.blockPosition(),
                 next ? SemcsRegistries.TANYA_SPELL_SHOOT.get() : SoundEvents.BEACON_DEACTIVATE,
-                SoundSource.PLAYERS, 0.65F, next ? 1.25F : 0.85F);
+                SoundSource.PLAYERS, next ? 0.32F : 0.26F, next ? 1.15F : 0.88F);
         player.displayClientMessage(Component.translatable(next
                         ? "message.sem_classsystem.tanya_spell_on"
                         : "message.sem_classsystem.tanya_spell_off")
@@ -409,9 +436,7 @@ public final class TanyaFlightEvents {
         pdata.putInt(NBT_ARTILLERY_CAST_MAX, castTicks);
         pdata.putInt(NBT_ARTILLERY_NEXT_PULSE, Math.max(1, castTicks - 10));
         player.level().playSound(null, player.blockPosition(),
-                SemcsRegistries.TANYA_ARTILLERY_CHARGE_START.get(), SoundSource.PLAYERS, 1.45F, 1.0F);
-        player.level().playSound(null, player.blockPosition(),
-                SoundEvents.BEACON_ACTIVATE, SoundSource.PLAYERS, 0.35F, 1.65F);
+                SemcsRegistries.TANYA_ARTILLERY_CHARGE_START.get(), SoundSource.PLAYERS, 0.85F, 1.0F);
         player.displayClientMessage(Component.translatable("message.sem_classsystem.tanya_artillery_casting")
                 .withStyle(ChatFormatting.AQUA), true);
         syncState(player, false);
@@ -504,18 +529,14 @@ public final class TanyaFlightEvents {
                 }
             }
 
-            // Accelerating harmonic computation pulses as charge nears 100%
+            // Accelerating intense computation-core overload pulses as charge nears 100%
             int nextPulse = pdata.getInt(NBT_ARTILLERY_NEXT_PULSE);
             if (nextCast > 0 && nextCast <= nextPulse) {
-                float pitch = 0.85F + 0.70F * progress;
-                float vol = 0.62F + 0.28F * progress;
+                float pitch = 0.86F + 0.48F * progress;
+                float vol = 0.34F + 0.24F * progress;
                 entity.level().playSound(null, entity.blockPosition(),
                         SemcsRegistries.TANYA_ARTILLERY_CHARGE_PULSE.get(), SoundSource.PLAYERS, vol, pitch);
-                if (progress > 0.50F) {
-                    entity.level().playSound(null, entity.blockPosition(),
-                            SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 0.45F, 0.95F + 0.65F * progress);
-                }
-                int step = progress < 0.40F ? 12 : (progress < 0.72F ? 9 : (progress < 0.88F ? 6 : 4));
+                int step = progress < 0.40F ? 14 : (progress < 0.72F ? 11 : (progress < 0.88F ? 8 : 6));
                 pdata.putInt(NBT_ARTILLERY_NEXT_PULSE, Math.max(0, nextCast - step));
             }
 
@@ -524,9 +545,7 @@ public final class TanyaFlightEvents {
                 pdata.putBoolean(NBT_ARTILLERY_ARMED, true);
                 pdata.putLong(NBT_ARTILLERY_ARMED_UNTIL, entity.level().getGameTime() + 400L);
                 entity.level().playSound(null, entity.blockPosition(),
-                        SemcsRegistries.TANYA_ARTILLERY_ARMED.get(), SoundSource.PLAYERS, 1.50F, 1.0F);
-                entity.level().playSound(null, entity.blockPosition(),
-                        SoundEvents.BEACON_POWER_SELECT, SoundSource.PLAYERS, 0.65F, 1.45F);
+                        SemcsRegistries.TANYA_ARTILLERY_ARMED.get(), SoundSource.PLAYERS, 0.82F, 1.0F);
                 if (entity.level() instanceof ServerLevel server) {
                     sendParticlesLongDistance(server, ParticleTypes.FLASH,
                             entity.getX(), entity.getY() + entity.getBbHeight() * 0.65D, entity.getZ(),
@@ -578,7 +597,7 @@ public final class TanyaFlightEvents {
             sendParticlesLongDistance(server, MANA_DUST, entity.getX(), entity.getY() + 1.0D, entity.getZ(),
                     24, 0.65D, 0.65D, 0.65D, 0.08D);
             server.playSound(null, entity.blockPosition(),
-                    SemcsRegistries.TANYA_BARRIER_SHATTER.get(), SoundSource.PLAYERS, 0.95F, 1.0F);
+                    SemcsRegistries.TANYA_BARRIER_SHATTER.get(), SoundSource.PLAYERS, 0.52F, 1.0F);
         }
         if (entity instanceof ServerPlayer player) {
             player.displayClientMessage(Component.translatable("message.sem_classsystem.tanya_barrier_broken")
@@ -702,7 +721,7 @@ public final class TanyaFlightEvents {
                 if (nowFly && !prevFly) {
                     player.level().playSound(null, player.blockPosition(),
                             boostOn ? SemcsRegistries.TANYA_FLIGHT_BOOST.get() : SemcsRegistries.TANYA_FLIGHT_ACTIVATE.get(),
-                            SoundSource.PLAYERS, 0.72F, 1.05F);
+                            SoundSource.PLAYERS, 0.34F, 1.02F);
                 }
                 if (artDirty || nowFly != prevFly || player.tickCount % 20 == 0) {
                     pdata.putBoolean(NBT_LAST_SYNC_FLY, nowFly);
@@ -757,7 +776,7 @@ public final class TanyaFlightEvents {
             player.displayClientMessage(Component.translatable(
                     "message.sem_classsystem.tanya_flight_ready", formatDuration(ticksLeft)), true);
             player.level().playSound(null, player.blockPosition(),
-                    SemcsRegistries.TANYA_FLIGHT_ACTIVATE.get(), SoundSource.PLAYERS, 0.75F, 1.0F);
+                    SemcsRegistries.TANYA_FLIGHT_ACTIVATE.get(), SoundSource.PLAYERS, 0.34F, 1.0F);
             syncState(sp, false);
         }
 
@@ -774,7 +793,7 @@ public final class TanyaFlightEvents {
             if (!prevFly) {
                 player.level().playSound(null, player.blockPosition(),
                         boostOn ? SemcsRegistries.TANYA_FLIGHT_BOOST.get() : SemcsRegistries.TANYA_FLIGHT_ACTIVATE.get(),
-                        SoundSource.PLAYERS, 0.75F, 1.05F);
+                        SoundSource.PLAYERS, 0.34F, 1.02F);
             }
             applyPlayerFlightSpeed(sp, boostOn);
             int flyDrain = boostOn ? Math.max(2, ClassSystemConfig.tanyaBoostDrainPerTick()) : 1;
@@ -907,7 +926,7 @@ public final class TanyaFlightEvents {
         if (!pdata.getBoolean(NBT_WAS_FULL)) {
             pdata.putBoolean(NBT_WAS_FULL, true);
             mob.level().playSound(null, mob.blockPosition(),
-                    SemcsRegistries.TANYA_FLIGHT_ACTIVATE.get(), SoundSource.NEUTRAL, 0.7F, 1.0F);
+                    SemcsRegistries.TANYA_FLIGHT_ACTIVATE.get(), SoundSource.NEUTRAL, 0.26F, 1.0F);
             syncState(mob, false);
         }
 
@@ -950,7 +969,7 @@ public final class TanyaFlightEvents {
                 pdata.putBoolean(NBT_BARRIER_ACTIVE, true);
                 pdata.putLong(NBT_BARRIER_HOLD_UNTIL, Math.max(barrierHoldUntil, now + 160L));
                 mob.level().playSound(null, mob.blockPosition(),
-                        SemcsRegistries.TANYA_BARRIER_DEPLOY.get(), SoundSource.NEUTRAL, 0.65F, 1.0F);
+                        SemcsRegistries.TANYA_BARRIER_DEPLOY.get(), SoundSource.NEUTRAL, 0.28F, 1.0F);
             }
         } else if (!barrierThreat && now >= barrierHoldUntil) {
             pdata.putBoolean(NBT_BARRIER_ACTIVE, false);
@@ -1084,7 +1103,7 @@ public final class TanyaFlightEvents {
                         pdata.putInt(NBT_ARTILLERY_CAST_MAX, castTicks);
                         pdata.putInt(NBT_ARTILLERY_NEXT_PULSE, Math.max(1, castTicks - 10));
                         mob.level().playSound(null, mob.blockPosition(),
-                                SemcsRegistries.TANYA_ARTILLERY_CHARGE_START.get(), SoundSource.NEUTRAL, 1.45F, 1.0F);
+                                SemcsRegistries.TANYA_ARTILLERY_CHARGE_START.get(), SoundSource.NEUTRAL, 0.55F, 1.0F);
                         artDirty = true;
                     } else {
                         pdata.remove(NBT_ARTILLERY_HOVER_Y);
@@ -1111,7 +1130,7 @@ public final class TanyaFlightEvents {
                 pdata.putInt(NBT_ARTILLERY_PRECLIMB, 55);
                 preClimb = 55;
                 mob.level().playSound(null, mob.blockPosition(),
-                        SemcsRegistries.TANYA_FLIGHT_BOOST.get(), SoundSource.NEUTRAL, 0.70F, 1.15F);
+                        SemcsRegistries.TANYA_FLIGHT_BOOST.get(), SoundSource.NEUTRAL, 0.28F, 1.08F);
             } else {
                 // Low ceiling: lock current hover height and start enchanting immediately
                 int castTicks = Math.max(10, ClassSystemConfig.tanyaArtilleryCastTicks());
@@ -1119,7 +1138,7 @@ public final class TanyaFlightEvents {
                 pdata.putInt(NBT_ARTILLERY_CAST_MAX, castTicks);
                 pdata.putInt(NBT_ARTILLERY_NEXT_PULSE, Math.max(1, castTicks - 10));
                 mob.level().playSound(null, mob.blockPosition(),
-                        SemcsRegistries.TANYA_ARTILLERY_CHARGE_START.get(), SoundSource.NEUTRAL, 0.95F, 1.0F);
+                        SemcsRegistries.TANYA_ARTILLERY_CHARGE_START.get(), SoundSource.NEUTRAL, 0.48F, 1.0F);
                 artDirty = true;
             }
         }
@@ -1186,7 +1205,7 @@ public final class TanyaFlightEvents {
             if (!wasFlying) {
                 pdata.putBoolean(NBT_UNIT_FLYING, true);
                 mob.level().playSound(null, mob.blockPosition(),
-                        SemcsRegistries.TANYA_FLIGHT_ACTIVATE.get(), SoundSource.NEUTRAL, 0.7F, 1.1F);
+                        SemcsRegistries.TANYA_FLIGHT_ACTIVATE.get(), SoundSource.NEUTRAL, 0.25F, 1.04F);
             }
             pdata.putBoolean(NBT_UNIT_MANAGED_FLY, true);
             mob.setNoGravity(true);

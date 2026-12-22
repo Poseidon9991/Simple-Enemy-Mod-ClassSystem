@@ -6,6 +6,7 @@ import com.poseidon.sem_classsystem.client.TanyaFlightAnim;
 import com.poseidon.sem_classsystem.client.UnitProceduralAnimState;
 import com.poseidon.sem_classsystem.entity.VdfUnitEntity;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.nekoyuni.SimpleEnemyMod.entity.unit.AbstractUnit;
@@ -38,7 +39,8 @@ public abstract class MixinUnitRenderProne {
             }
             float pv = UnitProceduralAnimState.get(vdf).smoothProneBlend();
             if (pv > 0.001F) {
-                poseStack.translate(0.0F, 0.18F * pv, 0.62F * pv);
+                float mid = Mth.sin(pv * (float) Math.PI);
+                poseStack.translate(0.0F, 0.18F * pv + 0.06F * mid, 0.62F * pv);
                 poseStack.mulPose(Axis.XP.rotationDegrees(-82.0F * pv));
             } else {
                 TanyaFlightAnim.applyPoseStackRotation(vdf, poseStack, ageInTicks);
@@ -50,7 +52,8 @@ public abstract class MixinUnitRenderProne {
         }
         float p = UnitProceduralAnimState.get(unit).smoothProneBlend();
         if (p > 0.001F) {
-            poseStack.translate(0.0F, 0.18F * p, 0.62F * p);
+            float mid = Mth.sin(p * (float) Math.PI);
+            poseStack.translate(0.0F, 0.18F * p + 0.06F * mid, 0.62F * p);
             poseStack.mulPose(Axis.XP.rotationDegrees(-82.0F * p));
         } else {
             TanyaFlightAnim.applyPoseStackRotation(unit, poseStack, ageInTicks);

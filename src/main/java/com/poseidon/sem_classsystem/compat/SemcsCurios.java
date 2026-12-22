@@ -17,7 +17,6 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.attributes.Attribute;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
@@ -147,11 +146,10 @@ public final class SemcsCurios {
     // 1. Spotting Scope (head):
     //    - +35% detection range (FOLLOW_RANGE) + +8% attack speed (target acquisition)
     //    - -18% bullet spread on units (via UnitClassAttributes.spreadMultiplier)
-    //    - For Players: actively laser-ranges and highlights (Glowing) whatever entity
-    //      the player looks at up to 96m, displays live range/HP telemetry on the HUD
-    //      when crouching or holding a firearm, and grants low-light optic Night Vision
-    //      while crouching in dark environments.
-    //    - For Units: marks the wearer's current combat target with Glowing.
+    //    - For Players: actively laser-ranges whatever entity the player looks at
+    //      up to 96m, displays live range/HP telemetry on the HUD when crouching
+    //      or holding a firearm, and grants low-light optic Night Vision while
+    //      crouching in dark environments.
     private static final class SpottingScope implements ICurioItem {
 
         @Override
@@ -184,7 +182,7 @@ public final class SemcsCurios {
                     player.addEffect(new MobEffectInstance(MobEffects.NIGHT_VISION, 260, 0, true, false, true));
                 }
 
-                // 96m look-vector laser rangefinder & target highlighter
+                // 96m look-vector laser rangefinder
                 double maxDist = 96.0D;
                 Vec3 eye = player.getEyePosition();
                 Vec3 look = player.getViewVector(1.0F);
@@ -197,7 +195,6 @@ public final class SemcsCurios {
 
                 LivingEntity lookedAt = hit != null && hit.getEntity() instanceof LivingEntity le ? le : null;
                 if (lookedAt != null) {
-                    lookedAt.addEffect(new MobEffectInstance(MobEffects.GLOWING, 120, 0, false, false));
                     boolean holdingGun = IGun.getIGunOrNull(player.getMainHandItem()) != null;
                     if (player.isShiftKeyDown() || holdingGun) {
                         int dist = (int) Math.round(player.distanceTo(lookedAt));
@@ -215,21 +212,7 @@ public final class SemcsCurios {
                     }
                     return;
                 }
-
-                // Fallback: keep last hurt target highlighted within 96m
-                LivingEntity lastHurt = player.getLastHurtMob();
-                if (lastHurt != null && lastHurt.isAlive() && player.distanceToSqr(lastHurt) <= maxDist * maxDist) {
-                    lastHurt.addEffect(new MobEffectInstance(MobEffects.GLOWING, 100, 0, false, false));
-                }
                 return;
-            }
-
-            if ((wearer.tickCount + wearer.getId()) % 60 != 0) {
-                return;
-            }
-            LivingEntity target = wearer instanceof Mob mob ? mob.getTarget() : wearer.getLastHurtMob();
-            if (target != null && target.isAlive() && wearer.distanceToSqr(target) <= 96.0D * 96.0D) {
-                target.addEffect(new MobEffectInstance(MobEffects.GLOWING, 100, 0, false, false));
             }
         }
     }

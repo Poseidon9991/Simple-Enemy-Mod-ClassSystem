@@ -1,0 +1,294 @@
+package com.poseidon.sem_classsystem.compat.sbw.ground;
+
+import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
+import com.poseidon.sem_classsystem.compat.sbw.FcpCompat;
+import com.poseidon.sem_classsystem.compat.sbw.HullClassifier;
+import com.poseidon.sem_classsystem.compat.sbw.UnitCrewAdapter;
+import com.poseidon.sem_classsystem.compat.sbw.VehicleWeapons;
+import com.poseidon.sem_classsystem.config.ClassSystemConfig;
+import com.poseidon.sem_classsystem.world.DepotSavedData;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.ai.goal.Goal;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+
+import javax.annotation.Nullable;
+import java.util.EnumSet;
+import java.util.UUID;
+
+// Walks a unit to its persistently assigned ground vehicle/emplacement and seats it.
+// Assignment is saved in persistentData NBT (UUID + last BlockPos + seat) so
+// quitting and reloading never loses vehicle crew assignments.
+public class BoardVehicleGoal extends Goal {
+
+    private static final String NBT_VEH_UUID = "semcs_veh_uuid";
+    private static final String NBT_VEH_POS = "semcs_veh_pos";
+    private static final String NBT_VEH_SEAT = "semcs_veh_seat";
+    private static final String NBT_LAST_VEH_UUID = "semcs_last_veh_uuid";
+    private static final String NBT_PARK_DEPOT = "semcs_park_depot";
+    private static final String NBT_PARK_FIELD = "semcs_park_field";
+    private static final String NBT_DEPOT_RTB = "semcs_depot_rtb";
+    private static final String NBT_RTB_COOLDOWN = "semcs_rtb_cd";
+    private static final double MOUNT_RANGE_SQ = 5.0D * 5.0D;
+
+    private final Mob unit;
+    private VehicleEntity targetVehicle;
+    private Vec3 pendingPos;
+    private int unresolvedTicks = 0;
+
+    public BoardVehicleGoal(Mob unit) {
+        this.unit = unit;
+        this.setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK));
+    }
+
+    public static void assignVehicle(Mob mob, VehicleEntity vehicle, int preferredSeat) {
+        CompoundTag tag = UnitCrewAdapter.data(mob);
+        tag.putUUID(NBT_VEH_UUID, vehicle.getUUID());
+        tag.putLong(NBT_VEH_POS, vehicle.blockPosition().asLong());
+        tag.putInt(NBT_VEH_SEAT, preferredSeat);
+    }
+
+    public static void clearVehicle(Mob mob) {
+        CompoundTag tag = UnitCrewAdapter.data(mob);
+        tag.remove(NBT_VEH_UUID);
+        tag.remove(NBT_VEH_POS);
+        tag.remove(NBT_VEH_SEAT);
+    }
+
+    public static boolean hasAssignedVehicle(Mob mob) {
+        return UnitCrewAdapter.data(mob).hasUUID(NBT_VEH_UUID);
+    }
+
+    public static void setParkDepot(Mob mob, BlockPos pos) {
+        CompoundTag tag = UnitCrewAdapter.data(mob);
+        tag.putLong(NBT_PARK_DEPOT, pos.asLong());
+        tag.remove(NBT_DEPOT_RTB);
+    }
+
+    public static void setDepotRtb(Mob mob, BlockPos pos) {
+        CompoundTag tag = UnitCrewAdapter.data(mob);
+        tag.putLong(NBT_PARK_DEPOT, pos.asLong());
+        tag.putBoolean(NBT_DEPOT_RTB, true);
+    }
+
+    public static boolean isDepotRtb(Mob mob) {
+        return UnitCrewAdapter.data(mob).getBoolean(NBT_DEPOT_RTB);
+    }
+
+    public static void markRtbCooldown(Mob mob, long untilGameTime) {
+        UnitCrewAdapter.data(mob).putLong(NBT_RTB_COOLDOWN, untilGameTime);
+    }
+
+    public static boolean canAutoRtb(Mob mob, long gameTime) {
+        return gameTime >= UnitCrewAdapter.data(mob).getLong(NBT_RTB_COOLDOWN);
+    }
+
+    @Nullable
+    public static BlockPos tryQueueAutoRtb(ServerLevel sl, Mob driver, VehicleEntity vehicle,
+                                           float hpThresh, float powerThresh) {
+        if (getParkDepot(driver) != null) return null;
+        if (!UnitCrewAdapter.isOwned(driver) || !ClassSystemConfig.sbwAutoParkAtDepot()) return null;
+        long now = sl.getGameTime();
+        if (!canAutoRtb(driver, now)) return null;
+        if (!VehicleWeapons.needsDepotResupply(vehicle, hpThresh, powerThresh)) return null;
+        BlockPos nearest = DepotSavedData.get(sl).findNearestFreeFor(
+                sl, vehicle.blockPosition(), 160.0D, UnitCrewAdapter.getOwnerUuid(driver),
+                pad -> sl.getEntitiesOfClass(VehicleEntity.class, new AABB(pad).inflate(2.6D, 2.5D, 2.6D),
+                        v -> v != vehicle && v.isAlive() && !v.isWreck()).isEmpty(),
+                true);
+        if (nearest == null) {
+            markRtbCooldown(driver, now + 200L);
+            return null;
+        }
+        setDepotRtb(driver, nearest);
+        return nearest;
+    }
+
+    @Nullable
+    public static BlockPos getParkDepot(Mob mob) {
+        CompoundTag tag = UnitCrewAdapter.data(mob);
+        return tag.contains(NBT_PARK_DEPOT) ? BlockPos.of(tag.getLong(NBT_PARK_DEPOT)) : null;
+    }
+
+    public static void clearParkDepot(Mob mob) {
+        CompoundTag tag = UnitCrewAdapter.data(mob);
+        tag.remove(NBT_PARK_DEPOT);
+        tag.remove(NBT_DEPOT_RTB);
+    }
+
+    public static void setParkFieldSpot(Mob mob, BlockPos pos) {
+        UnitCrewAdapter.data(mob).putLong(NBT_PARK_FIELD, pos.asLong());
+    }
+
+    @Nullable
+    public static BlockPos getParkFieldSpot(Mob mob) {
+        CompoundTag tag = UnitCrewAdapter.data(mob);
+        return tag.contains(NBT_PARK_FIELD) ? BlockPos.of(tag.getLong(NBT_PARK_FIELD)) : null;
+    }
+
+    public static void clearParkFieldSpot(Mob mob) {
+        UnitCrewAdapter.data(mob).remove(NBT_PARK_FIELD);
+    }
+
+    public static void rememberParkedVehicle(Mob mob, VehicleEntity vehicle) {
+        CompoundTag tag = UnitCrewAdapter.data(mob);
+        tag.putUUID(NBT_LAST_VEH_UUID, vehicle.getUUID());
+        tag.putLong(NBT_VEH_POS, vehicle.blockPosition().asLong());
+    }
+
+    @Nullable
+    public static UUID getLastParkedVehicleUuid(Mob mob) {
+        CompoundTag tag = UnitCrewAdapter.data(mob);
+        return tag.hasUUID(NBT_LAST_VEH_UUID) ? tag.getUUID(NBT_LAST_VEH_UUID) : null;
+    }
+
+    @Nullable
+    public static VehicleEntity resolveAssignedVehicle(Mob mob) {
+        CompoundTag tag = UnitCrewAdapter.data(mob);
+        if (!tag.hasUUID(NBT_VEH_UUID)) return null;
+        UUID id = tag.getUUID(NBT_VEH_UUID);
+        if (mob.level() instanceof ServerLevel sl) {
+            Entity e = sl.getEntity(id);
+            if (e instanceof VehicleEntity v) return v;
+            if (e != null && !e.isAlive()) {
+                clearVehicle(mob);
+                return null;
+            }
+        }
+        BlockPos pos = tag.contains(NBT_VEH_POS) ? BlockPos.of(tag.getLong(NBT_VEH_POS)) : mob.blockPosition();
+        for (VehicleEntity v : mob.level().getEntitiesOfClass(
+                VehicleEntity.class, new AABB(pos).inflate(12.0D))) {
+            if (id.equals(v.getUUID())) return v;
+        }
+        return null;
+    }
+
+    private static boolean isCriticalHull(VehicleEntity v) {
+        float hpFrac = v.getMaxHealth() > 0.0F ? v.getHealth() / v.getMaxHealth() : 1.0F;
+        if (hpFrac <= com.poseidon.sem_classsystem.config.ClassSystemConfig.sbwVehicleBailoutHpFrac()) {
+            return true;
+        }
+        return v.isOnFire() && hpFrac <= 0.35F;
+    }
+
+    @Override
+    public boolean canUse() {
+        if (this.unit.level().isClientSide() || this.unit.isPassenger()) return false;
+        if (this.unit instanceof net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity pmc
+                && com.poseidon.sem_classsystem.needs.UnitNeeds.isOnNeedsBreak(pmc)
+                && pmc.getTarget() == null) {
+            return false;
+        }
+        if (!UnitCrewAdapter.isCrewCapable(this.unit)) return false;
+        if (!hasAssignedVehicle(this.unit)) return false;
+
+        VehicleEntity v = resolveAssignedVehicle(this.unit);
+        if (v != null) {
+            if (!v.isAlive() || v.isWreck() || !HullClassifier.isBoardableVehicle(v)) {
+                clearVehicle(this.unit);
+                return false;
+            }
+            if (!UnitCrewAdapter.canCrewVehicle(this.unit, v)) {
+                clearVehicle(this.unit);
+                return false;
+            }
+            if (isCriticalHull(v)) {
+                clearVehicle(this.unit);
+                return false;
+            }
+            if (v.getPassengers().size() >= v.getMaxPassengers()) {
+                return false;
+            }
+            this.targetVehicle = v;
+            this.unresolvedTicks = 0;
+            UnitCrewAdapter.data(this.unit).putLong(NBT_VEH_POS, v.blockPosition().asLong());
+            return true;
+        }
+
+        if (!UnitCrewAdapter.canUseVehicles(this.unit)) return false;
+        CompoundTag tag = UnitCrewAdapter.data(this.unit);
+        if (tag.contains(NBT_VEH_POS) && this.unresolvedTicks < 400) {
+            this.targetVehicle = null;
+            this.pendingPos = Vec3.atCenterOf(BlockPos.of(tag.getLong(NBT_VEH_POS)));
+            return true;
+        }
+        return false;
+    }
+
+    @Override
+    public boolean canContinueToUse() {
+        if (this.unit.isPassenger() || !UnitCrewAdapter.isCrewCapable(this.unit)) return false;
+        if (!hasAssignedVehicle(this.unit)) return false;
+        if (this.targetVehicle != null) {
+            if (!this.targetVehicle.isAlive() || this.targetVehicle.isWreck()
+                    || !UnitCrewAdapter.canCrewVehicle(this.unit, this.targetVehicle)
+                    || isCriticalHull(this.targetVehicle)) {
+                clearVehicle(this.unit);
+                return false;
+            }
+            if (this.targetVehicle.getPassengers().size() >= this.targetVehicle.getMaxPassengers()) {
+                return false;
+            }
+            if (this.unit.tickCount % 20 == 0) {
+                UnitCrewAdapter.data(this.unit).putLong(NBT_VEH_POS, this.targetVehicle.blockPosition().asLong());
+            }
+            return true;
+        }
+        return this.unresolvedTicks < 400;
+    }
+
+    @Override
+    public void stop() {
+        this.targetVehicle = null;
+        this.pendingPos = null;
+        this.unresolvedTicks = 0;
+    }
+
+    @Override
+    public void tick() {
+        if (this.targetVehicle == null) {
+            if ((this.unresolvedTicks % 10) == 0) {
+                VehicleEntity resolved = resolveAssignedVehicle(this.unit);
+                if (resolved != null && resolved.isAlive() && !resolved.isWreck()
+                        && UnitCrewAdapter.canCrewVehicle(this.unit, resolved)
+                        && !isCriticalHull(resolved)) {
+                    this.targetVehicle = resolved;
+                    this.unresolvedTicks = 0;
+                    return;
+                }
+            }
+            this.unresolvedTicks++;
+            if (this.pendingPos != null && (this.unit.tickCount % 10 == 0 || this.unit.getNavigation().isDone())) {
+                this.unit.getNavigation().moveTo(this.pendingPos.x, this.pendingPos.y, this.pendingPos.z, 1.15D);
+            }
+            return;
+        }
+
+        if (this.unit.distanceToSqr(this.targetVehicle) > MOUNT_RANGE_SQ) {
+            if (this.unit.tickCount % 10 == 0 || this.unit.getNavigation().isDone()) {
+                this.unit.getNavigation().moveTo(this.targetVehicle, 1.15D);
+            }
+            return;
+        }
+
+        if (this.targetVehicle.getPassengers().size() >= this.targetVehicle.getMaxPassengers()) {
+            return;
+        }
+        this.unit.getNavigation().stop();
+        int explicitSeat = UnitCrewAdapter.data(this.unit).contains(NBT_VEH_SEAT)
+                ? UnitCrewAdapter.data(this.unit).getInt(NBT_VEH_SEAT) : -1;
+        int desiredSeat = VehicleWeapons.pickPreferredSeat(this.targetVehicle, this.unit, explicitSeat);
+        if (this.unit.startRiding(this.targetVehicle, true)) {
+            if (desiredSeat >= 0 && this.targetVehicle.getSeatIndex(this.unit) != desiredSeat) {
+                this.targetVehicle.changeSeat(this.unit, desiredSeat);
+            }
+            if (this.targetVehicle.getSeatIndex(this.unit) == 0 && FcpCompat.isFcp(this.targetVehicle)) {
+                FcpCompat.startEngineNow(this.targetVehicle);
+            }
+        }
+    }
+}

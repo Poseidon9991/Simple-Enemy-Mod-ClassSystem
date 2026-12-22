@@ -308,25 +308,73 @@ public class TerroristUnitEntity extends AbstractUnit {
     }
 
     private void equipInsurgentArmor() {
+        // Pick one of 4 distinct insurgent armor variants:
+        //   0 = Desert Keffiyeh, 1 = Black Shadow Cell, 2 = Sahel Bush Militant, 3 = Heavy Breacher
+        int variant;
+        WeaponClass cls = WeaponClassSupport.get(this);
+        if (cls == WeaponClass.HEAVY) {
+            variant = this.random.nextFloat() < 0.70F ? 3 : 1;
+        } else if (cls == WeaponClass.SNIPER) {
+            variant = this.random.nextFloat() < 0.55F ? 2 : (this.random.nextBoolean() ? 0 : 1);
+        } else {
+            variant = this.random.nextInt(4);
+        }
+
+        net.minecraft.world.item.Item helmetItem;
+        net.minecraft.world.item.Item vestItem;
+        net.minecraft.world.item.Item pantsItem;
+        net.minecraft.world.item.Item bootsItem;
+        switch (variant) {
+            case 1 -> {
+                helmetItem = SemcsRegistries.TERRORIST_BLACK_HELMET.get();
+                vestItem = SemcsRegistries.TERRORIST_BLACK_VEST.get();
+                pantsItem = SemcsRegistries.TERRORIST_BLACK_PANTS.get();
+                bootsItem = SemcsRegistries.TERRORIST_BLACK_BOOTS.get();
+            }
+            case 2 -> {
+                helmetItem = SemcsRegistries.TERRORIST_SAHEL_HELMET.get();
+                vestItem = SemcsRegistries.TERRORIST_SAHEL_VEST.get();
+                pantsItem = SemcsRegistries.TERRORIST_SAHEL_PANTS.get();
+                bootsItem = SemcsRegistries.TERRORIST_SAHEL_BOOTS.get();
+            }
+            case 3 -> {
+                helmetItem = SemcsRegistries.TERRORIST_HEAVY_HELMET.get();
+                vestItem = SemcsRegistries.TERRORIST_HEAVY_VEST.get();
+                pantsItem = SemcsRegistries.TERRORIST_HEAVY_PANTS.get();
+                bootsItem = SemcsRegistries.TERRORIST_HEAVY_BOOTS.get();
+            }
+            default -> {
+                helmetItem = SemcsRegistries.TERRORIST_HELMET.get();
+                vestItem = SemcsRegistries.TERRORIST_VEST.get();
+                pantsItem = SemcsRegistries.TERRORIST_PANTS.get();
+                bootsItem = SemcsRegistries.TERRORIST_BOOTS.get();
+            }
+        }
+
         if (this.getItemBySlot(EquipmentSlot.CHEST).isEmpty()) {
-            ItemStack vest = new ItemStack(SemcsRegistries.TERRORIST_VEST.get());
-            ItemStack plate = new ItemStack(this.random.nextFloat() < 0.35F
-                    ? SemcsRegistries.ARMOR_PLATE_T2.get()
-                    : SemcsRegistries.ARMOR_PLATE_T1.get());
+            ItemStack vest = new ItemStack(vestItem);
+            ItemStack plate = new ItemStack(variant == 3
+                    ? (this.random.nextFloat() < 0.45F ? SemcsRegistries.ARMOR_PLATE_T3.get() : SemcsRegistries.ARMOR_PLATE_T2.get())
+                    : (this.random.nextFloat() < 0.35F ? SemcsRegistries.ARMOR_PLATE_T2.get() : SemcsRegistries.ARMOR_PLATE_T1.get()));
             ArmorPlateItem.insertOrReplacePlate(vest, plate);
             this.setItemSlot(EquipmentSlot.CHEST, vest);
             this.setDropChance(EquipmentSlot.CHEST, 0.05F);
         }
         if (this.getItemBySlot(EquipmentSlot.LEGS).isEmpty()) {
-            this.setItemSlot(EquipmentSlot.LEGS, new ItemStack(SemcsRegistries.TERRORIST_PANTS.get()));
+            this.setItemSlot(EquipmentSlot.LEGS, new ItemStack(pantsItem));
             this.setDropChance(EquipmentSlot.LEGS, 0.05F);
         }
         if (this.getItemBySlot(EquipmentSlot.FEET).isEmpty()) {
-            this.setItemSlot(EquipmentSlot.FEET, new ItemStack(SemcsRegistries.TERRORIST_BOOTS.get()));
+            this.setItemSlot(EquipmentSlot.FEET, new ItemStack(bootsItem));
             this.setDropChance(EquipmentSlot.FEET, 0.05F);
         }
-        if (this.getItemBySlot(EquipmentSlot.HEAD).isEmpty() && this.random.nextFloat() < 0.45F) {
-            this.setItemSlot(EquipmentSlot.HEAD, new ItemStack(SemcsRegistries.TERRORIST_HELMET.get()));
+        float headChance = (variant == 3 || variant == 1) ? 0.78F : 0.55F;
+        if (this.getItemBySlot(EquipmentSlot.HEAD).isEmpty() && this.random.nextFloat() < headChance) {
+            ItemStack helm = new ItemStack(helmetItem);
+            if (variant == 3 && this.random.nextFloat() < 0.50F) {
+                ArmorPlateItem.insertOrReplacePlate(helm, new ItemStack(SemcsRegistries.HELMET_PLATE_T2.get()));
+            }
+            this.setItemSlot(EquipmentSlot.HEAD, helm);
             this.setDropChance(EquipmentSlot.HEAD, 0.05F);
         }
     }

@@ -7,6 +7,7 @@ import com.poseidon.sem_classsystem.network.PacketSyncClaims;
 import com.poseidon.sem_classsystem.network.PacketSyncTanyaState;
 import com.poseidon.sem_classsystem.network.PacketSyncUnitMarkers;
 import com.poseidon.sem_classsystem.network.PacketTanyaArtilleryBlast;
+import com.poseidon.sem_classsystem.network.PacketTanyaBarrierHit;
 import com.poseidon.sem_classsystem.network.PacketTanyaSpellFlash;
 import net.minecraft.client.Minecraft;
 
@@ -22,6 +23,14 @@ public final class ClientPacketHooks {
         UnitMarkerStore.acceptMarkers(msg.markers());
     }
 
+    public static void onVehicleMarkers(com.poseidon.sem_classsystem.network.PacketSyncVehicleMarkers msg) {
+        UnitMarkerStore.acceptVehicleMarkers(msg.markers(), msg.depotDimension(), msg.depotPads());
+    }
+
+    public static void onVehiclePools(com.poseidon.sem_classsystem.network.PacketSyncVehiclePools msg) {
+        UnitMarkerStore.acceptVehiclePools(msg.canEdit(), msg.spawnPools(), msg.roleLists(), msg.catalog());
+    }
+
     public static void onClaims(PacketSyncClaims msg) {
         UnitMarkerStore.acceptClaims(msg.dimension(), msg.claims());
     }
@@ -29,6 +38,10 @@ public final class ClientPacketHooks {
     // FieldTabletItem.use() -> DistExecutor -> here: boot the SEM-OS desktop.
     public static void openTablet() {
         Minecraft.getInstance().setScreen(new TabletScreen());
+    }
+
+    public static void openArtilleryRadio(com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio msg) {
+        Minecraft.getInstance().setScreen(new ArtilleryRadioScreen(msg));
     }
 
     // GuardPostBlock.use() -> server snapshot -> here.
@@ -72,5 +85,9 @@ public final class ClientPacketHooks {
                 msg.sx(), msg.sy(), msg.sz(),
                 msg.ex(), msg.ey(), msg.ez(),
                 msg.artillery(), msg.impactOnly());
+    }
+
+    public static void onTanyaBarrierHit(PacketTanyaBarrierHit msg) {
+        ClientTanyaState.addBarrierImpact(msg.entityId(), msg.dirX(), msg.dirY(), msg.dirZ(), msg.intensity());
     }
 }

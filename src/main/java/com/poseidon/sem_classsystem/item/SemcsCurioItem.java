@@ -121,7 +121,6 @@ public class SemcsCurioItem extends Item {
                     int maxHp = (int) Math.ceil(target.getMaxHealth());
                     WeaponClass cls = WeaponClassSupport.get(target);
                     String role = cls != null ? " [" + ClassSystemConfig.classNickname(cls) + "]" : "";
-                    target.addEffect(new MobEffectInstance(MobEffects.GLOWING, 160, 0, false, false));
                     player.displayClientMessage(
                             Component.literal("⌖ ")
                                     .withStyle(ChatFormatting.AQUA)

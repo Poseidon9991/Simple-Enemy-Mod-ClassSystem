@@ -3,6 +3,8 @@ package com.poseidon.sem_classsystem.mixin;
 
 // Our helper modules & raid/hostile tracking
 import com.poseidon.sem_classsystem.bridge.IClassifiedUnit;
+import com.poseidon.sem_classsystem.compat.sbw.SbwCompat;
+import com.poseidon.sem_classsystem.entity.UnitCrewPresentation;
 import com.poseidon.sem_classsystem.entity.VdfUnitEntity;
 import com.poseidon.sem_classsystem.event.NightRaidEvents;
 import com.poseidon.sem_classsystem.faction.UnitClassAttributes;
@@ -35,6 +37,7 @@ import net.nekoyuni.SimpleEnemyMod.entity.unit.util.SoldierState;
 // Mixin annotations:
 import org.jetbrains.annotations.Nullable;
 import org.spongepowered.asm.mixin.Mixin;      // marks this as a mixin
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;     // our own added field
 import org.spongepowered.asm.mixin.injection.At;       // WHERE inside a method
 import org.spongepowered.asm.mixin.injection.Inject;   // insert extra code
@@ -46,6 +49,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 // SEM unit also answers our semcs$getWeaponClass()/semcs$setWeaponClass().
 @Mixin(AbstractUnit.class)
 public abstract class MixinAbstractUnit implements IClassifiedUnit {
+
+    static {
+        UnitCrewPresentation.touchAbstractUnitKeys();
+    }
+
+    @Shadow(remap = false)
+    private int lastAlertSoundTick;
 
     // @Unique = a field that only exists because of this mixin. SEM never had it.
     // Holds the rolled weapon class; null until assigned.
@@ -172,10 +182,27 @@ public abstract class MixinAbstractUnit implements IClassifiedUnit {
     // 2. Hostile RU/US units check line-of-sight to nearby players directly
     //    even if a priority-2 Monster target goal had locked Goal.Flag.TARGET
     //    onto a distant or subterranean zombie.
+    @Inject(method = "defineSynchedData", at = @At("TAIL"))
+    private void semcs$defineCrewData(CallbackInfo ci) {
+        UnitCrewPresentation.defineAbstractUnitSynchedData((AbstractUnit) (Object) this);
+    }
+
+    @Inject(method = "setTarget", at = @At("HEAD"), cancellable = true)
+    private void semcs$suppressMountedTargetAndAlert(@Nullable LivingEntity target, CallbackInfo ci) {
+        AbstractUnit self = (AbstractUnit) (Object) this;
+        if (UnitCrewPresentation.isMountedInVehicle(self)) {
+            // Keep SEM's alert-yell cooldown permanently pushed forward while seated inside a vehicle.
+            this.lastAlertSoundTick = self.tickCount;
+            if (target != null && SbwCompat.isArtilleryVehicle(self.getVehicle())) {
+                ci.cancel();
+            }
+        }
+    }
+
     @Inject(method = "tick", at = @At("TAIL"))
     private void semcs$tickRaidAndHostileSense(CallbackInfo ci) {
         AbstractUnit self = (AbstractUnit) (Object) this;
-        if (self.level().isClientSide || !self.isAlive()) {
+        if (self.level().isClientSide || !self.isAlive() || self.isPassenger()) {
             return;
         }
         if ((self.tickCount + self.getId()) % 10 != 0) {

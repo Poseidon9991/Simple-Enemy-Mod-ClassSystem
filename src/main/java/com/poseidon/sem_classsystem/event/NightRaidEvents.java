@@ -5,6 +5,7 @@ import com.poseidon.sem_classsystem.SemClassSystem;
 import com.poseidon.sem_classsystem.block.CommsRadarBlockEntity;
 import com.poseidon.sem_classsystem.block.GuardPostBlockEntity;
 import com.poseidon.sem_classsystem.bridge.IClassifiedUnit;
+import com.poseidon.sem_classsystem.compat.sbw.SbwCompat;
 import com.poseidon.sem_classsystem.config.ClassSystemConfig;
 import com.poseidon.sem_classsystem.entity.TerroristUnitEntity;
 import com.poseidon.sem_classsystem.faction.WeaponClass;
@@ -371,24 +372,24 @@ public final class NightRaidEvents {
 
     // ---- Claim-aware spawn geometry -----------------------------------------
 
-    private static final double MIN_SPAWN_CHUNKS_BLOCKS = 48.0D; // 3 chunks
-    private static final double MAX_SPAWN_CHUNKS_BLOCKS = 96.0D; // 6 chunks
+    private static final double MIN_SPAWN_CHUNKS_BLOCKS = 80.0D; // 5 chunks
+    private static final double MAX_SPAWN_CHUNKS_BLOCKS = 128.0D; // 8 chunks
 
-    // Computes a raid spawn center 3-6 chunks (48-96 blocks) away along `angle`
+    // Computes a raid spawn center 5-8 chunks (80-128 blocks) away along `angle`
     // from the player, always outside any player-claimed chunks.
     private static double[] computeRaidCenter(ServerLevel level, ServerPlayer player, double angle) {
         double px = player.getX();
         double pz = player.getZ();
         double dx = Math.cos(angle);
         double dz = Math.sin(angle);
-        double buffer = Math.max(MIN_SPAWN_CHUNKS_BLOCKS, ClassSystemConfig.nightRaidClaimBufferBlocks());
+        double buffer = Math.max(48.0D, ClassSystemConfig.nightRaidClaimBufferBlocks());
         double minDist = Math.max(MIN_SPAWN_CHUNKS_BLOCKS,
                 Math.min(MAX_SPAWN_CHUNKS_BLOCKS, ClassSystemConfig.nightRaidSpawnDistance()));
-        double maxDist = Math.max(minDist + 16.0D, MAX_SPAWN_CHUNKS_BLOCKS);
+        double maxDist = Math.max(minDist + 24.0D, MAX_SPAWN_CHUNKS_BLOCKS);
 
         double lastLocalClaimDist = -1.0D;
         double unclaimedGap = 0.0D;
-        for (double d = 0.0D; d <= 176.0D; d += 4.0D) {
+        for (double d = 0.0D; d <= 192.0D; d += 4.0D) {
             int bx = (int) Math.floor(px + dx * d);
             int bz = (int) Math.floor(pz + dz * d);
             boolean claimed = PlayerChunkClaims.isClaimedAt(level, bx >> 4, bz >> 4);
@@ -408,12 +409,12 @@ public final class NightRaidEvents {
         double rolledDist = minDist + level.getRandom().nextDouble() * (maxDist - minDist);
         double targetDist;
         if (lastLocalClaimDist >= 0.0D) {
-            // Stay at least 3-6 chunks from player AND outside the local claim border
-            double edgeDist = lastLocalClaimDist + Math.min(buffer, 48.0D) + level.getRandom().nextDouble() * 32.0D;
+            // Stay at least 5-8 chunks from player AND outside the local claim border
+            double edgeDist = lastLocalClaimDist + Math.min(buffer, 64.0D) + level.getRandom().nextDouble() * 32.0D;
             targetDist = Math.max(rolledDist, edgeDist);
             // Keep within loaded chunk range when bases are very large, while never stepping inside the claim
-            if (targetDist > 120.0D && lastLocalClaimDist + 16.0D < 120.0D) {
-                targetDist = Math.max(rolledDist, Math.min(120.0D, lastLocalClaimDist + 24.0D));
+            if (targetDist > 144.0D && lastLocalClaimDist + 16.0D < 144.0D) {
+                targetDist = Math.max(rolledDist, Math.min(144.0D, lastLocalClaimDist + 24.0D));
             }
         } else {
             targetDist = rolledDist;
@@ -722,6 +723,7 @@ public final class NightRaidEvents {
 
             if (level.addFreshEntity(unit)) {
                 raid.aliveRaiders.put(unit.getUUID(), spawnPos);
+                SbwCompat.trySpawnHostileRaidSupport(level, unit, spawnPos, includeCommander && i == 0);
                 spawned++;
             }
         }

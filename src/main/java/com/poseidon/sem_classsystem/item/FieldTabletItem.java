@@ -26,6 +26,8 @@ public class FieldTabletItem extends Item {
         if (level.isClientSide) {
             DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
                     () -> () -> com.poseidon.sem_classsystem.client.ClientPacketHooks.openTablet());
+        } else if (player instanceof net.minecraft.server.level.ServerPlayer sp) {
+            com.poseidon.sem_classsystem.compat.sbw.SbwCompat.syncVehiclePoolsTo(sp);
         }
         return InteractionResultHolder.sidedSuccess(stack, level.isClientSide);
     }

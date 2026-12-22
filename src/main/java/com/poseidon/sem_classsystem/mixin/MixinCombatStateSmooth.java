@@ -1,10 +1,10 @@
 package com.poseidon.sem_classsystem.mixin;
 
 import com.poseidon.sem_classsystem.client.UnitProceduralAnimState;
+import com.poseidon.sem_classsystem.client.UnitProceduralPoses;
 import com.tacz.guns.api.item.nbt.GunItemDataAccessor;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.ItemStack;
 import net.nekoyuni.SimpleEnemyMod.entity.client.animation.procedural.CombatStateLayer;
@@ -47,15 +47,7 @@ public abstract class MixinCombatStateSmooth {
         state.update(unit, ageInTicks);
         float b = state.smoothCombatBlend();
 
-        if (b < 0.999F) {
-            this.rightArm.xRot = Mth.lerp(b, -0.95F, this.rightArm.xRot);
-            this.rightArm.yRot = Mth.lerp(b, 0.00F, this.rightArm.yRot);
-            this.rightArm.zRot = Mth.lerp(b, 0.00F, this.rightArm.zRot);
-
-            this.leftArm.xRot = Mth.lerp(b, -0.25F, this.leftArm.xRot);
-            this.leftArm.yRot = Mth.lerp(b, 0.50F, this.leftArm.yRot);
-            this.leftArm.zRot = Mth.lerp(b, 0.50F, this.leftArm.zRot);
-        }
+        UnitProceduralPoses.applyCombatStance(this.rightArm, this.leftArm, b);
         ci.cancel();
     }
 }

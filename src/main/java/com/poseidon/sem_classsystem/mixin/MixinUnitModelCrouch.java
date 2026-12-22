@@ -6,6 +6,7 @@ package com.poseidon.sem_classsystem.mixin;
 import com.poseidon.sem_classsystem.client.TanyaFlightAnim;
 import com.poseidon.sem_classsystem.client.UnitProceduralAnimState;
 import com.poseidon.sem_classsystem.client.UnitProceduralPoses;
+import com.poseidon.sem_classsystem.entity.UnitCrewPresentation;
 import com.poseidon.sem_classsystem.entity.ai.UnitMeleeAttackGoal;
 import com.poseidon.sem_classsystem.faction.WeaponClass;
 import com.poseidon.sem_classsystem.faction.WeaponClassSupport;
@@ -144,52 +145,62 @@ public abstract class MixinUnitModelCrouch {
             return;
         }
 
+        if (UnitCrewPresentation.isMountedInVehicle(living)) {
+            UnitProceduralPoses.applyVehicleSeatPose(this.unit, this.head, this.body,
+                    this.rightArm, this.leftArm, this.rightLeg, this.leftLeg, ageInTicks);
+            return;
+        }
+        if (UnitCrewPresentation.isManningOrLoadingMortar(living)) {
+            UnitProceduralPoses.applyMortarCrewPose(living, ageInTicks, this.unit, this.head, this.body,
+                    this.rightArm, this.leftArm, this.rightLeg, this.leftLeg);
+            return;
+        }
+
         ItemStack main = living.getMainHandItem();
         if (UnitMeleeAttackGoal.isMeleeWeapon(main)) {
             return;
         }
 
         // 1. Dynamic distance-locked locomotion (replaces SEM's fixed-speed piston leg slide)
-        UnitProceduralPoses.applyLocomotionPolish(this.unit, this.head, this.body,
+        UnitProceduralPoses.applyLocomotionPolish(living, this.unit, this.head, this.body,
                 this.rightArm, this.leftArm, this.rightLeg, this.leftLeg,
                 limbSwing, limbSwingAmount, ageInTicks, animState);
 
-        // 2. Gun procedural animations: recoil kick, tactical reload, bolt-action cycling
+        // 2. Gun procedural animations: class ready hold, recoil kick, reload, bolt cycling
         if (main.getItem() instanceof GunItemDataAccessor) {
-            UnitProceduralPoses.applyGunProcedural(living, animState,
-                    this.body, this.head, this.rightArm, this.leftArm);
+            UnitProceduralPoses.applyGunProcedural(living, animState, ageInTicks,
+                    this.unit, this.body, this.head, this.rightArm, this.leftArm,
+                    this.rightLeg, this.leftLeg);
         }
 
-        // 3. Smoothly blended eating food / applying bandage or medkit animation
-        UnitProceduralPoses.applyUseItem(animState, ageInTicks,
-                this.head, this.rightArm, this.leftArm);
-
-        // 4. Type-95 Aerial Mage flight animation (overrides ground crouch/prone while airborne)
+        // 3. Type-95 Aerial Mage flight animation (overrides ground crouch/prone while airborne)
         TanyaFlightAnim.State flightState = TanyaFlightAnim.update(living, ageInTicks);
         float flightBlend = flightState.flightBlend;
         if (flightBlend < 0.5F) {
-            // 5. Prone firing stance (smoothly blended when Pose.SWIMMING is active).
+            // 4. Prone firing stance (smoothly blended when Pose.SWIMMING is active).
             float prone = animState.smoothProneBlend() * (1.0F - flightBlend);
             if (prone > 0.001F) {
-                UnitProceduralPoses.applyPronePose(prone, this.head,
-                        this.rightArm, this.leftArm, this.rightLeg, this.leftLeg);
-                if (prone > 0.5F) {
-                    return;
+                UnitProceduralPoses.applyPronePose(prone, ageInTicks, animState,
+                        this.body, this.head, this.rightArm, this.leftArm,
+                        this.rightLeg, this.leftLeg);
+            }
+
+            // 5. Smoothly blended class crouch/kneel stances (no 1-frame snap)
+            if (prone <= 0.5F) {
+                float crouch = animState.smoothCrouchBlend() * (1.0F - prone) * (1.0F - flightBlend);
+                if (crouch > 0.001F) {
+                    WeaponClass cls = WeaponClassSupport.getEffective(living);
+                    if (cls == null) cls = WeaponClass.RIFLE;
+
+                    UnitProceduralPoses.applyCrouchStance(crouch, cls, this.unit, this.body, this.head,
+                            this.rightArm, this.leftArm, this.rightLeg, this.leftLeg);
                 }
             }
-
-            // 6. Smoothly blended class crouch/kneel stances (no 1-frame snap)
-            float crouch = animState.smoothCrouchBlend() * (1.0F - prone) * (1.0F - flightBlend);
-            if (crouch > 0.001F) {
-                WeaponClass cls = WeaponClassSupport.getEffective(living);
-                if (cls == null) cls = WeaponClass.RIFLE;
-
-                UnitProceduralPoses.applyCrouchStance(crouch, cls, this.body, this.head,
-                        this.rightArm, this.leftArm, this.rightLeg, this.leftLeg);
-                UnitProceduralPoses.applyUseItem(animState, ageInTicks,
-                        this.head, this.rightArm, this.leftArm);
-            }
         }
+
+        // 6. Smoothly blended eating food / applying bandage or medkit animation (single pass)
+        UnitProceduralPoses.applyUseItem(animState, ageInTicks,
+                this.head, this.rightArm, this.leftArm);
 
         if (flightBlend > 0.001F) {
             boolean holdsGun = main.getItem() instanceof GunItemDataAccessor;

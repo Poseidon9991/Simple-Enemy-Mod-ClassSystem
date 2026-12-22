@@ -3,18 +3,21 @@ package com.poseidon.sem_classsystem.mixin;
 
 // Our helpers: read the unit's class + per-class tuning values
 import com.poseidon.sem_classsystem.config.ClassSystemConfig;
+import com.poseidon.sem_classsystem.entity.UnitCrewPresentation;
 import com.poseidon.sem_classsystem.entity.ai.UnitChunkDutyGoal;
 import com.poseidon.sem_classsystem.entity.ai.UnitMeleeAttackGoal;
 import com.poseidon.sem_classsystem.entity.ai.UnitRaidDefenseGoal;
 import com.poseidon.sem_classsystem.faction.WeaponClass;
 import com.poseidon.sem_classsystem.faction.WeaponClassSupport;
 // Vanilla Mob type of the goal's owner field
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 // SEM's approach goal - THE CLASS WE PATCH. It walks the unit toward the
 // target until it is inside "attackRange", then hands over to the gun goal.
 import net.nekoyuni.SimpleEnemyMod.entity.ai.goals.MoveToAttackRangeGoal;
+import net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType;
 import net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity;
-import net.minecraft.world.entity.Entity;
 // Mixin annotations:
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -62,6 +65,10 @@ public abstract class MixinMoveToAttackRange {
     // (e.g. /semcs class) updates its preferred distance mid-fight.
     @Inject(method = "canUse", at = @At("HEAD"), cancellable = true)
     private void semcs$retuneOnUse(CallbackInfoReturnable<Boolean> cir) {
+        if (UnitCrewPresentation.shouldHideHeldWeapon(this.mob)) {
+            cir.setReturnValue(false);
+            return;
+        }
         if (UnitMeleeAttackGoal.isMeleeWeapon(this.mob.getMainHandItem())) {
             cir.setReturnValue(false);
             return;
@@ -77,6 +84,10 @@ public abstract class MixinMoveToAttackRange {
 
     @Inject(method = "canContinueToUse", at = @At("HEAD"), cancellable = true)
     private void semcs$stopWhenMelee(CallbackInfoReturnable<Boolean> cir) {
+        if (UnitCrewPresentation.shouldHideHeldWeapon(this.mob)) {
+            cir.setReturnValue(false);
+            return;
+        }
         if (UnitMeleeAttackGoal.isMeleeWeapon(this.mob.getMainHandItem())) {
             cir.setReturnValue(false);
             return;
@@ -135,7 +146,31 @@ public abstract class MixinMoveToAttackRange {
             at = @At(value = "INVOKE",
                     target = "Lnet/minecraft/world/entity/Mob;distanceTo(Lnet/minecraft/world/entity/Entity;)F"))
     private float semcs$elevationTolerantDistance(Mob self, Entity target) {
-        return (float) Math.sqrt(
+        float dist = (float) Math.sqrt(
                 WeaponClassSupport.elevationTolerantDistanceSqr(self, target));
+        // If inside attackRange with NO clear combat sightline, do not halt and
+        // stare at a wall/hillside: report beyond attackRange so the unit keeps
+        // closing into an open firing lane.
+        if (self == this.mob && this.attackRange > 0.0D && dist <= (float) this.attackRange
+                && target instanceof LivingEntity living && self.getTarget() == living
+                && !semcs$isHoldAnchored(self)
+                && !WeaponClassSupport.hasCombatLineOfSight(self, living)) {
+            return (float) (this.attackRange + 6.0D);
+        }
+        return dist;
+    }
+
+    @Unique
+    private static boolean semcs$isHoldAnchored(Mob self) {
+        if (self instanceof PmcUnitEntity pmc) {
+            if (pmc.getOrder() == OrderType.HOLD_POSITION) {
+                return true;
+            }
+            if (UnitChunkDutyGoal.dutyOf(pmc) == UnitChunkDutyGoal.DUTY_POST
+                    && !UnitRaidDefenseGoal.isRaidActiveFor(pmc)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

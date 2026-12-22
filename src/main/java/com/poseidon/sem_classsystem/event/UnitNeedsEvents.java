@@ -2,6 +2,7 @@
 package com.poseidon.sem_classsystem.event;
 
 import com.poseidon.sem_classsystem.SemClassSystem;
+import com.poseidon.sem_classsystem.compat.sbw.SbwCompat;
 import com.poseidon.sem_classsystem.config.ClassSystemConfig;
 import com.poseidon.sem_classsystem.needs.UnitNeeds;
 import com.poseidon.sem_classsystem.world.UnitEventLog;
@@ -39,8 +40,18 @@ public final class UnitNeedsEvents {
     @SubscribeEvent
     public static void onTick(LivingEvent.LivingTickEvent event) {
         Entity e = event.getEntity();
-        if (e.level().isClientSide || !(e instanceof PmcUnitEntity unit)
-                || e.tickCount % DRAIN_INTERVAL != 0) {
+        if (e.level().isClientSide) {
+            return;
+        }
+        if (e.tickCount % 20 == 0 && e instanceof net.minecraft.world.entity.LivingEntity le
+                && le.getPersistentData().contains("semcs_rappelling_until")) {
+            long until = le.getPersistentData().getLong("semcs_rappelling_until");
+            if (le.level().getGameTime() > until || le.onGround()) {
+                le.setNoGravity(false);
+                le.getPersistentData().remove("semcs_rappelling_until");
+            }
+        }
+        if (!(e instanceof PmcUnitEntity unit) || e.tickCount % DRAIN_INTERVAL != 0) {
             return;
         }
         UnitNeeds.tick(unit);
@@ -51,6 +62,9 @@ public final class UnitNeedsEvents {
         Entity dead = event.getEntity();
         if (dead.level().isClientSide) {
             return;
+        }
+        if (dead instanceof net.minecraft.world.entity.Mob deadMob) {
+            SbwCompat.onUnitDeath(deadMob);
         }
         // Killer morale bump: one of OUR owned units scored the kill.
         Entity killer = event.getSource().getEntity();

@@ -63,6 +63,7 @@ public final class UnitMarkerTracker {
     // send those packets when the data or dimension actually changes.
     private static final Map<UUID, Integer> LAST_CLAIMS_HASH = new java.util.HashMap<>();
     private static final Map<UUID, Integer> LAST_INTEL_HASH = new java.util.HashMap<>();
+    private static final Map<UUID, Integer> LAST_VEHICLES_HASH = new java.util.HashMap<>();
 
     private UnitMarkerTracker() {
     }
@@ -83,14 +84,31 @@ public final class UnitMarkerTracker {
             if (!(player.level() instanceof ServerLevel level)) {
                 continue;
             }
+            List<net.minecraft.core.BlockPos> radars = ownerRadars(level, claims, player.getUUID());
+            List<net.minecraft.world.phys.Vec3> reconDrones = com.poseidon.sem_classsystem.compat.sbw.SbwCompat
+                    .collectOwnedDronePositions(level, player.getUUID());
             List<UnitMarker> markers = collect(level, player,
                     unitsByLevel.computeIfAbsent(level, UnitMarkerTracker::unitsIn),
-                    ownerRadars(level, claims, player.getUUID()));
+                    radars,
+                    reconDrones);
             SemcsNetwork.CHANNEL.send(
                     PacketDistributor.PLAYER.with(() -> player),
                     new PacketSyncUnitMarkers(markers));
-
             String dim = level.dimension().location().toString();
+            if (com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()) {
+                List<com.poseidon.sem_classsystem.map.VehicleMarker> vMarkers = com.poseidon.sem_classsystem.compat.sbw.SbwCompat
+                        .collectVehicleMarkers(level, player, radars, reconDrones);
+                List<net.minecraft.core.BlockPos> depots = com.poseidon.sem_classsystem.world.DepotSavedData
+                        .get(level).allAccessibleIn(level, player.getUUID());
+                int vehHash = 31 * (31 * vMarkers.hashCode() + depots.hashCode()) + dim.hashCode();
+                Integer prevVehHash = LAST_VEHICLES_HASH.put(player.getUUID(), vehHash);
+                if (prevVehHash == null || prevVehHash != vehHash) {
+                    SemcsNetwork.CHANNEL.send(
+                            PacketDistributor.PLAYER.with(() -> player),
+                            new com.poseidon.sem_classsystem.network.PacketSyncVehicleMarkers(vMarkers, dim, depots));
+                }
+            }
+
             Map<UUID, Set<Long>> dimClaims = claims.allIn(dim);
             int claimsHash = 31 * dim.hashCode() + dimClaims.hashCode();
             Integer prevClaimsHash = LAST_CLAIMS_HASH.put(player.getUUID(), claimsHash);
@@ -123,12 +141,21 @@ public final class UnitMarkerTracker {
         }
     }
 
+    @SubscribeEvent
+    public static void onLevelTick(TickEvent.LevelTickEvent event) {
+        if (event.phase == TickEvent.Phase.END && event.level instanceof ServerLevel sl
+                && com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()) {
+            com.poseidon.sem_classsystem.compat.sbw.SbwCompat.tickArtillerySupport(sl);
+        }
+    }
+
     // Drop the per-player sync hashes on logout - otherwise both maps gain
     // an entry for every player who has ever joined.
     @SubscribeEvent
     public static void onLogout(PlayerEvent.PlayerLoggedOutEvent event) {
         LAST_CLAIMS_HASH.remove(event.getEntity().getUUID());
         LAST_INTEL_HASH.remove(event.getEntity().getUUID());
+        LAST_VEHICLES_HASH.remove(event.getEntity().getUUID());
     }
 
     // Every classifiable unit (plus VDF militia) in the level - the shared,
@@ -169,10 +196,17 @@ public final class UnitMarkerTracker {
         return radars;
     }
 
-    private static boolean nearAnyRadar(LivingEntity unit, List<net.minecraft.core.BlockPos> radars) {
+    private static boolean nearAnyRadarOrDrone(LivingEntity unit, List<net.minecraft.core.BlockPos> radars,
+                                               List<net.minecraft.world.phys.Vec3> reconDrones) {
         double maxSqr = CommsRadarBlockEntity.INTEL_RADIUS * CommsRadarBlockEntity.INTEL_RADIUS;
         for (net.minecraft.core.BlockPos pos : radars) {
             if (unit.distanceToSqr(pos.getX() + 0.5D, pos.getY() + 0.5D, pos.getZ() + 0.5D) <= maxSqr) {
+                return true;
+            }
+        }
+        double droneSqr = 110.0D * 110.0D;
+        for (net.minecraft.world.phys.Vec3 dp : reconDrones) {
+            if (unit.distanceToSqr(dp) <= droneSqr) {
                 return true;
             }
         }
@@ -180,11 +214,12 @@ public final class UnitMarkerTracker {
     }
 
     private static List<UnitMarker> collect(ServerLevel level, ServerPlayer viewer,
-            List<LivingEntity> units, List<net.minecraft.core.BlockPos> radars) {
+            List<LivingEntity> units, List<net.minecraft.core.BlockPos> radars,
+            List<net.minecraft.world.phys.Vec3> reconDrones) {
         List<UnitMarker> out = new ArrayList<>();
         // Current dimension only - your own units map at any distance, and
         // strangers (plus VDF village militia) must be "spotted" within SPOT_RANGE
-        // (or within INTEL_RADIUS of an active Comms Radar in your claimed chunks).
+        // (or within INTEL_RADIUS of an active Comms Radar / 110m of an owned drone).
         for (LivingEntity unit : units) {
             boolean isVdf = unit instanceof com.poseidon.sem_classsystem.entity.VdfUnitEntity;
             UnitMarker.Allegiance allegiance;
@@ -198,7 +233,7 @@ public final class UnitMarkerTracker {
             }
             if (allegiance != UnitMarker.Allegiance.OWN
                     && unit.distanceToSqr(viewer) > SPOT_RANGE_SQR
-                    && !nearAnyRadar(unit, radars)) {
+                    && !nearAnyRadarOrDrone(unit, radars, reconDrones)) {
                 continue;
             }
             UnitClass faction = UnitClass.of(unit);
@@ -260,7 +295,13 @@ public final class UnitMarkerTracker {
                     hunger, energy, morale, sleeping,
                     unit instanceof PmcUnitEntity pmc
                             && allegiance == UnitMarker.Allegiance.OWN
-                            ? com.poseidon.sem_classsystem.entity.Squads.squad(pmc) : ""));
+                            ? com.poseidon.sem_classsystem.entity.Squads.squad(pmc) : "",
+                    allegiance == UnitMarker.Allegiance.OWN && unit instanceof net.minecraft.world.entity.Mob mob
+                            ? java.util.Objects.requireNonNullElse(
+                                    com.poseidon.sem_classsystem.compat.sbw.SbwCompat.getUnitSbwBadge(mob), "")
+                            : "",
+                    unit.isPassenger()
+                            && com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isVehicle(unit.getVehicle())));
         }
         return out;
     }

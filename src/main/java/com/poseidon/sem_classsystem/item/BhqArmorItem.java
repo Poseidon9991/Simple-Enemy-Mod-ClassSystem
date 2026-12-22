@@ -4,6 +4,7 @@ import com.poseidon.sem_classsystem.client.BhqArmorModel;
 import com.poseidon.sem_classsystem.client.SemcsArmorItemRenderer;
 import com.poseidon.sem_classsystem.client.TanyaArmorRenderer;
 import com.poseidon.sem_classsystem.menu.ArmorPlateMenu;
+import com.poseidon.sem_classsystem.registry.SemcsRegistries;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.model.HumanoidModel;
 import net.minecraft.client.renderer.BlockEntityWithoutLevelRenderer;
@@ -114,11 +115,11 @@ public class BhqArmorItem extends ArmorItem implements GeoItem {
             ItemStack swapped = ArmorPlateItem.insertOrReplacePlate(armorStack, single);
             if (swapped == null) {
                 cursorStack.shrink(1);
-                player.playSound(SoundEvents.ARMOR_EQUIP_IRON, 0.9F, 1.15F);
+                player.playSound(SemcsRegistries.PLATE_INSERT_FINISH.get(), 0.72F, 1.05F);
                 return true;
             } else if (!swapped.isEmpty() && cursorStack.getCount() == 1) {
                 cursorAccess.set(swapped);
-                player.playSound(SoundEvents.ARMOR_EQUIP_IRON, 0.9F, 1.05F);
+                player.playSound(SemcsRegistries.PLATE_INSERT_FINISH.get(), 0.72F, 0.96F);
                 return true;
             }
         }
@@ -143,11 +144,11 @@ public class BhqArmorItem extends ArmorItem implements GeoItem {
             ItemStack swapped = ArmorPlateItem.insertOrReplacePlate(armorStack, single);
             if (swapped == null) {
                 slotStack.shrink(1);
-                player.playSound(SoundEvents.ARMOR_EQUIP_IRON, 0.9F, 1.15F);
+                player.playSound(SemcsRegistries.PLATE_INSERT_FINISH.get(), 0.72F, 1.05F);
                 return true;
             } else if (!swapped.isEmpty() && slotStack.getCount() == 1) {
                 slot.set(swapped);
-                player.playSound(SoundEvents.ARMOR_EQUIP_IRON, 0.9F, 1.05F);
+                player.playSound(SemcsRegistries.PLATE_INSERT_FINISH.get(), 0.72F, 0.96F);
                 return true;
             }
         }
@@ -164,7 +165,10 @@ public class BhqArmorItem extends ArmorItem implements GeoItem {
             for (ItemStack p : plates) {
                 if (!p.isEmpty()) filled++;
             }
-            tooltip.add(Component.translatable("item.sem_classsystem.armor.plate_header",
+            String headerKey = this.type == Type.HELMET
+                    ? "item.sem_classsystem.armor.helmet_plate_header"
+                    : "item.sem_classsystem.armor.plate_header";
+            tooltip.add(Component.translatable(headerKey,
                             filled, maxSlots, ArmorPlateItem.maxAllowedTier(stack))
                     .withStyle(ChatFormatting.GOLD));
             for (int i = 0; i < maxSlots; i++) {
@@ -180,9 +184,12 @@ public class BhqArmorItem extends ArmorItem implements GeoItem {
                                             ap.tier(), rem, max, bul, gen)
                                     .withStyle(ap.tierColor())));
                 } else {
+                    String emptyKey = this.type == Type.HELMET
+                            ? "item.sem_classsystem.armor.helmet_plate_slot_empty"
+                            : "item.sem_classsystem.armor.plate_slot_empty";
                     tooltip.add(Component.literal("  [" + (i + 1) + "] ")
                             .withStyle(ChatFormatting.DARK_GRAY)
-                            .append(Component.translatable("item.sem_classsystem.armor.plate_slot_empty")
+                            .append(Component.translatable(emptyKey)
                                     .withStyle(ChatFormatting.GRAY)));
                 }
             }

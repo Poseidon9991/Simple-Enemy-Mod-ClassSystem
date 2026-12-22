@@ -8,7 +8,6 @@ import net.minecraft.core.particles.ItemParticleOption;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.world.damagesource.DamageSource;
@@ -67,7 +66,9 @@ public final class ArmorPlateCombatEvents {
         boolean bullet = isTaczOrProjectileDamage(source);
 
         float multiplier = 1.0F;
-        boolean plateHit = false;
+        boolean chestHit = false;
+        boolean headHit = false;
+        boolean anyShattered = false;
 
         // 1. Chest Vest Plate(s): primary trauma absorption
         if (hasChestPlates) {
@@ -94,7 +95,7 @@ public final class ArmorPlateCombatEvents {
                     red = Math.min(0.92F, red + 0.05F);
                 }
                 multiplier *= (1.0F - red);
-                plateHit = true;
+                chestHit = true;
 
                 int prevWear = active.getDamageValue();
                 int wear = Math.max(1, Math.round(amount * (bullet ? 1.15F : 0.85F)));
@@ -102,6 +103,7 @@ public final class ArmorPlateCombatEvents {
                 if (broke) {
                     plates.set(bestIdx, ItemStack.EMPTY);
                     onPlateShattered(victim, ap, false);
+                    anyShattered = true;
                 } else {
                     spawnPlateCrackingFx(victim, ap, prevWear, active.getDamageValue(), active.getMaxDamage(),
                             bullet, false);
@@ -111,21 +113,24 @@ public final class ArmorPlateCombatEvents {
             }
         }
 
-        // 2. Helmet Ballistic Insert: supplementary trauma & headshot protection
+        // 2. Helmet Ballistic Insert: dedicated headshot & supplementary trauma protection
         if (hasHeadPlates) {
             List<ItemStack> hPlates = ArmorPlateItem.getPlates(head);
             if (!hPlates.isEmpty() && !hPlates.get(0).isEmpty()
                     && hPlates.get(0).getItem() instanceof ArmorPlateItem hap) {
                 ItemStack hPlate = hPlates.get(0);
-                float hRed = (bullet ? hap.bulletReduction() : hap.generalReduction()) * 0.25F;
+                float baseRed = bullet ? hap.bulletReduction() : hap.generalReduction();
+                // Dedicated helmet inserts carry their true reduction directly; legacy body plates keep 0.25x
+                float hRed = hap.isHelmetPlate() ? baseRed : (baseRed * 0.25F);
                 multiplier *= (1.0F - hRed);
-                plateHit = true;
+                headHit = true;
 
                 int prevWear = hPlate.getDamageValue();
-                int wear = Math.max(1, Math.round(amount * 0.45F));
+                int wear = Math.max(1, Math.round(amount * (bullet ? 0.50F : 0.35F)));
                 if (damagePlate(hPlate, wear)) {
                     hPlates.set(0, ItemStack.EMPTY);
                     onPlateShattered(victim, hap, true);
+                    anyShattered = true;
                 } else {
                     spawnPlateCrackingFx(victim, hap, prevWear, hPlate.getDamageValue(), hPlate.getMaxDamage(),
                             bullet, true);
@@ -135,12 +140,42 @@ public final class ArmorPlateCombatEvents {
             }
         }
 
-        if (plateHit) {
+        if (chestHit || headHit) {
             float finalDamage = Math.max(0.1F, amount * multiplier);
             event.setAmount(finalDamage);
-            if (bullet) {
-                victim.playSound(SoundEvents.SHIELD_BLOCK, 0.55F, 1.55F + victim.getRandom().nextFloat() * 0.2F);
+            if (!anyShattered) {
+                playPlateImpactSound(victim, bullet, chestHit, headHit);
             }
+        }
+    }
+
+    private static void playPlateImpactSound(LivingEntity victim, boolean bullet, boolean chestHit, boolean headHit) {
+        if (!(victim.level() instanceof ServerLevel server)) {
+            return;
+        }
+        long nowTick = server.getGameTime();
+        long lastSfx = victim.getPersistentData().getLong("semcs_plate_hit_sfx_tick");
+        if (nowTick - lastSfx < 2L) {
+            return;
+        }
+        victim.getPersistentData().putLong("semcs_plate_hit_sfx_tick", nowTick);
+
+        float jitter = 0.94F + victim.getRandom().nextFloat() * 0.12F;
+        if (bullet) {
+            if (chestHit) {
+                server.playSound(null, victim.getX(), victim.getY() + victim.getBbHeight() * 0.60D, victim.getZ(),
+                        SemcsRegistries.PLATE_HIT_BODY.get(), SoundSource.PLAYERS, 0.78F, jitter);
+            }
+            if (headHit) {
+                float headVol = chestHit ? 0.42F : 0.74F;
+                server.playSound(null, victim.getX(), victim.getEyeY(), victim.getZ(),
+                        SemcsRegistries.PLATE_HIT_HEAD.get(), SoundSource.PLAYERS, headVol, jitter);
+            }
+        } else {
+            // Softer muted impact thud for melee/non-projectile hits on ballistic plates
+            var sound = chestHit ? SemcsRegistries.PLATE_HIT_BODY.get() : SemcsRegistries.PLATE_HIT_HEAD.get();
+            server.playSound(null, victim.getX(), victim.getY() + victim.getBbHeight() * 0.60D, victim.getZ(),
+                    sound, SoundSource.PLAYERS, 0.42F, 0.80F + victim.getRandom().nextFloat() * 0.08F);
         }
     }
 
@@ -196,14 +231,19 @@ public final class ArmorPlateCombatEvents {
 
         // Threshold fracture crack when plate integrity crosses 50% or 20% remaining
         if (prevFrac < 0.50F && nowFrac >= 0.50F) {
-            server.playSound(null, victim.blockPosition(),
-                    SoundEvents.TURTLE_EGG_CRACK, SoundSource.PLAYERS, 0.75F, 1.55F);
+            server.playSound(null, victim.getX(), fxY, victim.getZ(),
+                    SemcsRegistries.PLATE_CRACK.get(), SoundSource.PLAYERS,
+                    0.65F, isHelmet ? 1.15F : 0.96F);
         } else if (prevFrac < 0.80F && nowFrac >= 0.80F) {
-            server.playSound(null, victim.blockPosition(),
-                    SoundEvents.ANVIL_LAND, SoundSource.PLAYERS, 0.35F, 1.85F);
+            server.playSound(null, victim.getX(), fxY, victim.getZ(),
+                    SemcsRegistries.PLATE_CRACK.get(), SoundSource.PLAYERS,
+                    0.82F, isHelmet ? 1.05F : 0.86F);
             if (victim instanceof Player player) {
+                String key = isHelmet
+                        ? "message.sem_classsystem.helmet_plate_cracking"
+                        : "message.sem_classsystem.plate_cracking";
                 player.displayClientMessage(
-                        Component.translatable("message.sem_classsystem.plate_cracking", plate.tier())
+                        Component.translatable(key, plate.tier())
                                 .withStyle(ChatFormatting.GOLD),
                         true);
             }
@@ -223,15 +263,19 @@ public final class ArmorPlateCombatEvents {
             server.sendParticles(ParticleTypes.POOF, victim.getX(), fxY, victim.getZ(),
                     4, 0.25D, 0.20D, 0.25D, 0.04D);
 
-            server.playSound(null, victim.blockPosition(),
-                    SoundEvents.GLASS_BREAK, SoundSource.PLAYERS, 0.85F, 0.72F);
-            server.playSound(null, victim.blockPosition(),
-                    SoundEvents.ANVIL_BREAK, SoundSource.PLAYERS, 0.45F, 1.40F);
+            var shatterSound = isHelmet
+                    ? SemcsRegistries.PLATE_SHATTER_HEAD.get()
+                    : SemcsRegistries.PLATE_SHATTER_BODY.get();
+            server.playSound(null, victim.getX(), fxY, victim.getZ(),
+                    shatterSound, SoundSource.PLAYERS, 0.95F,
+                    0.96F + victim.getRandom().nextFloat() * 0.08F);
         }
-        victim.playSound(SoundEvents.ITEM_BREAK, 1.0F, 0.85F);
         if (victim instanceof Player player) {
+            String key = isHelmet
+                    ? "message.sem_classsystem.helmet_plate_shattered"
+                    : "message.sem_classsystem.plate_shattered";
             player.displayClientMessage(
-                    Component.translatable("message.sem_classsystem.plate_shattered", broken.tier())
+                    Component.translatable(key, broken.tier())
                             .withStyle(ChatFormatting.RED),
                     true);
         }

@@ -34,7 +34,9 @@ public record UnitMarker(
         int energy,              // 0-20
         int morale,              // 0-100
         boolean sleeping,        // unit is bunked down right now
-        String squad             // fireteam tag ("alpha"), "" when unassigned
+        String squad,            // fireteam tag ("alpha"), "" when unassigned
+        String sbwBadge,         // SBW role badge ("CREW", "MORTAR", "TOW/EMPL", "SBW"), "" else
+        boolean mounted          // true when riding an SBW/FCP/UR vehicle (hidden on map icons)
 ) {
 
     public enum Allegiance {

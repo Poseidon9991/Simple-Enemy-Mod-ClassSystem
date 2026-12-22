@@ -1,6 +1,7 @@
 // Server/Common mixin - adds UnitMeleeAttackGoal to SEM units
 package com.poseidon.sem_classsystem.mixin;
 
+import com.poseidon.sem_classsystem.compat.sbw.SbwCompat;
 import com.poseidon.sem_classsystem.entity.ai.UnitAmmoBoxGoal;
 import com.poseidon.sem_classsystem.entity.ai.UnitChunkDutyGoal;
 import com.poseidon.sem_classsystem.entity.ai.UnitEatGoal;
@@ -38,6 +39,7 @@ public abstract class MixinAbstractUnitGoals {
         entity.goalSelector.addGoal(1, new UnitMedicHealGoal(entity));
         // Ammo auto-resupply: swaps to the sidearm when the primary runs dry
         entity.goalSelector.addGoal(9, new UnitWeaponFallbackGoal(entity));
+        SbwCompat.registerGoals(entity);
         // Chunk duty (guard/patrol claimed map chunks) - priority 2 beats the
         // CommanderOrderGoal's MOVE flag so a posted guard actually moves
         if (entity instanceof net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity pmc) {

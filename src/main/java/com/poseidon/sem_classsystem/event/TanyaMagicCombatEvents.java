@@ -263,12 +263,13 @@ public final class TanyaMagicCombatEvents {
 
         if (artillery) {
             server.playSound(null, shooter.blockPosition(),
-                    SemcsRegistries.TANYA_ARTILLERY_FIRE.get(), SoundSource.PLAYERS, 2.20F, 1.0F);
+                    SemcsRegistries.TANYA_ARTILLERY_FIRE.get(), SoundSource.PLAYERS, 1.10F, 1.0F);
             server.playSound(null, shooter.blockPosition(),
-                    SemcsRegistries.TANYA_SPELL_SHOOT.get(), SoundSource.PLAYERS, 0.90F, 0.72F);
+                    SemcsRegistries.TANYA_SPELL_SHOOT.get(), SoundSource.PLAYERS, 0.32F, 0.78F);
         } else {
+            float pitchJitter = 0.94F + shooter.getRandom().nextFloat() * 0.12F;
             server.playSound(null, shooter.blockPosition(),
-                    SemcsRegistries.TANYA_SPELL_SHOOT.get(), SoundSource.PLAYERS, 0.95F, 1.0F);
+                    SemcsRegistries.TANYA_SPELL_SHOOT.get(), SoundSource.PLAYERS, 0.34F, pitchJitter);
         }
     }
 
@@ -424,11 +425,12 @@ public final class TanyaMagicCombatEvents {
         }
         pdata.putLong(NBT_LAST_EFFECT_BLOCK_TICK, now);
         TanyaFlightEvents.consumeMana(defender, 4, true);
+        TanyaFlightEvents.sendBarrierHit(defender, pos, 6.0F);
         if (defender.level() instanceof ServerLevel server) {
             TanyaFlightEvents.sendParticlesLongDistance(server, SemcsRegistries.MANA_SPARK_PARTICLE.get(),
                     pos.x, pos.y, pos.z, 8, 0.35D, 0.35D, 0.35D, 0.06D);
             server.playSound(null, defender.blockPosition(),
-                    SemcsRegistries.TANYA_BARRIER_HIT.get(), SoundSource.PLAYERS, 0.65F, 1.25F);
+                    SemcsRegistries.TANYA_BARRIER_HIT.get(), SoundSource.PLAYERS, 0.30F, 1.12F);
         }
     }
 
@@ -436,6 +438,9 @@ public final class TanyaMagicCombatEvents {
     public static void onExplosionDetonate(ExplosionEvent.Detonate event) {
         if (Boolean.TRUE.equals(SUPPRESS_VANILLA_EXPLOSION_ENTITIES.get())) {
             event.getAffectedEntities().clear();
+            if (!ClassSystemConfig.tanyaArtilleryBreakBlocks()) {
+                event.getAffectedBlocks().clear();
+            }
         }
     }
 
@@ -542,13 +547,13 @@ public final class TanyaMagicCombatEvents {
         // Schedule dramatic multi-stage shockwave ring & rising mushroom cloud waves
         ACTIVE_AFTERSHOCKS.add(new BlastAftershock(server, center, radius, server.getGameTime()));
 
-        // 4. Dramatic long-range cinema explosion audio (5.2s Type-95 thermobaric detonation + thunder)
+        // 4. Balanced long-range cinema explosion audio (audible from afar without ear fatigue)
         server.playSound(null, center.x, center.y, center.z,
-                SemcsRegistries.TANYA_ARTILLERY_EXPLOSION.get(), SoundSource.PLAYERS, 8.0F, 0.92F);
+                SemcsRegistries.TANYA_ARTILLERY_EXPLOSION.get(), SoundSource.PLAYERS, 3.0F, 0.92F);
         server.playSound(null, center.x, center.y, center.z,
-                SoundEvents.LIGHTNING_BOLT_THUNDER, SoundSource.PLAYERS, 4.5F, 0.44F);
+                SoundEvents.LIGHTNING_BOLT_THUNDER, SoundSource.PLAYERS, 1.6F, 0.48F);
         server.playSound(null, center.x, center.y, center.z,
-                SoundEvents.GENERIC_EXPLODE, SoundSource.PLAYERS, 3.0F, 0.48F);
+                SoundEvents.GENERIC_EXPLODE, SoundSource.PLAYERS, 1.3F, 0.52F);
 
         SemcsNetwork.CHANNEL.send(
                 PacketDistributor.NEAR.with(() -> new PacketDistributor.TargetPoint(
@@ -754,7 +759,8 @@ public final class TanyaMagicCombatEvents {
                         false, true));
 
         server.playSound(null, center.x, center.y, center.z,
-                SemcsRegistries.TANYA_SPELL_BLAST.get(), SoundSource.PLAYERS, 1.15F, 1.05F);
+                SemcsRegistries.TANYA_SPELL_BLAST.get(), SoundSource.PLAYERS, 0.45F,
+                0.96F + server.getRandom().nextFloat() * 0.10F);
 
         if (radius <= 0.05D || splashDamage <= 0.1F) {
             return;

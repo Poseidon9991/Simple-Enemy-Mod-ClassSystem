@@ -10,6 +10,7 @@ package com.poseidon.sem_classsystem.mixin;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import com.poseidon.sem_classsystem.client.UnitProceduralAnimState;
+import com.poseidon.sem_classsystem.entity.UnitCrewPresentation;
 import com.tacz.guns.api.item.gun.AbstractGunItem;
 import net.minecraft.client.model.EntityModel;
 import net.minecraft.client.model.HierarchicalModel;
@@ -55,6 +56,39 @@ public abstract class MixinGunLayerMeleeItem<T extends LivingEntity, M extends E
             CallbackInfo ci
     ) {
         if (entity.isDeadOrDying()) {
+            return;
+        }
+
+        if (UnitCrewPresentation.shouldHideHeldWeapon(entity)) {
+            if (UnitCrewPresentation.getCrewActivity(entity) == UnitCrewPresentation.ACTIVITY_LOADING_MORTAR) {
+                ItemStack ordnance = UnitCrewPresentation.getCrewOrdnance(entity);
+                if (!ordnance.isEmpty() && this.getParentModel() instanceof HierarchicalModel<?> hierarchicalModel) {
+                    ModelPart root = hierarchicalModel.root();
+                    if (root.hasChild("fakeRoot")) {
+                        root = root.getChild("fakeRoot");
+                    }
+                    if (root.hasChild("unit")) {
+                        ModelPart unit = root.getChild("unit");
+                        if (unit.hasChild("rightArm") && unit.getChild("rightArm").hasChild("rightHandAnchor")) {
+                            ModelPart rightArm = unit.getChild("rightArm");
+                            ModelPart anchor = rightArm.getChild("rightHandAnchor");
+                            poseStack.pushPose();
+                            unit.translateAndRotate(poseStack);
+                            rightArm.translateAndRotate(poseStack);
+                            anchor.translateAndRotate(poseStack);
+                            poseStack.translate(0.11D, 0.04D, -0.05D);
+                            poseStack.mulPose(Axis.XP.rotationDegrees(-95.0F));
+                            poseStack.mulPose(Axis.YP.rotationDegrees(180.0F));
+                            poseStack.scale(0.85F, 0.85F, 0.85F);
+                            this.itemRenderer.renderItem(entity, ordnance,
+                                    ItemDisplayContext.THIRD_PERSON_RIGHT_HAND, false,
+                                    poseStack, buffer, packedLight);
+                            poseStack.popPose();
+                        }
+                    }
+                }
+            }
+            ci.cancel();
             return;
         }
 

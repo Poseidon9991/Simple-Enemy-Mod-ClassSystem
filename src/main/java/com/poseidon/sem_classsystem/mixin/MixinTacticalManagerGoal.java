@@ -3,6 +3,7 @@ package com.poseidon.sem_classsystem.mixin;
 
 // Our helpers: read the unit's effective class + per-class tactical tuning
 import com.poseidon.sem_classsystem.config.ClassSystemConfig;
+import com.poseidon.sem_classsystem.entity.UnitCrewPresentation;
 import com.poseidon.sem_classsystem.entity.VdfUnitEntity;
 import com.poseidon.sem_classsystem.entity.ai.UnitChunkDutyGoal;
 import com.poseidon.sem_classsystem.entity.ai.UnitMeleeAttackGoal;
@@ -78,12 +79,18 @@ public abstract class MixinTacticalManagerGoal {
     private double semcs$origCloseBand;
     @Unique
     private boolean semcs$origCaptured = false;
+    @Unique
+    private int semcs$coverBlindTicks = 0;
 
     // tick() runs every evaluation - retune here so a weapon swap (pistol
     // subclass) or a /semcs class change updates tactics mid-fight, then run
     // the forced-rush gate before SEM's own logic consumes the flag.
     @Inject(method = "tick", at = @At("HEAD"), cancellable = true)
     private void semcs$tuneAndGateRush(CallbackInfo ci) {
+        if (UnitCrewPresentation.shouldHideHeldWeapon(this.unit)) {
+            ci.cancel();
+            return;
+        }
         if (!this.unit.level().isClientSide) {
             semcs$smartRetarget();
             semcs$syncTeamworkLink();
@@ -126,8 +133,51 @@ public abstract class MixinTacticalManagerGoal {
             this.unit.setSoldierState(SoldierState.TACTICAL_MOV);
         }
         semcs$evasiveReload();
+        semcs$breakCoverStall(cls);
         semcs$kiteIfTooClose(cls);
         semcs$strafeAndSpread(cls);
+    }
+
+    // Break cover-lock stalls across ALL classes: if a unit stays in SEEK_COVER
+    // or HOLD_COVER for > ~1s with a live target and NO clear combat sightline,
+    // release the cover lock and reposition toward a firing lane instead of
+    // staring at a wall forever.
+    @Unique
+    private void semcs$breakCoverStall(WeaponClass cls) {
+        if (this.unit.level().isClientSide || semcs$isHoldOrPost() || this.unit.isUsingItem()) {
+            this.semcs$coverBlindTicks = 0;
+            return;
+        }
+        LivingEntity target = this.unit.getTarget();
+        if (target == null || !target.isAlive()) {
+            this.semcs$coverBlindTicks = 0;
+            return;
+        }
+        float hpPct = this.unit.getHealth() / Math.max(1.0F, this.unit.getMaxHealth());
+        if (hpPct < 0.30F && semcs$hasConsumableCached()) {
+            this.semcs$coverBlindTicks = 0;
+            return;
+        }
+        SoldierState state = this.unit.getSoldierState();
+        boolean inCoverState = state == SoldierState.SEEK_COVER || state == SoldierState.HOLD_COVER;
+        if (!inCoverState || WeaponClassSupport.hasCombatLineOfSight(this.unit, target)) {
+            this.semcs$coverBlindTicks = 0;
+            return;
+        }
+        this.semcs$coverBlindTicks++;
+        int threshold = this.unit.isMovementLockedByManager() ? 16 : 24;
+        if (this.semcs$coverBlindTicks >= threshold) {
+            this.semcs$coverBlindTicks = 0;
+            this.unit.releaseMovementLock();
+            this.unit.setFlankingActive(false);
+            if (this.unit.isShiftKeyDown()) {
+                this.unit.setShiftKeyDown(false);
+            }
+            this.unit.setSoldierState(SoldierState.TACTICAL_MOV);
+            double desired = Math.min(this.unit.distanceTo(target) * 0.75D,
+                    Math.max(8.0D, ClassSystemConfig.classEngageDistance(cls) * 0.75D));
+            semcs$moveWithFlankArc(target, desired, 26.0D, Math.max(1.05D, this.RUSH_SPEED), 18);
+        }
     }
 
     @Unique
@@ -181,7 +231,7 @@ public abstract class MixinTacticalManagerGoal {
             // Breachers only break cover to flank when the target is within 24 blocks and hidden.
             SoldierState state = this.unit.getSoldierState();
             if ((state == SoldierState.SEEK_COVER || state == SoldierState.HOLD_COVER)
-                    && dist <= 24.0D && !this.unit.getSensing().hasLineOfSight(target)) {
+                    && dist <= 24.0D && !WeaponClassSupport.hasCombatLineOfSight(this.unit, target)) {
                 this.unit.releaseMovementLock();
                 this.unit.setFlankingActive(false);
                 if (this.unit.isShiftKeyDown()) {
@@ -487,7 +537,7 @@ public abstract class MixinTacticalManagerGoal {
                             && !this.unit.isAlliedTo(e));
             for (LivingEntity candidate : nearby) {
                 if (this.unit.distanceToSqr(candidate) < currentDistSqr
-                        && this.unit.getSensing().hasLineOfSight(candidate)) {
+                        && WeaponClassSupport.hasCombatLineOfSight(this.unit, candidate)) {
                     this.unit.setTarget(candidate);
                     break;
                 }
@@ -538,7 +588,8 @@ public abstract class MixinTacticalManagerGoal {
             drawRange = Math.max(11.0D, drawRange);
         }
         boolean wantCqb = target != null && target.isAlive()
-                && ((drawRange > 0.0D && distSqr <= drawRange * drawRange && this.unit.getSensing().hasLineOfSight(target))
+                && ((drawRange > 0.0D && distSqr <= drawRange * drawRange
+                        && WeaponClassSupport.hasCombatLineOfSight(this.unit, target))
                 || (primaryDryOrReloading && distSqr <= 16.0D * 16.0D));
 
         double backOff = Math.max(14.0D, Math.max(drawRange + 4.0D,
@@ -767,7 +818,7 @@ public abstract class MixinTacticalManagerGoal {
     // -------------------------------------------------------------------
     @Unique
     private void semcs$syncTeamworkLink() {
-        if ((this.unit.tickCount + this.unit.getId()) % 16 != 5) {
+        if (this.unit.isPassenger() || (this.unit.tickCount + this.unit.getId()) % 24 != 5) {
             return;
         }
         LivingEntity myTarget = this.unit.getTarget();
@@ -782,8 +833,8 @@ public abstract class MixinTacticalManagerGoal {
                 LivingEntity allyTarget = ally.getTarget();
                 if (allyTarget != null && allyTarget.isAlive()
                         && !semcs$isSameTeam(this.unit, allyTarget)
-                        && (ally.getSensing().hasLineOfSight(allyTarget)
-                                || this.unit.getSensing().hasLineOfSight(allyTarget))) {
+                        && (WeaponClassSupport.hasCombatLineOfSight(ally, allyTarget)
+                                || WeaponClassSupport.hasCombatLineOfSight(this.unit, allyTarget))) {
                     LivingEntity picked = semcs$pickEnemyFromSquad(this.unit, allyTarget,
                             semcs$enemySquadMembers(allyTarget));
                     semcs$alertAndAdvance(this.unit, picked);
@@ -794,7 +845,7 @@ public abstract class MixinTacticalManagerGoal {
         }
 
         // Only broadcast a target we currently see so underground/stale targets don't spread.
-        if (!this.unit.getSensing().hasLineOfSight(myTarget)) {
+        if (!WeaponClassSupport.hasCombatLineOfSight(this.unit, myTarget)) {
             return;
         }
 
@@ -816,8 +867,8 @@ public abstract class MixinTacticalManagerGoal {
                 }
                 LivingEntity picked = semcs$pickEnemyFromSquad(ally, myTarget, enemyGroup);
                 semcs$alertAndAdvance(ally, picked);
-            } else if (!ally.getSensing().hasLineOfSight(allyTarget)
-                    && ally.getSensing().hasLineOfSight(myTarget)
+            } else if (!WeaponClassSupport.hasCombatLineOfSight(ally, allyTarget)
+                    && WeaponClassSupport.hasCombatLineOfSight(ally, myTarget)
                     && ally.distanceToSqr(myTarget) <= ally.distanceToSqr(allyTarget) * 1.25D) {
                 ally.setTarget(myTarget);
             }
@@ -833,7 +884,7 @@ public abstract class MixinTacticalManagerGoal {
                         && !UnitRaidDefenseGoal.isRaidActiveFor(pmc)))) {
             return;
         }
-        if (!ally.getSensing().hasLineOfSight(enemy) && !ally.isMovementLockedByManager()) {
+        if (!WeaponClassSupport.hasCombatLineOfSight(ally, enemy) && !ally.isMovementLockedByManager()) {
             ally.setSoldierState(SoldierState.TACTICAL_MOV);
             if (ally.getNavigation().isDone()) {
                 ally.getNavigation().moveTo(enemy, 1.15D);

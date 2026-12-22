@@ -46,13 +46,18 @@ public class UnitSleepGoal extends Goal {
 
     private static final int SCAN_TICKS = 60;
     private static final int BED_RECHECK_TICKS = 10;
+    private static final int STUCK_TIMEOUT_TICKS = 45;
+    private static final long BAD_BED_COOLDOWN_TICKS = 200L;
     private static final double REACH_SQR = 2.8 * 2.8;
 
     private final PmcUnitEntity unit;
+    private final java.util.Map<Long, Long> badBedsUntil = new java.util.HashMap<>();
     private BlockPos bed;
     private int scanTicks = 0;
     private int sleepTicks = 0;
     private int bedRecheck = 0;
+    private int stuckTicks = 0;
+    private double lastApproachDistSq = Double.MAX_VALUE;
 
     public UnitSleepGoal(PmcUnitEntity unit) {
         this.unit = unit;
@@ -81,13 +86,31 @@ public class UnitSleepGoal extends Goal {
                 || UnitRaidDefenseGoal.isRaidActiveFor(this.unit)) {
             return false;
         }
+        if (this.unit.isPassenger() && !UnitNeeds.canDismountForNeeds(this.unit)) {
+            return false;
+        }
         this.bed = findBed();
         return this.bed != null;
     }
 
+    public static boolean canStepOutToBed(PmcUnitEntity unit) {
+        if (!UnitNeeds.appliesTo(unit) || !unit.isAlive()
+                || unit.isSleeping() || unit.getTarget() != null) {
+            return false;
+        }
+        if (UnitNeeds.energy(unit) > UnitNeeds.EXHAUSTED_AT
+                || !UnitNeeds.canSleepNow(unit)
+                || BUSY_ORDERS.contains(unit.getOrder())
+                || UnitRaidDefenseGoal.isRaidActiveFor(unit)
+                || !UnitNeeds.canDismountForNeeds(unit)) {
+            return false;
+        }
+        return findBedFor(unit, null) != null;
+    }
+
     @Override
     public boolean canContinueToUse() {
-        if (!this.unit.isAlive() || this.unit.getTarget() != null
+        if (!this.unit.isAlive() || this.unit.isPassenger() || this.unit.getTarget() != null
                 || BUSY_ORDERS.contains(this.unit.getOrder())
                 || UnitRaidDefenseGoal.isRaidActiveFor(this.unit)
                 || UnitNeeds.energy(this.unit) >= UnitNeeds.WAKE_AT) {
@@ -111,6 +134,12 @@ public class UnitSleepGoal extends Goal {
 
     @Override
     public void start() {
+        this.stuckTicks = 0;
+        this.lastApproachDistSq = Double.MAX_VALUE;
+        if (this.unit.isPassenger()) {
+            this.unit.stopRiding();
+        }
+        UnitNeeds.setOnNeedsBreak(this.unit, true);
         if (this.bed != null) {
             this.unit.getNavigation().moveTo(
                     this.bed.getX() + 0.5, this.bed.getY(), this.bed.getZ() + 0.5, 1.0D);
@@ -119,6 +148,9 @@ public class UnitSleepGoal extends Goal {
 
     @Override
     public void tick() {
+        if (this.unit.tickCount % 40 == 0) {
+            UnitNeeds.setOnNeedsBreak(this.unit, true);
+        }
         if (this.unit.isSleeping()) {
             this.sleepTicks++;
             boolean onCot = this.bed != null
@@ -154,6 +186,10 @@ public class UnitSleepGoal extends Goal {
             // units surface when their shift's rest window closes.
             if (this.unit.tickCount % 40 == 0 && !UnitNeeds.canSleepNow(this.unit)
                     && UnitNeeds.energy(this.unit) >= 10) {
+                int reached = UnitNeeds.energy(this.unit);
+                if (reached < UnitNeeds.WAKE_AT) {
+                    UnitNeeds.onPartialRested(this.unit, reached, onCot);
+                }
                 UnitNeeds.wake(this.unit);
             }
             return;
@@ -175,10 +211,47 @@ public class UnitSleepGoal extends Goal {
             this.unit.getNavigation().stop();
             this.unit.startSleeping(this.bed);
             this.sleepTicks = 0;
-        } else if (this.unit.getNavigation().isDone()) {
-            this.unit.getNavigation().moveTo(
-                    this.bed.getX() + 0.5, this.bed.getY(), this.bed.getZ() + 0.5, 1.0D);
+            this.stuckTicks = 0;
+        } else {
+            if (dist + 0.15D < this.lastApproachDistSq) {
+                this.lastApproachDistSq = dist;
+                this.stuckTicks = 0;
+            } else {
+                this.stuckTicks++;
+            }
+            if (this.unit.getNavigation().isDone()) {
+                if (this.stuckTicks >= STUCK_TIMEOUT_TICKS) {
+                    markBedUnreachable(this.bed);
+                    return;
+                }
+                this.unit.getNavigation().moveTo(
+                        this.bed.getX() + 0.5, this.bed.getY(), this.bed.getZ() + 0.5, 1.0D);
+            } else if (this.stuckTicks >= STUCK_TIMEOUT_TICKS * 2) {
+                markBedUnreachable(this.bed);
+            }
         }
+    }
+
+    private void markBedUnreachable(BlockPos blocked) {
+        if (blocked != null) {
+            this.badBedsUntil.put(blocked.asLong(), this.unit.level().getGameTime() + BAD_BED_COOLDOWN_TICKS);
+        }
+        UnitNeeds.releaseBed(this.unit);
+        this.unit.getNavigation().stop();
+        this.bed = null;
+        this.stuckTicks = 0;
+    }
+
+    private boolean isBedBlocked(long posLong) {
+        Long until = this.badBedsUntil.get(posLong);
+        if (until == null) {
+            return false;
+        }
+        if (this.unit.level().getGameTime() >= until) {
+            this.badBedsUntil.remove(posLong);
+            return false;
+        }
+        return true;
     }
 
     @Override
@@ -187,8 +260,11 @@ public class UnitSleepGoal extends Goal {
             this.unit.stopSleeping();
         }
         UnitNeeds.releaseBed(this.unit);
+        UnitNeeds.setOnNeedsBreak(this.unit, false);
         this.bed = null;
         this.sleepTicks = 0;
+        this.stuckTicks = 0;
+        this.lastApproachDistSq = Double.MAX_VALUE;
     }
 
     // ---- bed search ------------------------------------------------------------
@@ -202,9 +278,6 @@ public class UnitSleepGoal extends Goal {
             return null;
         }
         this.scanTicks = SCAN_TICKS;
-        if (!(this.unit.level() instanceof ServerLevel level)) {
-            return null;
-        }
         long remembered = UnitNeeds.bedPos(this.unit);
         if (remembered != 0) {
             BlockPos pos = BlockPos.of(remembered);
@@ -213,21 +286,26 @@ public class UnitSleepGoal extends Goal {
             }
             UnitNeeds.releaseBed(this.unit);
         }
+        return findBedFor(this.unit, this.badBedsUntil);
+    }
 
-        UUID owner = this.unit.getOwnerUUID();
+    private static BlockPos findBedFor(PmcUnitEntity unit, java.util.Map<Long, Long> badBedsUntil) {
+        if (!(unit.level() instanceof ServerLevel level)) {
+            return null;
+        }
+        UUID owner = unit.getOwnerUUID();
+        if (owner == null) {
+            return null;
+        }
         String dim = level.dimension().location().toString();
         PlayerChunkClaims claims =
                 PlayerChunkClaims.get(level.getServer().overworld());
         int radius = ClassSystemConfig.needsSearchRadius();
-        // Snapshot claimed beds once for the whole search: a competing
-        // claimer only needs to be within a search radius of the CANDIDATE,
-        // so the union area reaches 2x radius out from this unit. Without
-        // this every POI candidate ran its own entity sweep.
-        Set<Long> claimed = claimedBedsNear(level, this.unit.blockPosition(),
-                radius * 2.0D);
-        // Dedicated Barracks Field Cots take priority over villager/player beds.
-        BlockPos cotPos = StockpileSearch.findBlockEntity(this.unit, FieldCotBlockEntity.class,
-                cot -> !claimed.contains(cot.getBlockPos().asLong()));
+        Set<Long> claimed = claimedBedsNear(level, unit, unit.blockPosition(), radius * 2.0D);
+        long now = level.getGameTime();
+        BlockPos cotPos = StockpileSearch.findBlockEntity(unit, FieldCotBlockEntity.class,
+                cot -> !claimed.contains(cot.getBlockPos().asLong())
+                        && !isBedBlockedMap(badBedsUntil, now, cot.getBlockPos().asLong()));
         if (cotPos != null) {
             return cotPos;
         }
@@ -236,14 +314,26 @@ public class UnitSleepGoal extends Goal {
         Predicate<BlockPos> inClaims = p -> claims.isClaimedBy(
                 owner, dim, p.getX() >> 4, p.getZ() >> 4)
                 && level.getBlockState(p).getBlock() instanceof BedBlock
-                && !claimed.contains(p.asLong());
+                && !claimed.contains(p.asLong())
+                && !isBedBlockedMap(badBedsUntil, now, p.asLong());
         return level.getPoiManager()
-                .findAll(isBed, inClaims, this.unit.blockPosition(), radius,
+                .findAll(isBed, inClaims, unit.blockPosition(), radius,
                         PoiManager.Occupancy.HAS_SPACE)
                 .min((a, b) -> Double.compare(
-                        this.unit.distanceToSqr(Vec3.atCenterOf(a)),
-                        this.unit.distanceToSqr(Vec3.atCenterOf(b))))
+                        unit.distanceToSqr(Vec3.atCenterOf(a)),
+                        unit.distanceToSqr(Vec3.atCenterOf(b))))
                 .orElse(null);
+    }
+
+    private static boolean isBedBlockedMap(java.util.Map<Long, Long> badBedsUntil, long now, long posLong) {
+        if (badBedsUntil == null) return false;
+        Long until = badBedsUntil.get(posLong);
+        if (until == null) return false;
+        if (now >= until) {
+            badBedsUntil.remove(posLong);
+            return false;
+        }
+        return true;
     }
 
     // A bed counts only if the block still exists, it sits in a chunk the
@@ -262,7 +352,8 @@ public class UnitSleepGoal extends Goal {
                 .isClaimedBy(owner, dim, pos.getX() >> 4, pos.getZ() >> 4)) {
             return false;
         }
-        return !claimedBedsNear(level, pos, ClassSystemConfig.needsSearchRadius())
+        return !isBedBlocked(pos.asLong())
+                && !claimedBedsNear(level, this.unit, pos, ClassSystemConfig.needsSearchRadius())
                 .contains(pos.asLong());
     }
 
@@ -270,12 +361,12 @@ public class UnitSleepGoal extends Goal {
     // The scan centers on the bed, not the searcher - the competing
     // claimer is whoever is within reach of the bunk, and the old
     // unit-centered box could miss a claimer standing far from this unit.
-    private Set<Long> claimedBedsNear(ServerLevel level, BlockPos center,
+    private static Set<Long> claimedBedsNear(ServerLevel level, PmcUnitEntity self, BlockPos center,
             double radius) {
         Set<Long> claimed = new HashSet<>();
         for (PmcUnitEntity other : level.getEntitiesOfClass(PmcUnitEntity.class,
                 new AABB(center).inflate(radius))) {
-            if (other != this.unit) {
+            if (other != self) {
                 long bp = UnitNeeds.bedPos(other);
                 if (bp != 0) {
                     claimed.add(bp);

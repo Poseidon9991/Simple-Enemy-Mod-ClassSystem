@@ -391,10 +391,13 @@ public final class RaidAirdropService {
         float plateRoll = rand.nextFloat();
         if (plateRoll < (massiveRaid ? 0.45F : (heavyRaid ? 0.30F : 0.20F))) {
             loot.add(new ItemStack(SemcsRegistries.ARMOR_PLATE_T5.get(), 1));
+            loot.add(new ItemStack(SemcsRegistries.HELMET_PLATE_T5.get(), 1));
         } else if (heavyRaid || plateRoll < 0.75F) {
             loot.add(new ItemStack(SemcsRegistries.ARMOR_PLATE_T4.get(), heavyRaid && rand.nextBoolean() ? 2 : 1));
+            loot.add(new ItemStack(SemcsRegistries.HELMET_PLATE_T4.get(), 1));
         } else {
             loot.add(new ItemStack(SemcsRegistries.ARMOR_PLATE_T3.get(), 1 + rand.nextInt(2)));
+            loot.add(new ItemStack(SemcsRegistries.HELMET_PLATE_T3.get(), 1));
         }
         loot.add(new ItemStack(Items.EMERALD, (heavyRaid ? 12 : 8) + rand.nextInt(9)));
         loot.add(new ItemStack(Items.EXPERIENCE_BOTTLE, (heavyRaid ? 8 : 5) + rand.nextInt(7)));

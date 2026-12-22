@@ -6,10 +6,14 @@ import com.poseidon.sem_classsystem.entity.ai.UnitChunkDutyGoal;
 import com.poseidon.sem_classsystem.faction.UnitClass;
 import com.poseidon.sem_classsystem.faction.WeaponClass;
 import com.poseidon.sem_classsystem.map.UnitMarker;
+import com.poseidon.sem_classsystem.map.VehicleCatalogEntry;
+import com.poseidon.sem_classsystem.map.VehicleMarker;
 import com.poseidon.sem_classsystem.network.PacketAssignDuty;
 import com.poseidon.sem_classsystem.network.PacketClaimChunk;
 import com.poseidon.sem_classsystem.network.PacketReturnToPost;
+import com.poseidon.sem_classsystem.network.PacketSbwOrder;
 import com.poseidon.sem_classsystem.network.PacketTeleportUnits;
+import com.poseidon.sem_classsystem.network.PacketUpdateVehiclePool;
 import com.poseidon.sem_classsystem.network.SemcsNetwork;
 import com.poseidon.sem_classsystem.registry.SemcsRegistries;
 import net.minecraft.Util;
@@ -45,37 +49,40 @@ import java.util.UUID;
 //   4. INTEL  - Force readiness metrics, class breakdown, SIGINT perimeter banner, and KIA log
 public class TabletScreen extends Screen {
 
-    private enum App {SQUAD, RADAR, DEPLOY, INTEL}
+    private enum App {SQUAD, RADAR, DEPLOY, INTEL, POOLS}
 
     private enum SortField {NAME, CLASS, HP, AMMO, SUPPLY, STATUS}
 
-    private enum FilterMode {ALL, CRIT, MAGE, DUTY, FOLLOW}
+    private enum FilterMode {ALL, CRIT, NEEDS, MAGE, DUTY, FOLLOW}
 
     private static final int ROW_H = 16;
     private static final int RADAR_RADIUS_CHUNKS = 5; // 11x11 chunk grid = 176x176 blocks
 
-    // Hardware chassis + OLED tactical palette
-    private static final int COL_BACKDROP = 0xAA050705;
-    private static final int COL_BEZEL_OUTER = 0xFF282E20;
-    private static final int COL_BEZEL_INNER = 0xFF1A1F15;
-    private static final int COL_BEZEL_EDGE = 0xFF454E34;
-    private static final int COL_SCREEN_BG = 0xFF0B0F0A;
-    private static final int COL_PANEL = 0xFF10160E;
-    private static final int COL_PANEL_ALT = 0xFF151D12;
-    private static final int COL_PANEL_DARK = 0xFF080B07;
-    private static final int COL_BORDER = 0xFF2E3824;
-    private static final int COL_ACCENT = 0xFFE0B458;
-    private static final int COL_ACCENT_HI = 0xFFF7D688;
-    private static final int COL_ACCENT_DIM = 0xFF7D8566;
-    private static final int COL_TEXT = 0xFFEAF0DE;
-    private static final int COL_SUB = 0xFF9EA889;
-    private static final int COL_MUTED = 0xFF535D45;
-    private static final int COL_HOVER = 0xFF1F2B1A;
-    private static final int COL_SEL = 0xFF28351C;
-    private static final int COL_OK = 0xFF4CD97B;
-    private static final int COL_WARN = 0xFFF0AD4E;
-    private static final int COL_BAD = 0xFFE05248;
-    private static final int COL_CYAN = 0xFF47D8E8;
+    // FieldOS modern tactical glass palette
+    private static final int COL_BACKDROP = 0xAA030712;
+    private static final int COL_BEZEL_OUTER = 0xFF141B29;
+    private static final int COL_BEZEL_INNER = 0xFF0C121D;
+    private static final int COL_BEZEL_EDGE = 0xFF283652;
+    private static final int COL_SCREEN_BG = 0xFF091326;
+    private static final int COL_PANEL = 0xCC0F1A2E;
+    private static final int COL_PANEL_ALT = 0xDE162540;
+    private static final int COL_PANEL_DARK = 0xFF080F1E;
+    private static final int COL_BORDER = 0xFF263859;
+    private static final int COL_ACCENT = 0xFF38BDF8;
+    private static final int COL_ACCENT_HI = 0xFF7DD3FC;
+    private static final int COL_ACCENT_DIM = 0xFF7A91B8;
+    private static final int COL_TEXT = 0xFFF1F5F9;
+    private static final int COL_SUB = 0xFF94A3B8;
+    private static final int COL_MUTED = 0xFF526480;
+    private static final int COL_HOVER = 0xFF1B2E4E;
+    private static final int COL_SEL = 0xFF183659;
+    private static final int COL_OK = 0xFF22C55E;
+    private static final int COL_WARN = 0xFFF59E0B;
+    private static final int COL_BAD = 0xFFEF4444;
+    private static final int COL_CYAN = 0xFF38BDF8;
+    private static final int COL_EMERALD = 0xFF10B981;
+    private static final int COL_VIOLET = 0xFFA855F7;
+    private static final int COL_ROSE = 0xFFF43F5E;
 
     private App openApp = App.SQUAD;
     private int scroll = 0;
@@ -95,6 +102,19 @@ public class TabletScreen extends Screen {
     private int radarChunkZ = 0;
     private int radarPanChunkX = 0;
     private int radarPanChunkZ = 0;
+    private int deploySubTab = 0; // 0 = Waypoints, 1 = Parking Lots
+    private int poolMode = 0; // 0 = Spawn Pools, 1 = Role Lists
+    private String selectedPoolKey = "RU_GROUND";
+    private String selectedRoleKey = "TANK";
+    private boolean poolFilterMatch = true;
+    private String poolQuery = "";
+    private int poolLeftScroll = 0, poolRightScroll = 0;
+    private int poolLeftTop = 0, poolLeftH = 0, maxPoolLeftScroll = 0;
+    private int poolRightTop = 0, poolRightH = 0, maxPoolRightScroll = 0;
+    @Nullable
+    private VehicleCatalogEntry hoveredCatalog = null;
+    @Nullable
+    private BlockPos selectedRadarDepot = null;
 
     private long lastFrameMs = Util.getMillis();
     private float tabAnim = 1.0F;
@@ -120,12 +140,15 @@ public class TabletScreen extends Screen {
 
     private final List<ClickBox> clickBoxes = new ArrayList<>();
     private final List<int[]> radarDots = new ArrayList<>(); // {px, py, radius, entityId, isHostile}
+    private final List<int[]> radarDepots = new ArrayList<>(); // {px, py, x, y, z}
     private int[] searchBoxRect = null;
     private int[] searchClearRect = null;
 
     private List<com.poseidon.sem_classsystem.client.xaero.SemcsWaypoints.WaypointEntry> waypoints = List.of();
     @Nullable
     private UnitMarker hoveredUnit = null;
+    @Nullable
+    private BlockPos hoveredDepot = null;
 
     public TabletScreen() {
         super(Component.literal("FIELD-LINK C2"));
@@ -180,8 +203,11 @@ public class TabletScreen extends Screen {
     public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         updateAnimations();
         this.hoveredUnit = null;
+        this.hoveredDepot = null;
+        this.hoveredCatalog = null;
         this.clickBoxes.clear();
         this.radarDots.clear();
+        this.radarDepots.clear();
         this.searchBoxRect = null;
         this.searchClearRect = null;
 
@@ -194,106 +220,282 @@ public class TabletScreen extends Screen {
         int tabX = (this.width - tabletW) / 2;
         int tabY = (this.height - tabletH) / 2;
 
-        // Outer hardware shadow + anodized olive bezel
-        g.fill(tabX + 4, tabY + 4, tabX + tabletW + 4, tabY + tabletH + 4, 0x88000000);
+        // Outer titanium shadow + chamfered slate bezel
+        g.fill(tabX + 4, tabY + 4, tabX + tabletW + 4, tabY + tabletH + 4, 0x99000000);
         g.fill(tabX, tabY, tabX + tabletW, tabY + tabletH, COL_BEZEL_OUTER);
         g.fill(tabX + 1, tabY + 1, tabX + tabletW - 1, tabY + tabletH - 1, COL_BEZEL_EDGE);
         g.fill(tabX + 2, tabY + 2, tabX + tabletW - 2, tabY + tabletH - 2, COL_BEZEL_INNER);
 
-        // Corner chassis screws
+        // Corner metallic accent bolts + right-edge power rocker
         for (int sx : new int[]{tabX + 4, tabX + tabletW - 6}) {
             for (int sy : new int[]{tabY + 4, tabY + tabletH - 6}) {
-                g.fill(sx, sy, sx + 2, sy + 2, 0xFF6B7356);
+                g.fill(sx, sy, sx + 2, sy + 2, 0xFF4B5E82);
             }
         }
+        g.fill(tabX + tabletW, tabY + 34, tabX + tabletW + 2, tabY + 52, 0xFF334361);
+        g.fill(tabX + tabletW, tabY + 58, tabX + tabletW + 2, tabY + 72, COL_CYAN);
+
         // Top hardware camera/sensor bar + status LEDs
         int camX = tabX + tabletW / 2 - 14;
-        g.fill(camX, tabY + 3, camX + 28, tabY + 6, 0xFF0A0D08);
+        g.fill(camX, tabY + 3, camX + 28, tabY + 6, 0xFF060A12);
         g.fill(camX + 12, tabY + 4, camX + 16, tabY + 5, COL_CYAN);
-        g.fill(tabX + 14, tabY + 4, tabX + 18, tabY + 6, COL_OK);
+        g.fill(tabX + 14, tabY + 4, tabX + 18, tabY + 6, COL_EMERALD);
         g.fill(tabX + 21, tabY + 4, tabX + 25, tabY + 6,
-                UnitMarkerStore.raidPing(currentDim(), currentGameTime()) != null ? COL_BAD : COL_ACCENT);
+                UnitMarkerStore.raidPing(currentDim(), currentGameTime()) != null ? COL_BAD : appColor(this.openApp));
 
-        // Inner recessed OLED screen
+        // Inner FieldOS display + gradient wallpaper
         this.scrX = tabX + 8;
         this.scrY = tabY + 9;
         this.scrW = tabletW - 16;
         this.scrH = tabletH - 16;
-        g.fill(this.scrX - 1, this.scrY - 1, this.scrX + this.scrW + 1, this.scrY + this.scrH + 1, 0xFF040604);
-        g.fill(this.scrX, this.scrY, this.scrX + this.scrW, this.scrY + this.scrH, COL_SCREEN_BG);
+        g.fill(this.scrX - 1, this.scrY - 1, this.scrX + this.scrW + 1, this.scrY + this.scrH + 1, 0xFF050811);
+        renderOsWallpaper(g);
 
         renderTopHeaderBar(g, mouseX, mouseY);
 
         this.contentX = this.scrX + 6;
-        this.contentY = this.scrY + 25;
+        this.contentY = this.scrY + 22;
         this.contentW = this.scrW - 12;
-        this.contentH = this.scrH - 31;
+        this.contentH = this.scrH - 49;
 
         switch (this.openApp) {
             case SQUAD -> renderSquadApp(g, mouseX, mouseY);
             case RADAR -> renderRadarApp(g, mouseX, mouseY);
             case DEPLOY -> renderDeployApp(g, mouseX, mouseY);
             case INTEL -> renderIntelApp(g, mouseX, mouseY);
+            case POOLS -> renderPoolsApp(g, mouseX, mouseY);
         }
+
+        renderBottomDock(g, mouseX, mouseY);
 
         if (this.hoveredUnit != null) {
             renderUnitTooltip(g, this.hoveredUnit, mouseX, mouseY);
+        } else if (this.hoveredCatalog != null) {
+            String ov = UnitMarkerStore.worldRoleOverrideOf(this.hoveredCatalog.id());
+            List<Component> tip = List.of(
+                    Component.literal(this.hoveredCatalog.name()).withStyle(net.minecraft.ChatFormatting.GOLD),
+                    Component.literal(this.hoveredCatalog.id()).withStyle(net.minecraft.ChatFormatting.GRAY),
+                    Component.literal("Category: " + this.hoveredCatalog.category()
+                            + "  •  Role: " + (ov != null ? ov + " (Override)" : this.hoveredCatalog.autoRole()))
+                            .withStyle(ov != null ? net.minecraft.ChatFormatting.AQUA : net.minecraft.ChatFormatting.GREEN));
+            g.renderTooltip(this.font, tip, Optional.empty(), mouseX, mouseY);
+        } else if (this.hoveredDepot != null) {
+            VehicleMarker occ = depotOccupant(this.hoveredDepot, currentDim());
+            List<Component> tip = List.of(
+                    Component.literal("Vehicle Depot / Parking Lot")
+                            .withStyle(occ != null ? net.minecraft.ChatFormatting.GOLD : net.minecraft.ChatFormatting.GREEN),
+                    Component.literal("[" + this.hoveredDepot.getX() + ", " + this.hoveredDepot.getY()
+                            + ", " + this.hoveredDepot.getZ() + "]").withStyle(net.minecraft.ChatFormatting.GRAY),
+                    Component.literal(occ != null
+                            ? "Status: OCCUPIED (" + occ.label() + ")"
+                            : "Status: FREE — click to target lot")
+                            .withStyle(occ != null ? net.minecraft.ChatFormatting.YELLOW : net.minecraft.ChatFormatting.AQUA));
+            g.renderTooltip(this.font, tip, Optional.empty(), mouseX, mouseY);
         }
 
         super.render(g, mouseX, mouseY, partialTick);
     }
 
+    private void renderOsWallpaper(GuiGraphics g) {
+        int activeAccent = appColor(this.openApp);
+        int bottomGlow = blendColor(0xFF15294A, activeAccent, 0.14F);
+        g.fillGradient(this.scrX, this.scrY, this.scrX + this.scrW, this.scrY + this.scrH,
+                0xFF091326, bottomGlow);
+        // Subtle geometric OS mesh lines
+        for (int gx = this.scrX + 24; gx < this.scrX + this.scrW; gx += 28) {
+            g.fill(gx, this.scrY, gx + 1, this.scrY + this.scrH, 0x08FFFFFF);
+        }
+        for (int gy = this.scrY + 24; gy < this.scrY + this.scrH; gy += 28) {
+            g.fill(this.scrX, gy, this.scrX + this.scrW, gy + 1, 0x08FFFFFF);
+        }
+        // Soft top-edge aurora glow matching active app
+        g.fillGradient(this.scrX, this.scrY + 18, this.scrX + this.scrW, this.scrY + 58,
+                withAlpha(activeAccent, 0x22), withAlpha(activeAccent, 0x00));
+    }
+
     private void renderTopHeaderBar(GuiGraphics g, int mouseX, int mouseY) {
         int y = this.scrY;
-        g.fill(this.scrX, y, this.scrX + this.scrW, y + 21, 0xFF0F140B);
-        g.fill(this.scrX, y + 21, this.scrX + this.scrW, y + 22, COL_BORDER);
+        int accent = appColor(this.openApp);
+        g.fill(this.scrX, y, this.scrX + this.scrW, y + 18, 0xE0070E1C);
+        g.fill(this.scrX, y + 18, this.scrX + this.scrW, y + 19, withAlpha(accent, 0x99));
 
-        String brand = "FIELD-LINK";
-        g.drawString(this.font, brand, this.scrX + 7, y + 7, COL_ACCENT_HI, false);
+        // 2x2 colorful OS window emblem
+        int ox = this.scrX + 6;
+        int oy = y + 5;
+        g.fill(ox, oy, ox + 3, oy + 3, COL_CYAN);
+        g.fill(ox + 4, oy, ox + 7, oy + 3, COL_EMERALD);
+        g.fill(ox, oy + 4, ox + 3, oy + 7, COL_WARN);
+        g.fill(ox + 4, oy + 4, ox + 7, oy + 7, COL_ROSE);
 
-        int tabX = this.scrX + 10 + this.font.width(brand) + 6;
-        String[] labels = {"1 SQUAD", "2 RADAR", "3 DEPLOY", "4 INTEL"};
-        App[] apps = App.values();
-        for (int i = 0; i < apps.length; i++) {
-            final App app = apps[i];
-            int tw = this.font.width(labels[i]) + 12;
-            boolean active = this.openApp == app;
-            boolean hover = mouseX >= tabX && mouseX < tabX + tw && mouseY >= y + 2 && mouseY < y + 20;
-            int bg = active ? 0xFF243018 : (hover ? 0xFF182110 : 0xFF0B0F08);
-            g.fill(tabX, y + 2, tabX + tw, y + 20, bg);
-            g.fill(tabX, y + 18, tabX + tw, y + 20, active ? COL_ACCENT_HI : COL_BORDER);
-            g.drawCenteredString(this.font, labels[i], tabX + tw / 2, y + 7,
-                    active ? COL_ACCENT_HI : (hover ? COL_TEXT : COL_SUB));
-            addClick(tabX, y + 2, tw, 18, () -> switchApp(app));
-            tabX += tw + 3;
-        }
+        String brand = "FieldOS";
+        int bx = ox + 11;
+        g.drawString(this.font, brand, bx, y + 5, COL_TEXT, false);
 
-        // Right-aligned toast + world clock + close button
+        // Active app pill badge
+        String appName = appTitle(this.openApp);
+        int px = bx + this.font.width(brand) + 6;
+        int pw = this.font.width(appName) + 10;
+        g.fill(px, y + 3, px + pw, y + 15, withAlpha(accent, 0x36));
+        g.fill(px, y + 3, px + 2, y + 15, accent);
+        g.drawString(this.font, appName, px + 5, y + 5, accent, false);
+        int leftEnd = px + pw + 6;
+
+        // Right OS system tray: Close button -> Battery -> Signal -> Units Online -> Day + Clock
         int closeX = this.scrX + this.scrW - 18;
-        boolean closeHov = mouseX >= closeX && mouseX < closeX + 14 && mouseY >= y + 4 && mouseY < y + 18;
-        g.fill(closeX, y + 4, closeX + 14, y + 18, closeHov ? 0xFFB8382E : 0xFF6B241E);
-        g.drawCenteredString(this.font, "X", closeX + 7, y + 7, 0xFFFFFFFF);
-        addClick(closeX, y + 4, 14, 14, () -> Minecraft.getInstance().setScreen(null));
+        boolean closeHov = mouseX >= closeX && mouseX < closeX + 13 && mouseY >= y + 3 && mouseY < y + 15;
+        g.fill(closeX, y + 3, closeX + 13, y + 15, closeHov ? 0xFFF87171 : 0xFFDC2626);
+        g.drawCenteredString(this.font, "x", closeX + 6, y + 5, 0xFFFFFFFF);
+        addClick(closeX, y + 3, 13, 12, () -> Minecraft.getInstance().setScreen(null));
+
+        // Mini battery icon
+        int batX = closeX - 18;
+        g.fill(batX, y + 5, batX + 11, y + 13, COL_BORDER);
+        g.fill(batX + 1, y + 6, batX + 10, y + 12, COL_PANEL_DARK);
+        g.fill(batX + 11, y + 7, batX + 13, y + 11, COL_SUB);
+        g.fill(batX + 2, y + 7, batX + 9, y + 11, COL_OK);
+
+        // 4-bar signal strength meter
+        int sigX = batX - 14;
+        for (int b = 0; b < 4; b++) {
+            int bh = 2 + b * 2;
+            g.fill(sigX + b * 3, y + 13 - bh, sigX + b * 3 + 2, y + 13, b < 3 ? COL_EMERALD : COL_CYAN);
+        }
 
         Minecraft mc = Minecraft.getInstance();
         String clock = "";
         if (mc.level != null) {
+            long day = mc.level.getDayTime() / 24000L + 1L;
             long t = (mc.level.getDayTime() + 6000L) % 24000L;
-            clock = String.format("%02d:%02d", t / 1000, (t % 1000) * 60 / 1000);
+            clock = String.format("D%d %02d:%02d", day, t / 1000, (t % 1000) * 60 / 1000);
         }
         int clockW = this.font.width(clock);
-        int clockX = closeX - 8 - clockW;
-        g.drawString(this.font, clock, clockX, y + 7, COL_SUB, false);
+        int clockX = sigX - 7 - clockW;
+        g.drawString(this.font, clock, clockX, y + 5, COL_SUB, false);
+
+        int ownCount = ownedUnits().size();
+        String uBadge = ownCount + " ON";
+        int ubW = this.font.width(uBadge) + 8;
+        int ubX = clockX - 6 - ubW;
+        int rightStart = clockX;
+        if (ubX >= leftEnd + 4) {
+            g.fill(ubX, y + 3, ubX + ubW, y + 15, 0xFF13243B);
+            g.fill(ubX, y + 14, ubX + ubW, y + 15, COL_EMERALD);
+            g.drawCenteredString(this.font, uBadge, ubX + ubW / 2, y + 5, COL_EMERALD);
+            rightStart = ubX;
+        }
 
         if (Util.getMillis() < this.feedbackUntilMs && !this.feedbackText.isEmpty()) {
-            int maxFw = Math.max(40, clockX - tabX - 10);
+            int maxFw = Math.max(32, rightStart - leftEnd - 8);
             String clipped = this.font.plainSubstrByWidth(this.feedbackText, maxFw);
             int fw = this.font.width(clipped) + 8;
-            int fx = clockX - 6 - fw;
-            if (fx >= tabX + 2) {
-                g.fill(fx, y + 3, fx + fw, y + 18, 0xFF131A0F);
-                g.fill(fx, y + 17, fx + fw, y + 18, this.feedbackColor);
-                g.drawString(this.font, clipped, fx + 4, y + 7, this.feedbackColor, false);
+            int fx = rightStart - 6 - fw;
+            if (fx >= leftEnd + 2) {
+                g.fill(fx, y + 3, fx + fw, y + 15, 0xEE0D192E);
+                g.fill(fx, y + 14, fx + fw, y + 15, this.feedbackColor);
+                g.drawString(this.font, clipped, fx + 4, y + 5, this.feedbackColor, false);
+            }
+        }
+    }
+
+    private void renderBottomDock(GuiGraphics g, int mouseX, int mouseY) {
+        boolean sbwLoaded = com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded();
+        List<App> visibleApps = new ArrayList<>(5);
+        for (App app : App.values()) {
+            if (app == App.POOLS && !sbwLoaded) continue;
+            visibleApps.add(app);
+        }
+        int count = visibleApps.size();
+        int tileW = Math.min(72, Math.max(52, (this.scrW - 36) / Math.max(1, count)));
+        int gap = 4;
+        int dockInnerW = count * tileW + (count - 1) * gap;
+        int dockW = dockInnerW + 14;
+        int dockH = 22;
+        int dockX = this.scrX + (this.scrW - dockW) / 2;
+        int dockY = this.scrY + this.scrH - dockH - 2;
+
+        // Dock shadow + frosted glass pill capsule
+        g.fill(dockX + 2, dockY + 2, dockX + dockW + 2, dockY + dockH + 2, 0x66000000);
+        g.fill(dockX + 1, dockY, dockX + dockW - 1, dockY + dockH, 0xD80A1222);
+        g.fill(dockX, dockY + 1, dockX + dockW, dockY + dockH - 1, 0xD80A1222);
+        g.fill(dockX + 2, dockY, dockX + dockW - 2, dockY + 1, 0x44FFFFFF);
+        g.fill(dockX + 2, dockY + dockH - 1, dockX + dockW - 2, dockY + dockH, 0x55263859);
+
+        int bx = dockX + 7;
+        for (App app : visibleApps) {
+            boolean active = this.openApp == app;
+            boolean hover = mouseX >= bx && mouseX < bx + tileW && mouseY >= dockY + 2 && mouseY < dockY + dockH - 2;
+            int col = appColor(app);
+            int bg = active ? withAlpha(col, 0x42) : (hover ? withAlpha(col, 0x24) : 0x4416233B);
+            g.fill(bx, dockY + 2, bx + tileW, dockY + dockH - 2, bg);
+            if (active) {
+                g.fill(bx + 2, dockY + dockH - 3, bx + tileW - 2, dockY + dockH - 1, col);
+            } else if (hover) {
+                g.fill(bx + 2, dockY + dockH - 3, bx + tileW - 2, dockY + dockH - 2, withAlpha(col, 0x99));
+            }
+            String lbl = appTitle(app);
+            int textW = this.font.width(lbl);
+            int totalW = 10 + textW;
+            int startX = bx + (tileW - totalW) / 2;
+            drawAppIcon(g, app, startX, dockY + 7, active || hover ? col : withAlpha(col, 0xBB));
+            g.drawString(this.font, lbl, startX + 11, dockY + 7,
+                    active ? 0xFFFFFFFF : (hover ? COL_TEXT : COL_SUB), false);
+            addClick(bx, dockY + 2, tileW, dockH - 4, () -> switchApp(app));
+            bx += tileW + gap;
+        }
+    }
+
+    private static int appColor(App app) {
+        return switch (app) {
+            case SQUAD -> COL_EMERALD;
+            case RADAR -> COL_CYAN;
+            case DEPLOY -> COL_WARN;
+            case INTEL -> COL_VIOLET;
+            case POOLS -> COL_ROSE;
+        };
+    }
+
+    private static String appTitle(App app) {
+        return switch (app) {
+            case SQUAD -> "SQUAD";
+            case RADAR -> "RADAR";
+            case DEPLOY -> "DEPLOY";
+            case INTEL -> "INTEL";
+            case POOLS -> "POOLS";
+        };
+    }
+
+    private static void drawAppIcon(GuiGraphics g, App app, int x, int y, int c) {
+        switch (app) {
+            case SQUAD -> {
+                g.fill(x + 1, y + 1, x + 4, y + 3, c);
+                g.fill(x, y + 4, x + 5, y + 7, c);
+                g.fill(x + 5, y + 2, x + 7, y + 4, withAlpha(c, 0xBB));
+                g.fill(x + 5, y + 5, x + 8, y + 7, withAlpha(c, 0xBB));
+            }
+            case RADAR -> {
+                g.fill(x + 2, y, x + 6, y + 1, c);
+                g.fill(x + 2, y + 7, x + 6, y + 8, c);
+                g.fill(x, y + 2, x + 1, y + 6, c);
+                g.fill(x + 7, y + 2, x + 8, y + 6, c);
+                g.fill(x + 3, y + 3, x + 5, y + 5, 0xFFFFFFFF);
+            }
+            case DEPLOY -> {
+                g.fill(x + 2, y, x + 6, y + 4, c);
+                g.fill(x + 3, y + 1, x + 5, y + 3, 0xFFFFFFFF);
+                g.fill(x + 3, y + 4, x + 5, y + 6, c);
+                g.fill(x + 2, y + 7, x + 6, y + 8, withAlpha(c, 0x99));
+            }
+            case INTEL -> {
+                g.fill(x + 1, y + 5, x + 2, y + 7, c);
+                g.fill(x + 3, y + 3, x + 5, y + 7, c);
+                g.fill(x + 6, y + 1, x + 7, y + 7, c);
+            }
+            case POOLS -> {
+                g.fill(x, y + 3, x + 8, y + 6, c);
+                g.fill(x + 2, y + 1, x + 6, y + 3, c);
+                g.fill(x + 5, y + 1, x + 8, y + 2, 0xFFFFFFFF);
+                g.fill(x + 1, y + 6, x + 3, y + 7, withAlpha(c, 0xAA));
+                g.fill(x + 5, y + 6, x + 7, y + 7, withAlpha(c, 0xAA));
             }
         }
     }
@@ -311,7 +513,7 @@ public class TabletScreen extends Screen {
         int bottomBarH = 20;
 
         // 1. Search + Filter Toolbar
-        int searchW = Math.min(145, Math.max(76, lw / 3));
+        int searchW = Math.min(118, Math.max(62, lw / 4));
         boolean sHov = mouseX >= lx && mouseX < lx + searchW && mouseY >= ly && mouseY < ly + 14;
         g.fill(lx, ly, lx + searchW, ly + 14, COL_PANEL_DARK);
         g.fill(lx, ly + 13, lx + searchW, ly + 14,
@@ -330,19 +532,23 @@ public class TabletScreen extends Screen {
         }
 
         int fx = lx + searchW + 6;
-        String[] fLabels = {"ALL", "CRIT", "MAGES", "DUTY", "FOLLOW"};
+        String[] fLabels = lw < 360
+                ? new String[]{"ALL", "CRIT", "NEED", "MAGE", "DUTY", "FLW"}
+                : new String[]{"ALL", "CRIT", "NEEDS", "MAGES", "DUTY", "FOLLOW"};
         FilterMode[] fModes = FilterMode.values();
         for (int i = 0; i < fModes.length; i++) {
             final FilterMode fm = fModes[i];
-            int pw = this.font.width(fLabels[i]) + 8;
+            int pw = this.font.width(fLabels[i]) + 7;
             if (fx + pw > lx + lw) {
                 break;
             }
             boolean fAct = this.filterMode == fm;
             boolean fHov = mouseX >= fx && mouseX < fx + pw && mouseY >= ly && mouseY < ly + 14;
             int fBg = fAct
-                    ? (fm == FilterMode.CRIT ? 0xFF6E241E : (fm == FilterMode.MAGE ? 0xFF1B4554 : 0xFF2D3C1C))
-                    : (fHov ? 0xFF1F2916 : COL_PANEL);
+                    ? (fm == FilterMode.CRIT ? 0xFF7F1D1D
+                            : (fm == FilterMode.NEEDS ? 0xFF78350F
+                            : (fm == FilterMode.MAGE ? 0xFF0E7490 : 0xFF1D4ED8)))
+                    : (fHov ? COL_HOVER : COL_PANEL);
             g.fill(fx, ly, fx + pw, ly + 14, fBg);
             g.fill(fx, ly + 13, fx + pw, ly + 14, fAct ? COL_ACCENT_HI : COL_BORDER);
             g.drawCenteredString(this.font, fLabels[i], fx + pw / 2, ly + 3,
@@ -354,6 +560,9 @@ public class TabletScreen extends Screen {
             fx += pw + 3;
         }
         ly += 17;
+
+        // 1b. Needs Summary Bar (only shown when [needs].enabled telemetry is active)
+        ly = renderNeedsSummaryBar(g, mouseX, mouseY, lx, ly, lw);
 
         // 2. Column Headers
         boolean compact = lw < 330;
@@ -420,9 +629,13 @@ public class TabletScreen extends Screen {
                     g.fill(colCheck + 2, ry + 6, colCheck + 6, ry + 10, COL_ACCENT_HI);
                 }
 
-                // Mage airborne badge or Callsign
+                // Mage / Urgent-Needs prefix + Callsign
                 ClientTanyaState.Entry ts = ClientTanyaState.get(m.entityId());
                 String prefix = (ts != null && ts.flying) ? "[AIR] " : "";
+                if (m.hunger() >= 0 && compact) {
+                    if (m.hunger() <= 0) prefix += "[STRV] ";
+                    else if (m.morale() < 30) prefix += "[SHK] ";
+                }
                 String name = prefix
                         + (m.rankTitle().isEmpty() ? "" : m.rankTitle() + " ")
                         + (m.name().isEmpty() ? "Unit #" + m.entityId() : m.name());
@@ -482,6 +695,7 @@ public class TabletScreen extends Screen {
         g.drawString(this.font, this.font.plainSubstrByWidth(full, pw - 8), px + 6, py + 1, COL_ACCENT_HI, false);
         String sub = classLabel(target)
                 + (target.squad().isEmpty() ? "" : "  [" + target.squad() + "]")
+                + (target.sbwBadge().isEmpty() ? "" : "  [" + target.sbwBadge() + "]")
                 + "  •  " + statusLabel(target);
         g.drawString(this.font, this.font.plainSubstrByWidth(sub, pw - 8), px + 6, py + 12, COL_SUB, false);
         py += 26;
@@ -510,29 +724,37 @@ public class TabletScreen extends Screen {
         g.drawString(this.font, kitTxt, px + pw - this.font.width(kitTxt), py, COL_SUB, false);
         py += 12;
 
-        // Needs bars if enabled
-        if (target.hunger() >= 0) {
-            drawLabeledBar(g, px, py, pw, "FOOD", target.hunger() + "/20", target.hunger() / 20.0F, COL_ACCENT);
+        // Reserve bottom space for quick action buttons so they NEVER disappear on compact screens
+        boolean sbwLoaded = com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded();
+        int actY = y + h - (sbwLoaded ? 60 : 40);
+
+        // Needs bars if enabled and space allows above action buttons
+        if (target.hunger() >= 0 && py + 40 <= actY) {
+            int fCol = target.hunger() <= 2 ? COL_BAD : (target.hunger() <= 6 ? COL_WARN : COL_ACCENT);
+            int eCol = target.energy() <= 1 ? COL_BAD : (target.energy() <= 3 ? COL_WARN : COL_CYAN);
+            int mCol = target.morale() < 30 ? COL_BAD : (target.morale() < 55 ? COL_WARN
+                    : (target.morale() >= 85 ? 0xFF55FFEE : COL_OK));
+            String morlTag = target.morale() + "%" + (target.morale() >= 85 ? " (+AIM)" : "");
+            drawLabeledBar(g, px, py, pw, "FOOD", target.hunger() + "/20", target.hunger() / 20.0F, fCol);
+            py += 13;
+            drawLabeledBar(g, px, py, pw, "ENGY", target.energy() + "/20", target.energy() / 20.0F, eCol);
+            py += 13;
+            drawLabeledBar(g, px, py, pw, "MORL", morlTag, target.morale() / 100.0F, mCol);
             py += 14;
-            drawLabeledBar(g, px, py, pw, "ENGY", target.energy() + "/20", target.energy() / 20.0F, COL_CYAN);
-            py += 14;
-            drawLabeledBar(g, px, py, pw, "MORL", target.morale() + "%", target.morale() / 100.0F, COL_OK);
-            py += 15;
         }
 
-        // Type-95 Aerial Mage telemetry if present
+        // Type-95 Aerial Mage telemetry if present and space allows
         ClientTanyaState.Entry ts = ClientTanyaState.get(target.entityId());
-        if (ts != null) {
+        if (ts != null && py + 14 <= actY) {
             float manaFrac = (float) ts.manaTicks / Math.max(1, ts.maxManaTicks);
             String stateTag = ts.flying ? "FLYING" : (ts.barrierActive ? "BARRIER ON" : "MAGE READY");
             drawLabeledBar(g, px, py, pw, "MANA", stateTag + " " + Math.round(manaFrac * 100) + "%",
                     manaFrac, COL_CYAN);
-            py += 16;
+            py += 15;
         }
 
-        // Quick unit/squad action buttons anchored near bottom of inspector
-        int actY = y + h - 42;
-        if (py <= actY) {
+        // Quick unit/squad action buttons anchored at bottom of inspector
+        if (actY >= y + 20) {
             int btnW = (pw - 4) / 2;
             Set<Integer> selIds = UnitMarkerStore.selectedUnitIds();
             List<Integer> targetIds = selIds.isEmpty() ? List.of(target.entityId()) : new ArrayList<>(selIds);
@@ -552,13 +774,13 @@ public class TabletScreen extends Screen {
             int chunkX = Mth.floor(target.x()) >> 4;
             int chunkZ = Mth.floor(target.z()) >> 4;
             String dim = currentDim();
-            drawActionBtn(g, mouseX, mouseY, px, actY + 20, btnW, 16, "GUARD HERE", 0xFF232C19, COL_OK, () -> {
+            drawActionBtn(g, mouseX, mouseY, px, actY + 19, btnW, 16, "GUARD HERE", 0xFF232C19, COL_OK, () -> {
                 SemcsNetwork.CHANNEL.sendToServer(new PacketAssignDuty(targetIds, dim, chunkX, chunkZ, PacketAssignDuty.MODE_GUARD));
                 UiSounds.confirm();
                 showFeedback("Assigned Guard [" + chunkX + "," + chunkZ + "]", COL_OK);
             });
-            boolean canFlyPatrol = isMageClass(target);
-            drawActionBtn(g, mouseX, mouseY, px + btnW + 4, actY + 20, btnW, 16,
+            boolean canFlyPatrol = isMageClass(target) || "HELI".equals(target.sbwBadge());
+            drawActionBtn(g, mouseX, mouseY, px + btnW + 4, actY + 19, btnW, 16,
                     canFlyPatrol ? "FLY PATROL" : "PATROL HERE",
                     canFlyPatrol ? 0xFF183642 : 0xFF232C19,
                     canFlyPatrol ? COL_CYAN : COL_ACCENT, () -> {
@@ -567,6 +789,112 @@ public class TabletScreen extends Screen {
                         UiSounds.confirm();
                         showFeedback((canFlyPatrol ? "Fly Patrol" : "Patrol") + " [" + chunkX + "," + chunkZ + "]", COL_OK);
                     });
+
+            if (sbwLoaded) {
+                int[] rawIds = targetIds.stream().mapToInt(Integer::intValue).toArray();
+                BlockPos unitPos = BlockPos.containing(target.x(), target.y(), target.z());
+                boolean isHeli = "HELI".equals(target.sbwBadge());
+                boolean inVeh = isHeli
+                        || "CREW".equals(target.sbwBadge())
+                        || "SPAA".equals(target.sbwBadge())
+                        || "TOW/EMPL".equals(target.sbwBadge())
+                        || "ARTY".equals(target.sbwBadge())
+                        || "MORTAR".equals(target.sbwBadge());
+                boolean isDrone = "DRONE".equals(target.sbwBadge());
+                if (isHeli) {
+                    int btnW4 = (pw - 9) / 4;
+                    drawActionBtn(g, mouseX, mouseY, px, actY + 38, btnW4, 16,
+                            "LAND", 0xFF1E3240, COL_CYAN, () -> {
+                                SemcsNetwork.CHANNEL.sendToServer(
+                                        new PacketSbwOrder(PacketSbwOrder.Action.HELI_LAND_HERE, rawIds, unitPos, -1));
+                                UiSounds.confirm();
+                                showFeedback("Landing helicopter below", COL_OK);
+                            });
+                    drawActionBtn(g, mouseX, mouseY, px + btnW4 + 3, actY + 38, btnW4, 16,
+                            "EXFIL", 0xFF183834, 0xFF55FFEE, () -> {
+                                SemcsNetwork.CHANNEL.sendToServer(
+                                        new PacketSbwOrder(PacketSbwOrder.Action.HELI_EXFIL, rawIds, null, -1));
+                                UiSounds.confirm();
+                                showFeedback("Helicopter exfil & squad recall", COL_CYAN);
+                            });
+                    drawActionBtn(g, mouseX, mouseY, px + (btnW4 + 3) * 2, actY + 38, btnW4, 16,
+                            "DEPOT", 0xFF232C19, COL_OK, () -> {
+                                SemcsNetwork.CHANNEL.sendToServer(
+                                        new PacketSbwOrder(PacketSbwOrder.Action.PARK_AT_DEPOT, rawIds, unitPos, -1));
+                                UiSounds.confirm();
+                                showFeedback("Landing & resupplying at Depot", COL_OK);
+                            });
+                    drawActionBtn(g, mouseX, mouseY, px + (btnW4 + 3) * 3, actY + 38, btnW4, 16,
+                            "OUT", 0xFF2B261C, COL_ACCENT_HI, () -> {
+                                SemcsNetwork.CHANNEL.sendToServer(
+                                        new PacketSbwOrder(PacketSbwOrder.Action.DISMOUNT_VEHICLE, rawIds, unitPos, -1));
+                                UiSounds.confirm();
+                                showFeedback("Dismount order sent", COL_OK);
+                            });
+                } else {
+                    if (isDrone) {
+                        drawActionBtn(g, mouseX, mouseY, px, actY + 38, btnW, 16,
+                                "DRONE OPS", 0xFF1A3A4F, COL_CYAN, () -> {
+                                    SemcsNetwork.CHANNEL.sendToServer(
+                                            new PacketSbwOrder(PacketSbwOrder.Action.OPERATE_DRONE, rawIds, unitPos, -1));
+                                    UiSounds.confirm();
+                                    showFeedback("Operate drone order sent", COL_OK);
+                                });
+                        drawActionBtn(g, mouseX, mouseY, px + btnW + 4, actY + 38, btnW, 16,
+                                "RECALL DRONE", 0xFF471F2A, COL_WARN, () -> {
+                                    SemcsNetwork.CHANNEL.sendToServer(
+                                            new PacketSbwOrder(PacketSbwOrder.Action.CANCEL_FIRE_MISSION, rawIds, unitPos, -1));
+                                    UiSounds.confirm();
+                                    showFeedback("Drone recalled / stopped", COL_WARN);
+                                });
+                    } else if (inVeh) {
+                        drawActionBtn(g, mouseX, mouseY, px, actY + 38, btnW, 16,
+                                "DISMOUNT", 0xFF471F2A, COL_WARN, () -> {
+                                    SemcsNetwork.CHANNEL.sendToServer(
+                                            new PacketSbwOrder(PacketSbwOrder.Action.DISMOUNT_VEHICLE, rawIds, unitPos, -1));
+                                    UiSounds.confirm();
+                                    showFeedback("Dismount order sent", COL_OK);
+                                });
+                        boolean canStopFire = "MORTAR".equals(target.sbwBadge()) || "ARTY".equals(target.sbwBadge());
+                        boolean showParkBtn = "CREW".equals(target.sbwBadge()) || "SPAA".equals(target.sbwBadge());
+                        drawActionBtn(g, mouseX, mouseY, px + btnW + 4, actY + 38, btnW, 16,
+                                showParkBtn ? "PARK DEPOT" : (canStopFire ? "STOP FIRE" : "MAN MORTAR"),
+                                canStopFire ? 0xFF471F2A : 0xFF1E3828,
+                                canStopFire ? COL_WARN : COL_OK, () -> {
+                                    var act = showParkBtn ? PacketSbwOrder.Action.PARK_AT_DEPOT
+                                            : (canStopFire ? PacketSbwOrder.Action.CANCEL_FIRE_MISSION
+                                                    : PacketSbwOrder.Action.MAN_NEAREST_MORTAR);
+                                    SemcsNetwork.CHANNEL.sendToServer(new PacketSbwOrder(act, rawIds, unitPos, -1));
+                                    UiSounds.confirm();
+                                    showFeedback(showParkBtn ? "Parking & resupplying at Depot"
+                                            : (canStopFire ? "Cancelled fire mission" : "Man nearest mortar"), COL_OK);
+                                });
+                    } else {
+                        int btnW3 = (pw - 8) / 3;
+                        drawActionBtn(g, mouseX, mouseY, px, actY + 38, btnW3, 16,
+                                "BOARD VEH", 0xFF1B3A4B, COL_CYAN, () -> {
+                                    SemcsNetwork.CHANNEL.sendToServer(
+                                            new PacketSbwOrder(PacketSbwOrder.Action.BOARD_NEAREST_VEHICLE, rawIds, unitPos, -1));
+                                    UiSounds.confirm();
+                                    showFeedback("Board nearest vehicle", COL_OK);
+                                });
+                        drawActionBtn(g, mouseX, mouseY, px + btnW3 + 4, actY + 38, btnW3, 16,
+                                "MORTAR", 0xFF1E3828, COL_OK, () -> {
+                                    SemcsNetwork.CHANNEL.sendToServer(
+                                            new PacketSbwOrder(PacketSbwOrder.Action.MAN_NEAREST_MORTAR, rawIds, unitPos, -1));
+                                    UiSounds.confirm();
+                                    showFeedback("Man nearest mortar", COL_OK);
+                                });
+                        drawActionBtn(g, mouseX, mouseY, px + (btnW3 + 4) * 2, actY + 38, btnW3, 16,
+                                "DRONE", 0xFF28244A, COL_ACCENT_HI, () -> {
+                                    SemcsNetwork.CHANNEL.sendToServer(
+                                            new PacketSbwOrder(PacketSbwOrder.Action.OPERATE_DRONE, rawIds, unitPos, -1));
+                                    UiSounds.confirm();
+                                    showFeedback("Deploy / operate drone", COL_CYAN);
+                                });
+                    }
+                }
+            }
         }
     }
 
@@ -690,6 +1018,23 @@ public class TabletScreen extends Screen {
             }
         }
 
+        // 2b. Plot Vehicle Depot / Parking Lot pads
+        if (dim.equals(UnitMarkerStore.depotDimension())) {
+            for (BlockPos pad : UnitMarkerStore.depotPads()) {
+                int px = this.radarBoxX + (int) Math.round((pad.getX() + 0.5D - originBlockX) * pxPerBlock);
+                int py = this.radarBoxY + (int) Math.round((pad.getZ() + 0.5D - originBlockZ) * pxPerBlock);
+                if (!inRadar(px, py)) continue;
+                boolean selPad = pad.equals(this.selectedRadarDepot);
+                boolean occupied = depotOccupant(pad, dim) != null;
+                g.fill(px - 4, py - 4, px + 5, py + 5, selPad ? 0xFFFFFFFF : 0xFF0A2412);
+                g.fill(px - 3, py - 3, px + 4, py + 4, occupied ? COL_WARN : 0xFF3FD970);
+                this.radarDepots.add(new int[]{px, py, pad.getX(), pad.getY(), pad.getZ()});
+                if (Math.abs(mouseX - px) <= 4 && Math.abs(mouseY - py) <= 4) {
+                    this.hoveredDepot = pad;
+                }
+            }
+        }
+
         // 3. Plot Player dot + Unit Markers
         if (mc.player != null) {
             int plX = this.radarBoxX + (int) Math.round((mc.player.getX() - originBlockX) * pxPerBlock);
@@ -805,11 +1150,58 @@ public class TabletScreen extends Screen {
             UiSounds.confirm();
             showFeedback("TP -> [" + selChunkX + "," + selChunkZ + "]", COL_OK);
         });
-        py += 20;
+        py += 17;
+
+        if (com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()) {
+            int approxY = mc.player != null ? (int) Math.round(mc.player.getY()) : 70;
+            BlockPos parkTarget = (this.selectedRadarDepot != null
+                    && (this.selectedRadarDepot.getX() >> 4) == selChunkX
+                    && (this.selectedRadarDepot.getZ() >> 4) == selChunkZ)
+                    ? this.selectedRadarDepot
+                    : new BlockPos((selChunkX << 4) + 8, approxY, (selChunkZ << 4) + 8);
+            drawActionBtn(g, mouseX, mouseY, px, py, btnW, 14, "PARK HERE", 0xFF1F3828, COL_OK, () -> {
+                sendParkOrder(idsList, PacketSbwOrder.Action.PARK_AT_POS, parkTarget,
+                        "[" + parkTarget.getX() + "," + parkTarget.getZ() + "]");
+            });
+            drawActionBtn(g, mouseX, mouseY, px + btnW + 4, py, btnW, 14, "PARK LOT", 0xFF193224, COL_ACCENT_HI, () -> {
+                sendParkOrder(idsList, PacketSbwOrder.Action.PARK_AT_DEPOT, parkTarget,
+                        this.selectedRadarDepot != null
+                                ? "Lot [" + parkTarget.getX() + "," + parkTarget.getZ() + "]"
+                                : "Nearest Lot");
+            });
+            py += 17;
+            drawActionBtn(g, mouseX, mouseY, px, py, btnW, 14, "BOARD VEH", 0xFF2B261C, COL_ACCENT_HI, () -> {
+                if (idsList.isEmpty()) { showFeedback("Select unit(s) first", COL_BAD); return; }
+                int[] rawIds = idsList.stream().mapToInt(Integer::intValue).toArray();
+                BlockPos targetPos = new BlockPos((selChunkX << 4) + 8, approxY, (selChunkZ << 4) + 8);
+                SemcsNetwork.CHANNEL.sendToServer(new PacketSbwOrder(PacketSbwOrder.Action.BOARD_NEAREST_VEHICLE, rawIds, targetPos, -1));
+                UiSounds.confirm();
+                showFeedback("Board order -> " + rawIds.length + " unit(s)", COL_OK);
+            });
+            drawActionBtn(g, mouseX, mouseY, px + btnW + 4, py, btnW, 14, "DISMOUNT", 0xFF3A1D1D, COL_WARN, () -> {
+                if (idsList.isEmpty()) { showFeedback("Select unit(s) first", COL_BAD); return; }
+                int[] rawIds = idsList.stream().mapToInt(Integer::intValue).toArray();
+                BlockPos targetPos = new BlockPos((selChunkX << 4) + 8, approxY, (selChunkZ << 4) + 8);
+                SemcsNetwork.CHANNEL.sendToServer(new PacketSbwOrder(PacketSbwOrder.Action.DISMOUNT_VEHICLE, rawIds, targetPos, -1));
+                UiSounds.confirm();
+                showFeedback("Dismount order -> " + rawIds.length + " unit(s)", COL_OK);
+            });
+            py += 17;
+            if (selectedHasHeliMarker(idsList)) {
+                drawActionBtn(g, mouseX, mouseY, px, py, pw, 14, "HELI EXFIL / RECALL", 0xFF183834, COL_CYAN, () -> {
+                    sendParkOrder(idsList, PacketSbwOrder.Action.HELI_EXFIL, parkTarget,
+                            "Exfil [" + parkTarget.getX() + "," + parkTarget.getZ() + "]");
+                });
+                py += 16;
+            }
+        } else {
+            py += 3;
+        }
 
         // Hostile Target Strike section
+        int legY = y + h - 22;
         UnitMarker hostile = this.radarHostileId >= 0 ? UnitMarkerStore.marker(this.radarHostileId) : null;
-        if (hostile != null && hostile.allegiance() == UnitMarker.Allegiance.HOSTILE) {
+        if (hostile != null && hostile.allegiance() == UnitMarker.Allegiance.HOSTILE && py + 26 <= legY) {
             String hName = hostile.name().isEmpty() ? "Hostile #" + hostile.entityId() : hostile.name();
             g.drawString(this.font, "TARGET: " + this.font.plainSubstrByWidth(hName, pw - 42), px, py, COL_BAD, false);
             py += 10;
@@ -822,12 +1214,14 @@ public class TabletScreen extends Screen {
                 showFeedback(idsList.size() + " unit(s) engaging " + hName, COL_BAD);
             });
             py += 18;
-        } else {
-            g.drawString(this.font, "Tip: click radar dots or chunks", px, py, COL_MUTED, false);
+        } else if (py + 12 <= legY) {
+            String tip = this.selectedRadarDepot != null
+                    ? "Lot: [" + this.selectedRadarDepot.getX() + "," + this.selectedRadarDepot.getZ() + "]"
+                    : "Click dots, [P] lots or chunks";
+            g.drawString(this.font, tip, px, py, this.selectedRadarDepot != null ? COL_OK : COL_MUTED, false);
         }
 
         // Compact legend at bottom
-        int legY = y + h - 22;
         g.fill(px, legY, px + 4, legY + 4, 0xFF288CFF);
         g.drawString(this.font, "You", px + 6, legY - 2, COL_SUB, false);
         g.fill(px + 34, legY, px + 38, legY + 4, COL_OK);
@@ -893,17 +1287,101 @@ public class TabletScreen extends Screen {
             py += 18;
         }
 
-        g.drawString(this.font, "XAERO WAYPOINTS (" + this.waypoints.size() + "):", px, py, COL_ACCENT_DIM, false);
-        py += 11;
+        boolean sbwLoaded = com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded();
+        List<BlockPos> dimDepots = new ArrayList<>();
+        if (sbwLoaded && currentDim().equals(UnitMarkerStore.depotDimension())) {
+            dimDepots.addAll(UnitMarkerStore.depotPads());
+            Minecraft mcSort = Minecraft.getInstance();
+            if (mcSort.player != null) {
+                BlockPos pPos = mcSort.player.blockPosition();
+                dimDepots.sort(Comparator.comparingDouble(p -> p.distSqr(pPos)));
+            }
+        }
+
+        if (sbwLoaded) {
+            drawActionBtn(g, mouseX, mouseY, px, py, halfW, 14, "PARK @ CROSSHAIR", 0xFF1E3828, COL_OK, () -> {
+                Minecraft mc = Minecraft.getInstance();
+                BlockPos aim = (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK)
+                        ? bhr.getBlockPos().relative(bhr.getDirection()) : null;
+                if (aim == null) {
+                    UiSounds.click();
+                    showFeedback("Aim crosshair at a block first", COL_BAD);
+                } else {
+                    sendParkOrder(idsList, PacketSbwOrder.Action.PARK_AT_POS, aim, aim.toShortString());
+                }
+            });
+            drawActionBtn(g, mouseX, mouseY, px + halfW + 4, py, halfW, 14, "NEAREST LOT", 0xFF193224, COL_ACCENT_HI, () -> {
+                Minecraft mc = Minecraft.getInstance();
+                BlockPos from = mc.player != null ? mc.player.blockPosition() : BlockPos.ZERO;
+                sendParkOrder(idsList, PacketSbwOrder.Action.PARK_AT_DEPOT, from, "Nearest Lot");
+            });
+            py += 18;
+
+            drawActionBtn(g, mouseX, mouseY, px, py, halfW, 13,
+                    "WAYPOINTS (" + this.waypoints.size() + ")",
+                    this.deploySubTab == 0 ? 0xFF28351C : COL_PANEL_ALT,
+                    this.deploySubTab == 0 ? COL_ACCENT_HI : COL_SUB, () -> {
+                        this.deploySubTab = 0;
+                        this.wpScroll = 0;
+                    });
+            drawActionBtn(g, mouseX, mouseY, px + halfW + 4, py, halfW, 13,
+                    "PARKING LOTS (" + dimDepots.size() + ")",
+                    this.deploySubTab == 1 ? 0xFF1E3828 : COL_PANEL_ALT,
+                    this.deploySubTab == 1 ? COL_OK : COL_SUB, () -> {
+                        this.deploySubTab = 1;
+                        this.wpScroll = 0;
+                    });
+            py += 16;
+        } else {
+            this.deploySubTab = 0;
+            g.drawString(this.font, "XAERO WAYPOINTS (" + this.waypoints.size() + "):", px, py, COL_ACCENT_DIM, false);
+            py += 11;
+        }
 
         this.wpTop = py;
         this.wpH = this.contentY + this.contentH - 6 - py;
-        int wpContentH = this.waypoints.size() * 15;
+        int rowCount = this.deploySubTab == 1 ? dimDepots.size() : this.waypoints.size();
+        int wpContentH = rowCount * 15;
         this.maxWpScroll = Math.max(0, wpContentH - this.wpH);
         this.wpScroll = Mth.clamp(this.wpScroll, 0, this.maxWpScroll);
 
         g.fill(px, this.wpTop, px + pw, this.wpTop + this.wpH, COL_PANEL_DARK);
-        if (this.waypoints.isEmpty()) {
+        if (this.deploySubTab == 1) {
+            if (dimDepots.isEmpty()) {
+                g.drawCenteredString(this.font, "Place Vehicle Depot blocks in world", px + pw / 2, this.wpTop + 12, COL_MUTED);
+            } else {
+                Minecraft mc = Minecraft.getInstance();
+                g.enableScissor(px, this.wpTop, px + pw - 4, this.wpTop + this.wpH);
+                int wy = this.wpTop - this.wpScroll;
+                String dim = currentDim();
+                for (int i = 0; i < dimDepots.size(); i++) {
+                    BlockPos pad = dimDepots.get(i);
+                    if (wy + 15 > this.wpTop && wy < this.wpTop + this.wpH) {
+                        g.fill(px, wy, px + pw - 4, wy + 14, i % 2 == 1 ? COL_PANEL_ALT : COL_PANEL);
+                        int dist = mc.player != null
+                                ? (int) Math.round(Math.sqrt(mc.player.blockPosition().distSqr(pad))) : 0;
+                        VehicleMarker occ = depotOccupant(pad, dim);
+                        boolean busy = occ != null;
+                        String stateStr = busy ? "BUSY" : "FREE";
+                        String title = this.font.plainSubstrByWidth(
+                                "LOT #" + (i + 1) + " [" + pad.getX() + "," + pad.getZ() + "] " + stateStr + " " + dist + "m",
+                                pw - 70);
+                        g.drawString(this.font, title, px + 3, wy + 3, busy ? COL_WARN : COL_OK, false);
+                        drawActionBtn(g, mouseX, mouseY, px + pw - 68, wy + 1, 34, 12, "PARK",
+                                busy ? 0xFF382C16 : 0xFF1E3828, busy ? COL_WARN : COL_OK, () -> {
+                                    sendParkOrder(idsList, PacketSbwOrder.Action.PARK_AT_DEPOT, pad,
+                                            "Depot [" + pad.getX() + "," + pad.getZ() + "]");
+                                });
+                        drawActionBtn(g, mouseX, mouseY, px + pw - 32, wy + 1, 26, 12, "GO", 0xFF243018, COL_ACCENT_HI, () -> {
+                            sendTeleport(idsList, PacketTeleportUnits.MODE_POS, pad.above(), "Lot [" + pad.getX() + "," + pad.getZ() + "]");
+                        });
+                    }
+                    wy += 15;
+                }
+                g.disableScissor();
+                renderScrollbar(g, px + pw - 4, this.wpTop, this.wpH, wpContentH, this.wpScroll);
+            }
+        } else if (this.waypoints.isEmpty()) {
             String msg = com.poseidon.sem_classsystem.client.xaero.SemcsWaypoints.available()
                     ? "No waypoints in this dimension" : "Xaero's Minimap not installed";
             g.drawCenteredString(this.font, msg, px + pw / 2, this.wpTop + 12, COL_MUTED);
@@ -917,9 +1395,16 @@ public class TabletScreen extends Screen {
                     g.fill(px, wy, px + pw - 4, wy + 14, i % 2 == 1 ? COL_PANEL_ALT : COL_PANEL);
                     int dist = mc.player != null
                             ? (int) Math.round(Math.sqrt(mc.player.distanceToSqr(wp.x(), wp.y(), wp.z()))) : 0;
-                    String title = this.font.plainSubstrByWidth(wp.name() + " (" + dist + "m)", pw - 38);
+                    int reserveW = sbwLoaded ? 70 : 38;
+                    String title = this.font.plainSubstrByWidth(wp.name() + " (" + dist + "m)", pw - reserveW);
                     g.drawString(this.font, title, px + 3, wy + 3, COL_TEXT, false);
-                    drawActionBtn(g, mouseX, mouseY, px + pw - 34, wy + 1, 28, 12, "GO", 0xFF243018, COL_ACCENT_HI, () -> {
+                    if (sbwLoaded) {
+                        drawActionBtn(g, mouseX, mouseY, px + pw - 68, wy + 1, 34, 12, "PARK", 0xFF1E3828, COL_OK, () -> {
+                            BlockPos dst = new BlockPos(wp.x(), wp.y(), wp.z());
+                            sendParkOrder(idsList, PacketSbwOrder.Action.PARK_AT_POS, dst, wp.name());
+                        });
+                    }
+                    drawActionBtn(g, mouseX, mouseY, px + pw - 32, wy + 1, 26, 12, "GO", 0xFF243018, COL_ACCENT_HI, () -> {
                         BlockPos dst = new BlockPos(wp.x(), wp.y() + 1, wp.z());
                         sendTeleport(idsList, PacketTeleportUnits.MODE_POS, dst, wp.name());
                     });
@@ -989,6 +1474,40 @@ public class TabletScreen extends Screen {
         SemcsNetwork.CHANNEL.sendToServer(new PacketTeleportUnits(ids, mode, pos));
         UiSounds.confirm();
         showFeedback("Deployed " + ids.size() + " unit(s) -> " + label, COL_OK);
+    }
+
+    private void sendParkOrder(List<Integer> ids, PacketSbwOrder.Action action, @Nullable BlockPos pos, String label) {
+        if (ids.isEmpty()) {
+            UiSounds.click();
+            showFeedback("Select crew/pilot unit(s) first", COL_BAD);
+            return;
+        }
+        int[] rawIds = ids.stream().mapToInt(Integer::intValue).toArray();
+        SemcsNetwork.CHANNEL.sendToServer(new PacketSbwOrder(action, rawIds, pos, -1));
+        UiSounds.confirm();
+        showFeedback("Park -> " + label, COL_OK);
+    }
+
+    @Nullable
+    private static VehicleMarker depotOccupant(BlockPos pad, String dim) {
+        double cx = pad.getX() + 0.5D;
+        double cz = pad.getZ() + 0.5D;
+        for (VehicleMarker vm : UnitMarkerStore.vehicleMarkers()) {
+            if (vm.isMortar() || !dim.equals(vm.dimension())) continue;
+            if (Math.abs(vm.x() - cx) <= 3.2D && Math.abs(vm.z() - cz) <= 3.2D
+                    && Math.abs(vm.y() - pad.getY()) <= 3.5D) {
+                return vm;
+            }
+        }
+        return null;
+    }
+
+    private static boolean selectedHasHeliMarker(List<Integer> ids) {
+        for (int id : ids) {
+            UnitMarker m = UnitMarkerStore.marker(id);
+            if (m != null && "HELI".equals(m.sbwBadge())) return true;
+        }
+        return false;
     }
 
     // ---- TAB 4: INTEL & SITREP ---------------------------------------------
@@ -1095,17 +1614,311 @@ public class TabletScreen extends Screen {
         renderScrollbar(g, x + cw - 4, this.listTop, this.listH, contentPx, rScroll);
     }
 
+    // ---- TAB 5: WORLD VEHICLE POOLS & ROLE LISTS ---------------------------
+
+    private void renderPoolsApp(GuiGraphics g, int mouseX, int mouseY) {
+        boolean canEdit = UnitMarkerStore.poolCanEdit();
+        int x = this.contentX;
+        int y = this.contentY;
+        int cw = this.contentW;
+
+        // Top mode bar: SPAWN POOLS | ROLE LISTS | perm status | RESET ALL
+        drawActionBtn(g, mouseX, mouseY, x, y, 86, 14, "SPAWN POOLS",
+                this.poolMode == 0 ? 0xFF243018 : COL_PANEL_ALT,
+                this.poolMode == 0 ? COL_ACCENT_HI : COL_SUB, () -> {
+                    this.poolMode = 0;
+                    this.poolLeftScroll = 0;
+                    this.poolRightScroll = 0;
+                });
+        drawActionBtn(g, mouseX, mouseY, x + 90, y, 86, 14, "ROLE LISTS",
+                this.poolMode == 1 ? 0xFF18323B : COL_PANEL_ALT,
+                this.poolMode == 1 ? COL_CYAN : COL_SUB, () -> {
+                    this.poolMode = 1;
+                    this.poolLeftScroll = 0;
+                    this.poolRightScroll = 0;
+                });
+
+        String permLabel = canEdit ? "WORLD SYNC: EDITABLE" : "VIEW ONLY (OP REQ)";
+        g.drawString(this.font, permLabel, x + 184, y + 3, canEdit ? COL_OK : COL_WARN, false);
+        if (canEdit) {
+            drawActionBtn(g, mouseX, mouseY, x + cw - 68, y, 68, 14, "RESET ALL", 0xFF44201C, COL_BAD, () -> {
+                SemcsNetwork.CHANNEL.sendToServer(
+                        new PacketUpdateVehiclePool(PacketUpdateVehiclePool.Op.RESET_ALL, "", ""));
+                UiSounds.click();
+                showFeedback("Reset all world vehicle pools & roles", COL_WARN);
+            });
+        }
+
+        int bodyY = y + 18;
+        int bodyH = this.contentH - 18;
+        int leftW = Math.round(cw * 0.45F);
+        int rightX = x + leftW + 6;
+        int rightW = cw - leftW - 6;
+
+        // LEFT PANEL: active list for selected faction pool or role override list
+        drawPanelFrame(g, x, bodyY, leftW, bodyH,
+                this.poolMode == 0 ? "WORLD POOL: " + this.selectedPoolKey : "ROLE OVERRIDE: " + this.selectedRoleKey);
+        int lx = x + 6;
+        int lw = leftW - 12;
+        int ly = bodyY + 17;
+
+        if (this.poolMode == 0) {
+            String[][] rows = {
+                    {"RU_GROUND", "RU GRD", "US_GROUND", "US GRD", "TERRORIST_GROUND", "INS GRD", "MORTAR", "MORTAR"},
+                    {"RU_HELI", "RU HELI", "US_HELI", "US HELI", "TERRORIST_HELI", "INS HELI", null, "RESET"}
+            };
+            int bw = (lw - 9) / 4;
+            for (String[] row : rows) {
+                for (int c = 0; c < 4; c++) {
+                    String key = row[c * 2];
+                    String label = row[c * 2 + 1];
+                    int bx = lx + c * (bw + 3);
+                    if (key == null) {
+                        if (canEdit) {
+                            drawActionBtn(g, mouseX, mouseY, bx, ly, bw, 13, label, 0xFF3E261C, COL_WARN, () -> {
+                                SemcsNetwork.CHANNEL.sendToServer(new PacketUpdateVehiclePool(
+                                        PacketUpdateVehiclePool.Op.RESET_POOL, this.selectedPoolKey, ""));
+                                UiSounds.click();
+                                showFeedback("Reset pool " + this.selectedPoolKey, COL_WARN);
+                            });
+                        }
+                    } else {
+                        boolean active = key.equals(this.selectedPoolKey);
+                        drawActionBtn(g, mouseX, mouseY, bx, ly, bw, 13, label,
+                                active ? 0xFF28351C : COL_PANEL_ALT,
+                                active ? COL_ACCENT_HI : COL_SUB, () -> {
+                                    this.selectedPoolKey = key;
+                                    this.poolLeftScroll = 0;
+                                    this.poolRightScroll = 0;
+                                });
+                    }
+                }
+                ly += 15;
+            }
+        } else {
+            String[][] rRows = {
+                    {"TANK", "TANK", "ARTILLERY", "ARTY", "SPAA", "AA / SPAA", null, "RESET"},
+                    {"IFV_APC", "IFV/APC", "ATTACK_HELI", "ATK HELI", "TRANSPORT_HELI", "TRN HELI", null, null}
+            };
+            int bw = (lw - 9) / 4;
+            for (String[] row : rRows) {
+                for (int c = 0; c < 4; c++) {
+                    String key = row[c * 2];
+                    String label = row[c * 2 + 1];
+                    if (label == null) continue;
+                    int bx = lx + c * (bw + 3);
+                    if (key == null) {
+                        if (canEdit) {
+                            drawActionBtn(g, mouseX, mouseY, bx, ly, bw, 13, label, 0xFF3E261C, COL_WARN, () -> {
+                                SemcsNetwork.CHANNEL.sendToServer(new PacketUpdateVehiclePool(
+                                        PacketUpdateVehiclePool.Op.RESET_ROLE, this.selectedRoleKey, ""));
+                                UiSounds.click();
+                                showFeedback("Cleared role " + this.selectedRoleKey, COL_WARN);
+                            });
+                        }
+                    } else {
+                        boolean active = key.equals(this.selectedRoleKey);
+                        drawActionBtn(g, mouseX, mouseY, bx, ly, bw, 13, label,
+                                active ? 0xFF183642 : COL_PANEL_ALT,
+                                active ? COL_CYAN : COL_SUB, () -> {
+                                    this.selectedRoleKey = key;
+                                    this.poolLeftScroll = 0;
+                                    this.poolRightScroll = 0;
+                                });
+                    }
+                }
+                ly += 15;
+            }
+        }
+
+        List<String> activeIds = this.poolMode == 0
+                ? UnitMarkerStore.worldSpawnPool(this.selectedPoolKey)
+                : UnitMarkerStore.worldRoleList(this.selectedRoleKey);
+        this.poolLeftTop = ly + 2;
+        this.poolLeftH = bodyY + bodyH - 6 - this.poolLeftTop;
+        int leftContentH = activeIds.size() * 15;
+        this.maxPoolLeftScroll = Math.max(0, leftContentH - this.poolLeftH);
+        this.poolLeftScroll = Mth.clamp(this.poolLeftScroll, 0, this.maxPoolLeftScroll);
+
+        g.fill(lx, this.poolLeftTop, lx + lw, this.poolLeftTop + this.poolLeftH, COL_PANEL_DARK);
+        if (activeIds.isEmpty()) {
+            String emptyMsg = this.poolMode == 0 ? "Pool empty (none will spawn)" : "No custom overrides for this role";
+            g.drawCenteredString(this.font, emptyMsg, lx + lw / 2, this.poolLeftTop + 12, COL_MUTED);
+        } else {
+            g.enableScissor(lx, this.poolLeftTop, lx + lw - 4, this.poolLeftTop + this.poolLeftH);
+            int ry = this.poolLeftTop - this.poolLeftScroll;
+            for (int i = 0; i < activeIds.size(); i++) {
+                String id = activeIds.get(i);
+                if (ry + 15 > this.poolLeftTop && ry < this.poolLeftTop + this.poolLeftH) {
+                    g.fill(lx, ry, lx + lw - 4, ry + 14, i % 2 == 1 ? COL_PANEL_ALT : COL_PANEL);
+                    String disp = catalogDisplayName(id);
+                    g.drawString(this.font, this.font.plainSubstrByWidth(disp, lw - (canEdit ? 34 : 10)),
+                            lx + 3, ry + 3, COL_TEXT, false);
+                    if (canEdit) {
+                        drawActionBtn(g, mouseX, mouseY, lx + lw - 28, ry + 1, 22, 12, "-", 0xFF4A201C, COL_BAD, () -> {
+                            PacketUpdateVehiclePool.Op op = this.poolMode == 0
+                                    ? PacketUpdateVehiclePool.Op.REMOVE_POOL
+                                    : PacketUpdateVehiclePool.Op.CLEAR_ROLE;
+                            String slot = this.poolMode == 0 ? this.selectedPoolKey : this.selectedRoleKey;
+                            SemcsNetwork.CHANNEL.sendToServer(new PacketUpdateVehiclePool(op, slot, id));
+                            UiSounds.click();
+                            showFeedback("Removed " + id, COL_WARN);
+                        });
+                    }
+                }
+                ry += 15;
+            }
+            g.disableScissor();
+            renderScrollbar(g, lx + lw - 4, this.poolLeftTop, this.poolLeftH, leftContentH, this.poolLeftScroll);
+        }
+
+        // RIGHT PANEL: Searchable Installed Vehicle Catalog
+        drawPanelFrame(g, rightX, bodyY, rightW, bodyH, "INSTALLED VEHICLES");
+        int rx = rightX + 6;
+        int rw = rightW - 12;
+        int ryTop = bodyY + 17;
+        int searchW = Math.max(80, rw - 62);
+        this.searchBoxRect = new int[]{rx, ryTop, searchW, 14};
+        g.fill(rx, ryTop, rx + searchW, ryTop + 14, COL_PANEL_DARK);
+        g.fill(rx, ryTop + 13, rx + searchW, ryTop + 14, this.searchFocused ? COL_ACCENT_HI : COL_BORDER);
+        if (!this.poolQuery.isEmpty()) {
+            this.searchClearRect = new int[]{rx + searchW - 13, ryTop + 1, 12, 12};
+            g.drawString(this.font, "x", rx + searchW - 9, ryTop + 3, COL_BAD, false);
+        }
+        String hint = this.poolQuery.isEmpty() ? (this.searchFocused ? "_" : "Search ID or name...")
+                : (this.poolQuery + (this.searchFocused ? "_" : ""));
+        g.drawString(this.font, this.font.plainSubstrByWidth(hint, searchW - 16), rx + 4, ryTop + 3,
+                this.poolQuery.isEmpty() ? COL_MUTED : COL_TEXT, false);
+
+        drawActionBtn(g, mouseX, mouseY, rx + searchW + 4, ryTop, rw - searchW - 4, 14,
+                this.poolFilterMatch ? "FILTER: MATCH" : "FILTER: ALL",
+                this.poolFilterMatch ? 0xFF1F3224 : COL_PANEL_ALT,
+                this.poolFilterMatch ? COL_OK : COL_SUB, () -> {
+                    this.poolFilterMatch = !this.poolFilterMatch;
+                    this.poolRightScroll = 0;
+                });
+
+        List<VehicleCatalogEntry> filtered = filteredCatalog();
+        this.poolRightTop = ryTop + 17;
+        this.poolRightH = bodyY + bodyH - 6 - this.poolRightTop;
+        int rightContentH = filtered.size() * 15;
+        this.maxPoolRightScroll = Math.max(0, rightContentH - this.poolRightH);
+        this.poolRightScroll = Mth.clamp(this.poolRightScroll, 0, this.maxPoolRightScroll);
+
+        g.fill(rx, this.poolRightTop, rx + rw, this.poolRightTop + this.poolRightH, COL_PANEL_DARK);
+        if (filtered.isEmpty()) {
+            g.drawCenteredString(this.font, "No matching vehicles installed", rx + rw / 2, this.poolRightTop + 12, COL_MUTED);
+        } else {
+            g.enableScissor(rx, this.poolRightTop, rx + rw - 4, this.poolRightTop + this.poolRightH);
+            int cy = this.poolRightTop - this.poolRightScroll;
+            for (int i = 0; i < filtered.size(); i++) {
+                VehicleCatalogEntry item = filtered.get(i);
+                if (cy + 15 > this.poolRightTop && cy < this.poolRightTop + this.poolRightH) {
+                    g.fill(rx, cy, rx + rw - 4, cy + 14, i % 2 == 1 ? COL_PANEL_ALT : COL_PANEL);
+                    if (mouseX >= rx && mouseX < rx + rw - 32
+                            && mouseY >= Math.max(cy, this.poolRightTop)
+                            && mouseY < Math.min(cy + 15, this.poolRightTop + this.poolRightH)) {
+                        this.hoveredCatalog = item;
+                    }
+                    String ovRole = UnitMarkerStore.worldRoleOverrideOf(item.id());
+                    String effRole = ovRole != null ? ovRole : item.autoRole();
+                    String shortRole = shortRoleCode(effRole);
+                    int roleCol = ovRole != null ? COL_CYAN : ("SPAA".equals(effRole) ? 0xFF3BF59C
+                            : ("ARTILLERY".equals(effRole) ? COL_WARN : COL_ACCENT_DIM));
+                    g.drawString(this.font, "[" + shortRole + "]", rx + 3, cy + 3, roleCol, false);
+                    int nameX = rx + 40;
+                    g.drawString(this.font, this.font.plainSubstrByWidth(item.name(), Math.max(30, rw - 74)),
+                            nameX, cy + 3, COL_TEXT, false);
+                    boolean alreadyIn = activeIds.contains(item.id());
+                    if (canEdit) {
+                        drawActionBtn(g, mouseX, mouseY, rx + rw - 30, cy + 1, 24, 12,
+                                alreadyIn ? "ON" : "+",
+                                alreadyIn ? 0xFF1A281A : 0xFF1F3828,
+                                alreadyIn ? COL_MUTED : COL_OK, () -> {
+                                    PacketUpdateVehiclePool.Op op = this.poolMode == 0
+                                            ? PacketUpdateVehiclePool.Op.ADD_POOL
+                                            : PacketUpdateVehiclePool.Op.SET_ROLE;
+                                    String slot = this.poolMode == 0 ? this.selectedPoolKey : this.selectedRoleKey;
+                                    SemcsNetwork.CHANNEL.sendToServer(new PacketUpdateVehiclePool(op, slot, item.id()));
+                                    UiSounds.confirm();
+                                    showFeedback((this.poolMode == 0 ? "Added to " : "Assigned " + slot + " -> ") + item.id(), COL_OK);
+                                });
+                    }
+                }
+                cy += 15;
+            }
+            g.disableScissor();
+            renderScrollbar(g, rx + rw - 4, this.poolRightTop, this.poolRightH, rightContentH, this.poolRightScroll);
+        }
+    }
+
+    private List<VehicleCatalogEntry> filteredCatalog() {
+        List<VehicleCatalogEntry> all = UnitMarkerStore.vehicleCatalog();
+        String q = this.poolQuery.trim().toLowerCase(Locale.ROOT);
+        List<VehicleCatalogEntry> out = new ArrayList<>();
+        for (VehicleCatalogEntry e : all) {
+            if (this.poolFilterMatch) {
+                if (this.poolMode == 0) {
+                    if (this.selectedPoolKey.endsWith("_GROUND") && !"GROUND".equals(e.category())) continue;
+                    if (this.selectedPoolKey.endsWith("_HELI") && !"HELI".equals(e.category())) continue;
+                    if ("MORTAR".equals(this.selectedPoolKey) && !"MORTAR".equals(e.category())) continue;
+                } else {
+                    if (("ATTACK_HELI".equals(this.selectedRoleKey) || "TRANSPORT_HELI".equals(this.selectedRoleKey))
+                            && !"HELI".equals(e.category())) continue;
+                    if (!"ATTACK_HELI".equals(this.selectedRoleKey) && !"TRANSPORT_HELI".equals(this.selectedRoleKey)
+                            && !"GROUND".equals(e.category()) && !"EMPL".equals(e.category())) continue;
+                }
+            }
+            if (!q.isEmpty()) {
+                if (!e.id().toLowerCase(Locale.ROOT).contains(q)
+                        && !e.name().toLowerCase(Locale.ROOT).contains(q)
+                        && !e.autoRole().toLowerCase(Locale.ROOT).contains(q)) {
+                    continue;
+                }
+            }
+            out.add(e);
+        }
+        return out;
+    }
+
+    private static String catalogDisplayName(String entityId) {
+        for (VehicleCatalogEntry e : UnitMarkerStore.vehicleCatalog()) {
+            if (e.id().equals(entityId)) return e.name() + " (" + entityId + ")";
+        }
+        return entityId;
+    }
+
+    private static String shortRoleCode(String role) {
+        return switch (role) {
+            case "ARTILLERY" -> "ARTY";
+            case "IFV_APC" -> "IFV ";
+            case "ATTACK_HELI" -> "A-HL";
+            case "TRANSPORT_HELI" -> "T-HL";
+            case "MORTAR" -> "MORT";
+            case "EMPLACEMENT" -> "EMPL";
+            default -> role.length() > 4 ? role.substring(0, 4) : String.format("%-4s", role);
+        };
+    }
+
     // ---- Shared UI Widgets -------------------------------------------------
 
     private void drawPanelFrame(GuiGraphics g, int x, int y, int w, int h, String title) {
+        int winAccent = appColor(this.openApp);
         g.fill(x, y, x + w, y + h, COL_PANEL);
         g.fill(x, y, x + w, y + 1, COL_BORDER);
         g.fill(x, y + h - 1, x + w, y + h, COL_BORDER);
         g.fill(x, y, x + 1, y + h, COL_BORDER);
         g.fill(x + w - 1, y, x + w, y + h, COL_BORDER);
-        g.fill(x + 1, y + 1, x + w - 1, y + 14, COL_PANEL_ALT);
-        g.fill(x + 1, y + 13, x + w - 1, y + 14, COL_BORDER);
-        g.drawString(this.font, title, x + 6, y + 3, COL_ACCENT, false);
+        g.fillGradient(x + 1, y + 1, x + w - 1, y + 14, 0xEE1A2B4A, 0xDD111D33);
+        g.fill(x + 1, y + 1, x + w - 1, y + 2, winAccent);
+        g.fill(x + 1, y + 13, x + w - 1, y + 14, withAlpha(winAccent, 0x55));
+        g.drawString(this.font, title, x + 6, y + 4, COL_TEXT, false);
+        // OS window control dots on top-right
+        if (w >= 64) {
+            g.fill(x + w - 19, y + 6, x + w - 16, y + 9, COL_BAD);
+            g.fill(x + w - 14, y + 6, x + w - 11, y + 9, COL_WARN);
+            g.fill(x + w - 9, y + 6, x + w - 6, y + 9, COL_OK);
+        }
     }
 
     private void drawLabeledBar(GuiGraphics g, int x, int y, int w, String label, String val, float frac, int col) {
@@ -1115,7 +1928,7 @@ public class TabletScreen extends Screen {
         g.fill(x, barY, x + w, barY + 4, COL_PANEL_DARK);
         int filled = Math.round(Mth.clamp(frac, 0.0F, 1.0F) * w);
         if (filled > 0) {
-            g.fill(x, barY, x + filled, barY + 4, col);
+            g.fillGradient(x, barY, x + filled, barY + 4, brighten(col), col);
         }
     }
 
@@ -1123,7 +1936,10 @@ public class TabletScreen extends Screen {
                                int x, int y, int w, int h, String label,
                                int bg, int accent, Runnable action) {
         boolean hov = mouseX >= x && mouseX < x + w && mouseY >= y && mouseY < y + h;
-        g.fill(x, y, x + w, y + h, hov ? brighten(bg) : bg);
+        int topCol = hov ? brighten(brighten(bg)) : brighten(bg);
+        int botCol = hov ? brighten(bg) : bg;
+        g.fillGradient(x, y, x + w, y + h, topCol, botCol);
+        g.fill(x, y, x + w, y + 1, hov ? withAlpha(accent, 0x88) : 0x22FFFFFF);
         g.fill(x, y + h - 1, x + w, y + h, hov ? COL_ACCENT_HI : accent);
         String clipped = this.font.plainSubstrByWidth(label, w - 4);
         g.drawCenteredString(this.font, clipped, x + w / 2, y + (h - 8) / 2, hov ? 0xFFFFFFFF : accent);
@@ -1131,24 +1947,25 @@ public class TabletScreen extends Screen {
     }
 
     private void drawIntelCard(GuiGraphics g, int x, int y, int w, String label, String value, int accent) {
-        g.fill(x, y, x + w, y + 27, COL_PANEL_ALT);
+        g.fillGradient(x, y, x + w, y + 27, 0xE0182846, 0xCC0E182B);
         g.fill(x, y, x + w, y + 2, accent);
+        g.fill(x, y + 26, x + w, y + 27, COL_BORDER);
         g.drawString(this.font, this.font.plainSubstrByWidth(label, w - 8), x + 5, y + 5, COL_ACCENT_DIM, false);
         g.drawString(this.font, this.font.plainSubstrByWidth(value, w - 8), x + 5, y + 15, COL_TEXT, false);
     }
 
     private void renderOrderBar(GuiGraphics g, int mouseX, int mouseY, List<UnitMarker> visibleUnits) {
         int y = this.contentY + this.contentH - 16;
-        g.fill(this.contentX, y - 3, this.contentX + this.contentW, y + 15, COL_PANEL_ALT);
+        g.fillGradient(this.contentX, y - 3, this.contentX + this.contentW, y + 15, 0xE015233D, 0xCC0D1729);
         g.fill(this.contentX, y - 3, this.contentX + this.contentW, y - 2, COL_BORDER);
         int x = this.contentX + 4;
 
-        drawActionBtn(g, mouseX, mouseY, x, y, 28, 13, "ALL", 0xFF232C19, COL_ACCENT_HI, () -> {
+        drawActionBtn(g, mouseX, mouseY, x, y, 28, 13, "ALL", 0xFF1A2D4A, COL_ACCENT_HI, () -> {
             for (UnitMarker m : visibleUnits) UnitMarkerStore.addSelected(m);
             showFeedback("Selected " + visibleUnits.size() + " unit(s)", COL_ACCENT_HI);
         });
         x += 31;
-        drawActionBtn(g, mouseX, mouseY, x, y, 34, 13, "NONE", 0xFF232C19, COL_SUB, () -> {
+        drawActionBtn(g, mouseX, mouseY, x, y, 34, 13, "NONE", 0xFF1A263C, COL_SUB, () -> {
             UnitMarkerStore.clearSelection();
             showFeedback("Selection cleared", COL_SUB);
         });
@@ -1159,11 +1976,44 @@ public class TabletScreen extends Screen {
                 OrderType.FORM_WEDGE, OrderType.FORM_COLUMN, OrderType.FREE_FIRE, OrderType.CEASE_FIRE};
         for (int i = 0; i < labels.length; i++) {
             final OrderType ord = orders[i];
-            int w = this.font.width(labels[i]) + 10;
+            int w = this.font.width(labels[i]) + 8;
             if (x + w > this.contentX + this.contentW - 4) break;
-            drawActionBtn(g, mouseX, mouseY, x, y, w, 13, labels[i], 0xFF1D2415, COL_TEXT, () -> issueOrder(ord));
-            x += w + 3;
+            drawActionBtn(g, mouseX, mouseY, x, y, w, 13, labels[i], 0xFF16243B, COL_TEXT, () -> issueOrder(ord));
+            x += w + 2;
         }
+        if (com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()) {
+            int mountW = this.font.width("MOUNT") + 8;
+            int dismountW = this.font.width("DISMOUNT") + 8;
+            int rightEdge = this.contentX + this.contentW - 4;
+            if (x + mountW + dismountW + 4 <= rightEdge) {
+                int mx = rightEdge - dismountW - mountW - 3;
+                drawActionBtn(g, mouseX, mouseY, mx, y, mountW, 13, "MOUNT", 0xFF1B3A4B, COL_CYAN,
+                        () -> issueSbwBarOrder(PacketSbwOrder.Action.BOARD_NEAREST_VEHICLE, visibleUnits, "Mount order sent"));
+                drawActionBtn(g, mouseX, mouseY, mx + mountW + 3, y, dismountW, 13, "DISMOUNT", 0xFF471F2A, COL_WARN,
+                        () -> issueSbwBarOrder(PacketSbwOrder.Action.DISMOUNT_VEHICLE, visibleUnits, "Dismount order sent"));
+            }
+        }
+    }
+
+    private void issueSbwBarOrder(PacketSbwOrder.Action action, List<UnitMarker> visibleUnits, String okMsg) {
+        Set<Integer> selIds = UnitMarkerStore.selectedUnitIds();
+        List<Integer> targetIds;
+        if (!selIds.isEmpty()) {
+            targetIds = new ArrayList<>(selIds);
+        } else {
+            UnitMarker focused = resolveInspectorUnit(visibleUnits);
+            if (focused == null) {
+                showFeedback("Select unit(s) first", COL_BAD);
+                return;
+            }
+            targetIds = List.of(focused.entityId());
+        }
+        int[] rawIds = targetIds.stream().mapToInt(Integer::intValue).toArray();
+        UnitMarker first = UnitMarkerStore.marker(rawIds[0]);
+        BlockPos anchor = first != null ? BlockPos.containing(first.x(), first.y(), first.z()) : null;
+        SemcsNetwork.CHANNEL.sendToServer(new PacketSbwOrder(action, rawIds, anchor, -1));
+        UiSounds.confirm();
+        showFeedback(okMsg + " (" + rawIds.length + ")", COL_OK);
     }
 
     private void drawSortHeader(GuiGraphics g, int mouseX, int mouseY, int x, int y, int w, String label, SortField field) {
@@ -1191,24 +2041,100 @@ public class TabletScreen extends Screen {
         String label = this.font.plainSubstrByWidth(classLabel(m), maxW - 6);
         int accent = classColor(m);
         int bw = Math.min(maxW, this.font.width(label) + 6);
-        g.fill(x, y, x + bw, y + 10, 0xFF161C11);
+        g.fill(x, y, x + bw, y + 10, 0xCC111C30);
         g.fill(x, y, x + 2, y + 10, accent);
         g.drawString(this.font, label, x + 4, y + 1, accent, false);
     }
 
+    private int renderNeedsSummaryBar(GuiGraphics g, int mouseX, int mouseY, int x, int y, int w) {
+        int hungry = 0, starving = 0, tired = 0, shaken = 0, highMorale = 0, asleep = 0;
+        boolean enabled = false;
+        for (UnitMarker m : UnitMarkerStore.markers()) {
+            if (m.allegiance() != UnitMarker.Allegiance.OWN || m.hunger() < 0) continue;
+            enabled = true;
+            if (m.hunger() <= 0) starving++;
+            else if (m.hunger() <= 6) hungry++;
+            if (m.energy() <= com.poseidon.sem_classsystem.needs.UnitNeeds.EXHAUSTED_AT) tired++;
+            if (m.morale() < 30) shaken++;
+            else if (m.morale() >= 85) highMorale++;
+            if (m.sleeping()) asleep++;
+        }
+        if (!enabled) {
+            return y;
+        }
+        boolean hov = mouseX >= x && mouseX < x + w && mouseY >= y && mouseY < y + 13;
+        boolean act = this.filterMode == FilterMode.NEEDS;
+        g.fill(x, y, x + w, y + 13, act ? 0xFF42280B : (hov ? 0xFF192A47 : COL_PANEL_DARK));
+        g.fill(x, y + 12, x + w, y + 13, act ? COL_WARN : COL_BORDER);
+
+        int cx = x + 4;
+        g.drawString(this.font, "NEEDS:", cx, y + 2, COL_ACCENT, false);
+        cx += this.font.width("NEEDS: ");
+
+        if (starving > 0) {
+            String t = starving + " Starv";
+            g.drawString(this.font, t, cx, y + 2, COL_BAD, false);
+            cx += this.font.width(t + "  ");
+        }
+        String hTxt = hungry + " Hungry";
+        g.drawString(this.font, hTxt, cx, y + 2, hungry > 0 ? COL_WARN : COL_SUB, false);
+        cx += this.font.width(hTxt + "  ");
+
+        String eTxt = tired + " Tired";
+        g.drawString(this.font, eTxt, cx, y + 2, tired > 0 ? COL_WARN : COL_SUB, false);
+        cx += this.font.width(eTxt + "  ");
+
+        String mTxt = shaken + " Shaken";
+        g.drawString(this.font, mTxt, cx, y + 2, shaken > 0 ? COL_BAD : COL_SUB, false);
+        cx += this.font.width(mTxt + "  ");
+
+        if (asleep > 0 && cx + 52 < x + w) {
+            String zTxt = asleep + " Rest";
+            g.drawString(this.font, zTxt, cx, y + 2, 0xFF9EA8E8, false);
+            cx += this.font.width(zTxt + "  ");
+        }
+        if (highMorale > 0 && cx + 48 < x + w) {
+            String bTxt = highMorale + " HighM";
+            g.drawString(this.font, bTxt, cx, y + 2, 0xFF55FFEE, false);
+        }
+
+        String pill = act ? "[ALL]" : "[FILTER]";
+        int pw = this.font.width(pill);
+        if (cx + pw + 6 <= x + w) {
+            g.drawString(this.font, pill, x + w - pw - 4, y + 2, act ? COL_ACCENT_HI : COL_SUB, false);
+        }
+
+        addClick(x, y, w, 13, () -> {
+            this.filterMode = (this.filterMode == FilterMode.NEEDS) ? FilterMode.ALL : FilterMode.NEEDS;
+            this.scroll = 0;
+        });
+        return y + 15;
+    }
+
     private void renderSupplyPills(GuiGraphics g, UnitMarker m, int x, int y) {
-        g.fill(x, y, x + 17, y + 10, m.hasMedical() ? 0xFF2E1A1A : 0xFF141810);
-        g.drawCenteredString(this.font, m.hasMedical() ? "+M" : "-M", x + 8, y + 1, m.hasMedical() ? 0xFFE86A6A : COL_MUTED);
-        g.fill(x + 19, y, x + 36, y + 10, m.hasFood() ? 0xFF2A2414 : 0xFF141810);
-        g.drawCenteredString(this.font, m.hasFood() ? "+F" : "-F", x + 27, y + 1, m.hasFood() ? 0xFFE3B86F : COL_MUTED);
+        g.fill(x, y, x + 17, y + 10, m.hasMedical() ? 0xFF3B1822 : 0xFF111A2C);
+        g.drawCenteredString(this.font, m.hasMedical() ? "+M" : "-M", x + 8, y + 1, m.hasMedical() ? 0xFFF472B6 : COL_MUTED);
+        g.fill(x + 19, y, x + 36, y + 10, m.hasFood() ? 0xFF362812 : 0xFF111A2C);
+        g.drawCenteredString(this.font, m.hasFood() ? "+F" : "-F", x + 27, y + 1, m.hasFood() ? 0xFFFBBF24 : COL_MUTED);
     }
 
     private void renderStatusBadge(GuiGraphics g, UnitMarker m, int x, int y, int maxW) {
-        String label = this.font.plainSubstrByWidth(statusLabel(m), maxW);
+        String text = statusLabel(m);
         int col = COL_SUB;
-        if (m.sleeping()) col = 0xFF9EA8E8;
-        else if (m.dutyMode() != 0) col = COL_ACCENT_HI;
-        else if (m.orderOrd() >= 0 && m.orderOrd() < OrderType.values().length) {
+        if (m.sleeping()) {
+            col = 0xFF9EA8E8;
+        } else if (m.hunger() >= 0 && m.hunger() <= 0) {
+            text = "STARVING";
+            col = COL_BAD;
+        } else if (m.hunger() >= 0 && m.morale() < 30) {
+            text = "SHAKEN";
+            col = COL_BAD;
+        } else if (m.hunger() >= 0 && (m.hunger() <= 6 || m.energy() <= com.poseidon.sem_classsystem.needs.UnitNeeds.EXHAUSTED_AT)) {
+            text = m.hunger() <= 6 ? "HUNGRY" : "TIRED";
+            col = COL_WARN;
+        } else if (m.dutyMode() != 0) {
+            col = COL_ACCENT_HI;
+        } else if (m.orderOrd() >= 0 && m.orderOrd() < OrderType.values().length) {
             col = switch (OrderType.values()[m.orderOrd()]) {
                 case FOLLOW_COMMANDER, FREE_FIRE -> COL_OK;
                 case HOLD_POSITION -> COL_CYAN;
@@ -1216,6 +2142,7 @@ public class TabletScreen extends Screen {
                 default -> COL_SUB;
             };
         }
+        String label = this.font.plainSubstrByWidth(text, maxW);
         g.drawString(this.font, label, x, y, col, false);
     }
 
@@ -1253,8 +2180,13 @@ public class TabletScreen extends Screen {
         }
 
         if (this.searchClearRect != null && hitRect(mouseX, mouseY, this.searchClearRect)) {
-            this.searchQuery = "";
-            this.scroll = 0;
+            if (this.openApp == App.POOLS) {
+                this.poolQuery = "";
+                this.poolRightScroll = 0;
+            } else {
+                this.searchQuery = "";
+                this.scroll = 0;
+            }
             UiSounds.click();
             return true;
         }
@@ -1292,6 +2224,18 @@ public class TabletScreen extends Screen {
                     }
                 }
             }
+            for (int[] depot : this.radarDepots) {
+                if (Math.abs(mouseX - depot[0]) <= 5 && Math.abs(mouseY - depot[1]) <= 5) {
+                    BlockPos pad = new BlockPos(depot[2], depot[3], depot[4]);
+                    this.selectedRadarDepot = pad;
+                    this.radarChunkX = pad.getX() >> 4;
+                    this.radarChunkZ = pad.getZ() >> 4;
+                    this.radarChunkSelected = true;
+                    showFeedback("Depot [" + pad.getX() + ", " + pad.getZ() + "]", COL_OK);
+                    UiSounds.click();
+                    return true;
+                }
+            }
             int gridChunks = RADAR_RADIUS_CHUNKS * 2 + 1;
             int cellPx = this.radarBoxSize / Math.max(1, gridChunks);
             int dx = (int) ((mouseX - this.radarBoxX) / Math.max(1, cellPx)) - RADAR_RADIUS_CHUNKS;
@@ -1299,6 +2243,7 @@ public class TabletScreen extends Screen {
             this.radarChunkX = this.radarCenterCX + dx;
             this.radarChunkZ = this.radarCenterCZ + dz;
             this.radarChunkSelected = true;
+            this.selectedRadarDepot = null;
             UiSounds.click();
             return true;
         }
@@ -1324,6 +2269,17 @@ public class TabletScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
+        if (this.openApp == App.POOLS) {
+            int step = (int) Math.round(delta * 20);
+            if (mouseX < this.contentX + this.contentW * 0.45F && this.poolLeftH > 0) {
+                this.poolLeftScroll = Mth.clamp(this.poolLeftScroll - step, 0, this.maxPoolLeftScroll);
+                return true;
+            }
+            if (this.poolRightH > 0) {
+                this.poolRightScroll = Mth.clamp(this.poolRightScroll - step, 0, this.maxPoolRightScroll);
+                return true;
+            }
+        }
         if (this.openApp == App.DEPLOY && this.wpH > 0
                 && mouseX >= this.contentX && mouseX < this.contentX + this.contentW * 0.46F
                 && mouseY >= this.wpTop && mouseY < this.wpTop + this.wpH) {
@@ -1339,6 +2295,16 @@ public class TabletScreen extends Screen {
 
     @Override
     public boolean charTyped(char codePoint, int modifiers) {
+        if (this.openApp == App.POOLS && this.searchFocused) {
+            if (Character.isLetterOrDigit(codePoint) || codePoint == ' ' || codePoint == '-'
+                    || codePoint == '_' || codePoint == ':' || codePoint == '/') {
+                if (this.poolQuery.length() < 36) {
+                    this.poolQuery += codePoint;
+                    this.poolRightScroll = 0;
+                }
+                return true;
+            }
+        }
         if (this.openApp == App.SQUAD && this.searchFocused) {
             if (Character.isLetterOrDigit(codePoint) || codePoint == ' ' || codePoint == '-' || codePoint == '_' || codePoint == '#') {
                 if (this.searchQuery.length() < 28) {
@@ -1353,6 +2319,19 @@ public class TabletScreen extends Screen {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (this.openApp == App.POOLS && this.searchFocused) {
+            if (keyCode == 259 && !this.poolQuery.isEmpty()) {
+                this.poolQuery = this.poolQuery.substring(0, this.poolQuery.length() - 1);
+                this.poolRightScroll = 0;
+                return true;
+            }
+            if (keyCode == 256 || keyCode == 257) {
+                if (keyCode == 256 && !this.poolQuery.isEmpty()) this.poolQuery = "";
+                this.searchFocused = false;
+                return true;
+            }
+            return true;
+        }
         if (this.openApp == App.SQUAD && this.searchFocused) {
             if (keyCode == 259 && !this.searchQuery.isEmpty()) {
                 this.searchQuery = this.searchQuery.substring(0, this.searchQuery.length() - 1);
@@ -1370,6 +2349,9 @@ public class TabletScreen extends Screen {
         if (keyCode == 50) { switchApp(App.RADAR); return true; }
         if (keyCode == 51) { switchApp(App.DEPLOY); return true; }
         if (keyCode == 52) { switchApp(App.INTEL); return true; }
+        if (keyCode == 53 && com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()) {
+            switchApp(App.POOLS); return true;
+        }
         if (keyCode == 264) { this.scroll = Mth.clamp(this.scroll + ROW_H, 0, this.maxScroll); return true; }
         if (keyCode == 265) { this.scroll = Mth.clamp(this.scroll - ROW_H, 0, this.maxScroll); return true; }
         return super.keyPressed(keyCode, scanCode, modifiers);
@@ -1386,6 +2368,7 @@ public class TabletScreen extends Screen {
         }
         switch (this.filterMode) {
             case CRIT -> own.removeIf(m -> !isCritical(m));
+            case NEEDS -> own.removeIf(m -> !hasNeedsIssue(m));
             case MAGE -> own.removeIf(m -> !isMageClass(m));
             case DUTY -> own.removeIf(m -> m.dutyMode() == 0 && !m.sleeping());
             case FOLLOW -> own.removeIf(m -> m.dutyMode() != 0 || m.sleeping());
@@ -1438,6 +2421,14 @@ public class TabletScreen extends Screen {
     private static boolean isCritical(UnitMarker m) {
         if (m.healthFrac() < 0.35F) return true;
         return m.hunger() >= 0 && (m.hunger() <= 2 || m.energy() <= 1 || m.morale() < 25);
+    }
+
+    private static boolean hasNeedsIssue(UnitMarker m) {
+        return m.hunger() >= 0
+                && (m.hunger() <= 10
+                        || m.energy() <= 6
+                        || m.morale() < 50
+                        || m.sleeping());
     }
 
     private static boolean matchesSearch(UnitMarker m, String q) {
@@ -1513,5 +2504,17 @@ public class TabletScreen extends Screen {
         int g = Math.min(255, ((argb >>> 8) & 0xFF) + 22);
         int b = Math.min(255, (argb & 0xFF) + 22);
         return (a << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    private static int withAlpha(int argb, int alpha) {
+        return ((alpha & 0xFF) << 24) | (argb & 0x00FFFFFF);
+    }
+
+    private static int blendColor(int baseArgb, int tintArgb, float t) {
+        int r = Math.round(Mth.lerp(t, (baseArgb >>> 16) & 0xFF, (tintArgb >>> 16) & 0xFF));
+        int g = Math.round(Mth.lerp(t, (baseArgb >>> 8) & 0xFF, (tintArgb >>> 8) & 0xFF));
+        int b = Math.round(Mth.lerp(t, baseArgb & 0xFF, tintArgb & 0xFF));
+        return (baseArgb & 0xFF000000) | (Mth.clamp(r, 0, 255) << 16)
+                | (Mth.clamp(g, 0, 255) << 8) | Mth.clamp(b, 0, 255);
     }
 }

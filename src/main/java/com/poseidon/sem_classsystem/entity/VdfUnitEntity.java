@@ -42,6 +42,7 @@ import net.nekoyuni.SimpleEnemyMod.entity.unit.AbstractUnit;           // SEM so
 import net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity;          // PMC + BHQ neutrality pact
 import net.nekoyuni.SimpleEnemyMod.entity.unit.util.UnitFactionTags;   // ru_units/us_units tag checks
 import com.poseidon.sem_classsystem.bridge.IClassifiedUnit;           // class-system interface (native, no mixin needed - this is OUR class)
+import com.poseidon.sem_classsystem.compat.sbw.SbwCompat;
 import com.poseidon.sem_classsystem.faction.ClassLoadouts;            // gun-id -> class inference on fallbacks
 import com.poseidon.sem_classsystem.faction.UnitClassAttributes;       // configured stat application
 import com.poseidon.sem_classsystem.faction.WeaponClassSupport;        // NBT save/restore + last-resort class roll
@@ -98,6 +99,12 @@ public class VdfUnitEntity extends PathfinderMob implements IClassifiedUnit {
             SynchedEntityData.defineId(VdfUnitEntity.class, EntityDataSerializers.BOOLEAN);
     private static final EntityDataAccessor<Float> DATA_COMBAT_YAW =
             SynchedEntityData.defineId(VdfUnitEntity.class, EntityDataSerializers.FLOAT);
+    private static final EntityDataAccessor<Byte> DATA_CREW_ACTIVITY =
+            SynchedEntityData.defineId(VdfUnitEntity.class, EntityDataSerializers.BYTE);
+    private static final EntityDataAccessor<ItemStack> DATA_CREW_ORDNANCE =
+            SynchedEntityData.defineId(VdfUnitEntity.class, EntityDataSerializers.ITEM_STACK);
+    private static final EntityDataAccessor<Integer> DATA_LOAD_START_TICK =
+            SynchedEntityData.defineId(VdfUnitEntity.class, EntityDataSerializers.INT);
 
     // Client-side animation states. Driven in tick() below, straight off
     // Entity.walkAnimation (the vanilla synced movement tracker) - so the
@@ -174,6 +181,30 @@ public class VdfUnitEntity extends PathfinderMob implements IClassifiedUnit {
         this.entityData.define(DATA_WEAPON_CLASS, -1);
         this.entityData.define(DATA_IN_COMBAT, false);
         this.entityData.define(DATA_COMBAT_YAW, Float.NaN);
+        this.entityData.define(DATA_CREW_ACTIVITY, UnitCrewPresentation.ACTIVITY_NONE);
+        this.entityData.define(DATA_CREW_ORDNANCE, ItemStack.EMPTY);
+        this.entityData.define(DATA_LOAD_START_TICK, 0);
+    }
+
+    public byte semcs$getCrewActivity() {
+        return this.entityData.get(DATA_CREW_ACTIVITY);
+    }
+
+    public void semcs$setCrewActivity(byte activity) {
+        this.entityData.set(DATA_CREW_ACTIVITY, activity);
+    }
+
+    public ItemStack semcs$getCrewOrdnance() {
+        return this.entityData.get(DATA_CREW_ORDNANCE);
+    }
+
+    public void semcs$setCrewOrdnance(ItemStack ordnance, int startTick) {
+        this.entityData.set(DATA_CREW_ORDNANCE, ordnance == null ? ItemStack.EMPTY : ordnance);
+        this.entityData.set(DATA_LOAD_START_TICK, startTick);
+    }
+
+    public int semcs$getLoadStartTick() {
+        return this.entityData.get(DATA_LOAD_START_TICK);
     }
 
     public boolean isInCombat() {
@@ -256,7 +287,8 @@ public class VdfUnitEntity extends PathfinderMob implements IClassifiedUnit {
         // Client + server: lock body/head toward the target while fighting
         // (SEM units do exactly this) so the shouldered gun points at it.
         float combatYaw = this.entityData.get(DATA_COMBAT_YAW);
-        if (this.isInCombat() && !this.isDeadOrDying() && !Float.isNaN(combatYaw)) {
+        if (this.isInCombat() && !this.isDeadOrDying() && !Float.isNaN(combatYaw)
+                && !UnitCrewPresentation.shouldHideHeldWeapon(this)) {
             this.yBodyRot = combatYaw;
             this.yHeadRot = combatYaw;
         }
@@ -361,6 +393,10 @@ public class VdfUnitEntity extends PathfinderMob implements IClassifiedUnit {
     @Override
     public void setTarget(@Nullable LivingEntity target) {
         if (target != null) {
+            if (UnitCrewPresentation.isMountedInVehicle(this)
+                    && SbwCompat.isArtilleryVehicle(this.getVehicle())) {
+                return;
+            }
             if (isProtectedAlly(target)) {
                 return;
             }
@@ -380,6 +416,7 @@ public class VdfUnitEntity extends PathfinderMob implements IClassifiedUnit {
         this.goalSelector.addGoal(1, new com.poseidon.sem_classsystem.entity.ai.UnitMedicHealGoal(this));
         this.goalSelector.addGoal(1, new com.poseidon.sem_classsystem.entity.ai.VdfGunAttackGoal(this, 1.0D));
         this.goalSelector.addGoal(9, new UnitWeaponFallbackGoal(this));
+        com.poseidon.sem_classsystem.compat.sbw.SbwCompat.registerGoals(this);
 
         // --- militia duties ---
         this.goalSelector.addGoal(3, new com.poseidon.sem_classsystem.entity.ai.VdfRaidResponseGoal(this));
@@ -656,7 +693,7 @@ public class VdfUnitEntity extends PathfinderMob implements IClassifiedUnit {
     // unit is "armed villager", so it sounds like one.
     @Override
     protected SoundEvent getAmbientSound() {
-        return SoundEvents.VILLAGER_AMBIENT;
+        return UnitCrewPresentation.isMountedInVehicle(this) ? null : SoundEvents.VILLAGER_AMBIENT;
     }
 
     @Override

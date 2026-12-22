@@ -25,7 +25,7 @@ import java.util.Map;
 @Mod.EventBusSubscriber(modid = SemClassSystem.MODID, bus = Mod.EventBusSubscriber.Bus.FORGE, value = Dist.CLIENT)
 public final class TanyaFlightSoundHandler {
 
-    private static final double MAX_HEAR_DIST_SQ = 52.0D * 52.0D;
+    private static final double MAX_HEAR_DIST_SQ = 36.0D * 36.0D;
     private static final Map<Integer, FlightLoopSound> ACTIVE_SOUNDS = new HashMap<>();
 
     private TanyaFlightSoundHandler() {
@@ -156,12 +156,12 @@ public final class TanyaFlightSoundHandler {
 
             float speedFactor = Mth.clamp(this.smoothSpeed / 0.55F, 0.0F, 1.0F);
             float baseVol = this.localPlayer
-                    ? (0.24F + 0.22F * speedFactor + 0.24F * this.smoothBoost)
-                    : (0.40F + 0.28F * speedFactor + 0.25F * this.smoothBoost);
-            this.volume = Mth.clamp(baseVol * this.fade, 0.01F, 0.95F);
+                    ? (0.07F + 0.07F * speedFactor + 0.09F * this.smoothBoost)
+                    : (0.14F + 0.10F * speedFactor + 0.10F * this.smoothBoost);
+            this.volume = Mth.clamp(baseVol * this.fade, 0.01F, 0.38F);
 
-            float targetPitch = 0.84F + 0.30F * speedFactor + 0.40F * this.smoothBoost;
-            this.pitch = Mth.clamp(targetPitch, 0.75F, 1.75F);
+            float targetPitch = 0.88F + 0.14F * speedFactor + 0.16F * this.smoothBoost;
+            this.pitch = Mth.clamp(targetPitch, 0.84F, 1.22F);
         }
     }
 }

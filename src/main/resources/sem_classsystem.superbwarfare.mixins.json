@@ -1,0 +1,30 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "com.poseidon.sem_classsystem.mixin.compat",
+  "plugin": "com.poseidon.sem_classsystem.mixin.SuperbWarfareMixinPlugin",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "sem_classsystem.refmap.json",
+  "mixins": [
+    "MixinSbwAutoAimableEntity",
+    "MixinSbwSeekToolBuilder",
+    "MixinSbwTowerAITeamResolver",
+    "MixinVehicleTurretNaN",
+    "MixinVehicleMissileAim",
+    "MixinVehicleAiEngine",
+    "MixinVehicleTurretLockConsume",
+    "MixinVehicleFactionEnergy",
+    "MixinVehicleDamageRedirect",
+    "MixinPtkm1rTarget",
+    "MixinDroneAiControl",
+    "MixinHeliEngine",
+    "MixinSbwProjectileChunkLoad"
+  ],
+  "client": [
+    "MixinSbwUnitRenderer"
+  ],
+  "server": [],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

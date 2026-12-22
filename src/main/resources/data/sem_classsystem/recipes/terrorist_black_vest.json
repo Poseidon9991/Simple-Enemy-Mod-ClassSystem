@@ -1,0 +1,25 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "LSL",
+    "ICI",
+    "LIL"
+  ],
+  "key": {
+    "L": {
+      "item": "minecraft:black_wool"
+    },
+    "S": {
+      "item": "minecraft:black_dye"
+    },
+    "C": {
+      "item": "minecraft:iron_chestplate"
+    },
+    "I": {
+      "item": "minecraft:iron_ingot"
+    }
+  },
+  "result": {
+    "item": "sem_classsystem:terrorist_black_vest"
+  }
+}

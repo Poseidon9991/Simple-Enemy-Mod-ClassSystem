@@ -110,13 +110,16 @@ public class PacketAssignDuty {
                 if (!(e instanceof PmcUnitEntity unit) || !unit.isOwnedBy(sender)) {
                     continue;
                 }
-                if (flyPatrol && !TanyaFlightEvents.hasFullTanyaSet(unit)) {
+                if (flyPatrol && !TanyaFlightEvents.hasFullTanyaSet(unit)
+                        && !com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isInHelicopter(unit)) {
                     skippedNonMage++;
                     continue;
                 }
                 unit.setTarget(null);
                 unit.releaseMovementLock();
                 unit.setOrder(OrderType.HOLD_POSITION);   // also clears stale duty via mixin
+                unit.getPersistentData().remove("semcs_heli_land_pos");
+                unit.getPersistentData().putBoolean("semcs_heli_parked", false);
                 unit.resetCommanderGoalCooldown();
                 if (flyPatrol) {
                     if (route == null || route.length == 0) {
@@ -135,7 +138,7 @@ public class PacketAssignDuty {
             }
             if (flyPatrol && assigned == 0) {
                 sender.displayClientMessage(Component.literal(
-                        "§cFly Patrol requires units wearing full Imperial Aerial Mage (Tanya) armor."), true);
+                        "§cFly Patrol requires Aerial Mage (Tanya) armor or a crewed helicopter."), true);
                 return;
             }
             String label = switch (msg.mode) {

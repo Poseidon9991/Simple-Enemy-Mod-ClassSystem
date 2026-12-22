@@ -143,6 +143,9 @@ public abstract class MixinSemcsGuiMap extends Screen {
     @Unique
     private UnitMarker semcs$pressMarker;
 
+    @Unique
+    private com.poseidon.sem_classsystem.map.VehicleMarker semcs$pressVehicle;
+
     // Below this (blocks squared) an order-drag is a click, not a line.
     @Unique
     private static final double SEMCS$MIN_DRAG_SQ = 16.0;
@@ -204,6 +207,15 @@ public abstract class MixinSemcsGuiMap extends Screen {
             }
             return;
         }
+        if (this.viewed != null
+                && this.viewed.getElement() instanceof com.poseidon.sem_classsystem.map.VehicleMarker vm) {
+            if (!UnitMarkerStore.toggleVehicleCrewSelected(vm)) {
+                UnitMarkerStore.toggleSelectedVehicle(vm);
+            }
+            UiSounds.click();
+            ci.cancel();
+            return;
+        }
         if (!UnitMarkerStore.selectedUnitIds().isEmpty()) {
             UnitMarkerStore.clearSelection();
             ci.cancel();
@@ -251,20 +263,33 @@ public abstract class MixinSemcsGuiMap extends Screen {
         // Xaero's `viewed` hover resolution so a click ALWAYS lands even when
         // other elements (player tracker, waypoints) sit on top of the icon.
         UnitMarker pressed = this.semcs$markerAt(mouseX, mouseY);
+        com.poseidon.sem_classsystem.map.VehicleMarker vPressed = this.semcs$vehicleMarkerAt(mouseX, mouseY);
+        boolean preferVehCrew = vPressed != null && vPressed.ownedCrewIds() != null
+                && vPressed.ownedCrewIds().length > 0;
         if (UnitMarkerStore.selectedUnitIds().size() >= 2) {
             this.semcs$orderDragging = true;
             this.semcs$dragAx = this.mouseBlockPosX;
             this.semcs$dragAz = this.mouseBlockPosZ;
             this.semcs$dragAy = this.semcs$nodeY();
-            this.semcs$pressMarker = pressed;
+            this.semcs$pressMarker = preferVehCrew ? null : pressed;
+            this.semcs$pressVehicle = vPressed;
             cir.setReturnValue(true);
             return;
         }
-        if (pressed != null) {
+        if (preferVehCrew && UnitMarkerStore.toggleVehicleCrewSelected(vPressed)) {
+            UiSounds.click();
+            cir.setReturnValue(true);
+        } else if (pressed != null) {
             // Swallowing the press means GuiMap never sets leftMouseButton.
             // isDown, so its mouseReleased never reaches mapClicked - no
             // second toggle from the `viewed` path.
             UnitMarkerStore.toggleSelected(pressed);
+            UiSounds.click();
+            cir.setReturnValue(true);
+        } else if (vPressed != null) {
+            if (!UnitMarkerStore.toggleVehicleCrewSelected(vPressed)) {
+                UnitMarkerStore.toggleSelectedVehicle(vPressed);
+            }
             UiSounds.click();
             cir.setReturnValue(true);
         }
@@ -283,7 +308,7 @@ public abstract class MixinSemcsGuiMap extends Screen {
         ResourceKey<Level> viewed = this.semcs$viewedDim();
         String dim = viewed == null ? "" : viewed.location().toString();
         for (UnitMarker marker : UnitMarkerStore.markers()) {
-            if (!marker.dimension().equals(dim)) {
+            if (marker.mounted() || !marker.dimension().equals(dim)) {
                 continue;
             }
             int[] at = this.semcs$toScreenXZ(marker.x(), marker.z());
@@ -298,6 +323,25 @@ public abstract class MixinSemcsGuiMap extends Screen {
         return best;
     }
 
+    @Unique
+    private com.poseidon.sem_classsystem.map.VehicleMarker semcs$vehicleMarkerAt(double screenX, double screenY) {
+        com.poseidon.sem_classsystem.map.VehicleMarker best = null;
+        double bestDist = 18.0 * 18.0;
+        String dim = this.semcs$viewedDimId();
+        for (com.poseidon.sem_classsystem.map.VehicleMarker vm : UnitMarkerStore.vehicleMarkers()) {
+            if (!vm.dimension().equals(dim)) continue;
+            int[] at = this.semcs$toScreenXZ(vm.x(), vm.z());
+            double dx = at[0] - screenX;
+            double dy = at[1] - screenY;
+            double d2 = dx * dx + dy * dy;
+            if (d2 <= bestDist) {
+                bestDist = d2;
+                best = vm;
+            }
+        }
+        return best;
+    }
+
     @Inject(method = "mouseReleased", at = @At("HEAD"), cancellable = true, remap = true)
     private void semcs$onMapRelease(double mouseX, double mouseY, int button,
                                     CallbackInfoReturnable<Boolean> cir) {
@@ -306,12 +350,15 @@ public abstract class MixinSemcsGuiMap extends Screen {
             this.semcs$boxSelecting = false;
             this.semcs$orderDragging = false;
             this.semcs$pressMarker = null;
+            this.semcs$pressVehicle = null;
             return;
         }
         if (button == 0 && this.semcs$orderDragging) {
             this.semcs$orderDragging = false;
             UnitMarker pressed = this.semcs$pressMarker;
+            com.poseidon.sem_classsystem.map.VehicleMarker vPressed = this.semcs$pressVehicle;
             this.semcs$pressMarker = null;
+            this.semcs$pressVehicle = null;
 
             Vec3 a = new Vec3(this.semcs$dragAx + 0.5, this.semcs$dragAy,
                     this.semcs$dragAz + 0.5);
@@ -319,10 +366,15 @@ public abstract class MixinSemcsGuiMap extends Screen {
                     this.mouseBlockPosZ + 0.5);
             double dx = b.x - a.x, dz = b.z - a.z;
             if (dx * dx + dz * dz < SEMCS$MIN_DRAG_SQ) {
-                // A click, not a drag: toggle the marker under the press, or
+                // A click, not a drag: toggle the marker/vehicle crew under the press, or
                 // clear the selection on open map.
                 if (pressed != null) {
                     UnitMarkerStore.toggleSelected(pressed);
+                    UiSounds.click();
+                } else if (vPressed != null) {
+                    if (!UnitMarkerStore.toggleVehicleCrewSelected(vPressed)) {
+                        UnitMarkerStore.toggleSelectedVehicle(vPressed);
+                    }
                     UiSounds.click();
                 } else {
                     UnitMarkerStore.clearSelection();
@@ -348,10 +400,22 @@ public abstract class MixinSemcsGuiMap extends Screen {
         double y0 = Math.min(this.semcs$boxAy, mouseY);
         double x1 = Math.max(this.semcs$boxAx, mouseX);
         double y1 = Math.max(this.semcs$boxAy, mouseY);
+        String boxDim = this.semcs$viewedDimId();
         for (UnitMarker marker : UnitMarkerStore.markers()) {
+            if (marker.mounted() || !marker.dimension().equals(boxDim)) continue;
             int[] at = this.semcs$toScreenXZ(marker.x(), marker.z());
             if (at[0] >= x0 && at[0] <= x1 && at[1] >= y0 && at[1] <= y1) {
                 UnitMarkerStore.addSelected(marker);
+            }
+        }
+        for (com.poseidon.sem_classsystem.map.VehicleMarker vm : UnitMarkerStore.vehicleMarkers()) {
+            if (!vm.dimension().equals(boxDim) || vm.ownedCrewIds() == null || vm.ownedCrewIds().length == 0) continue;
+            int[] at = this.semcs$toScreenXZ(vm.x(), vm.z());
+            if (at[0] >= x0 && at[0] <= x1 && at[1] >= y0 && at[1] <= y1) {
+                for (int cid : vm.ownedCrewIds()) {
+                    UnitMarker cm = UnitMarkerStore.marker(cid);
+                    if (cm != null) UnitMarkerStore.addSelected(cm);
+                }
             }
         }
         cir.setReturnValue(true);
@@ -384,10 +448,19 @@ public abstract class MixinSemcsGuiMap extends Screen {
                 && m.allegiance() == UnitMarker.Allegiance.HOSTILE) {
             clickedHostile = m;
         }
+        int[] rcScreen = this.semcs$toScreenXZ(this.rightClickX + 0.5, this.rightClickZ + 0.5);
         if (clickedHostile == null) {
-            int[] rcScreen = this.semcs$toScreenXZ(this.rightClickX + 0.5, this.rightClickZ + 0.5);
             clickedHostile = this.semcs$hostileMarkerAt(rcScreen[0], rcScreen[1]);
         }
+        com.poseidon.sem_classsystem.map.VehicleMarker clickedVeh = null;
+        if (this.viewed != null
+                && this.viewed.getElement() instanceof com.poseidon.sem_classsystem.map.VehicleMarker vm) {
+            clickedVeh = vm;
+        }
+        if (clickedVeh == null) {
+            clickedVeh = this.semcs$vehicleMarkerAt(rcScreen[0], rcScreen[1]);
+        }
+        UnitMarkerStore.setRightClickedVehicle(clickedVeh);
         int attackId;
         String attackLabel = "";
         if (clickedHostile != null) {
@@ -415,11 +488,10 @@ public abstract class MixinSemcsGuiMap extends Screen {
     private UnitMarker semcs$hostileMarkerAt(double screenX, double screenY) {
         UnitMarker best = null;
         double bestDist = 18.0 * 18.0;
-        String dim = this.rightClickDim != null
-                ? this.rightClickDim.location().toString()
-                : this.semcs$viewedDimId();
+        String dim = this.semcs$viewedDimId();
         for (UnitMarker marker : UnitMarkerStore.markers()) {
-            if (marker.allegiance() != UnitMarker.Allegiance.HOSTILE
+            if (marker.mounted()
+                    || marker.allegiance() != UnitMarker.Allegiance.HOSTILE
                     || !marker.dimension().equals(dim)) {
                 continue;
             }
@@ -469,6 +541,7 @@ public abstract class MixinSemcsGuiMap extends Screen {
         this.semcs$boxSelecting = false;
         this.semcs$orderDragging = false;
         this.semcs$pressMarker = null;
+        this.semcs$pressVehicle = null;
         RoutePlot.cancel();
     }
 
@@ -587,6 +660,8 @@ public abstract class MixinSemcsGuiMap extends Screen {
         }
 
         this.semcs$drawDutyLines(guiGraphics);
+        this.semcs$drawFireMissionRings(guiGraphics);
+        this.semcs$drawDepotPads(guiGraphics);
 
         // Route plotting overlay: the polyline, numbered nodes, and the two
         // buttons. Disarm when the map's viewed dimension stops matching the
@@ -741,6 +816,77 @@ public abstract class MixinSemcsGuiMap extends Screen {
                         (marker.dutyChunkX() << 4) + 8, (marker.dutyChunkZ() << 4) + 8);
                 LineOrder.dashedLine(guiGraphics, from[0], from[1], to[0], to[1], color);
             }
+        }
+    }
+
+    // Dashed indirect-fire range rings (max range + min deadzone) around selected MORTAR / ARTY units.
+    @Unique
+    private void semcs$drawFireMissionRings(GuiGraphics guiGraphics) {
+        if (!com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()) return;
+        ResourceKey<Level> viewed = this.semcs$viewedDim();
+        String dim = viewed == null ? "" : viewed.location().toString();
+        java.util.Set<Integer> drawnVehicleRings = new java.util.HashSet<>();
+        for (UnitMarker marker : UnitMarkerStore.markers()) {
+            if (marker.allegiance() != UnitMarker.Allegiance.OWN
+                    || !UnitMarkerStore.isSelected(marker)
+                    || !marker.dimension().equals(dim)) {
+                continue;
+            }
+            String badge = marker.sbwBadge();
+            boolean isArty = "ARTY".equals(badge);
+            boolean isMortar = "MORTAR".equals(badge);
+            boolean isDrone = "DRONE".equals(badge);
+            if (!isArty && !isMortar && !isDrone) continue;
+
+            com.poseidon.sem_classsystem.map.VehicleMarker vm = UnitMarkerStore.vehicleMarkerForCrew(marker.entityId());
+            if (vm != null && !drawnVehicleRings.add(vm.entityId())) {
+                continue;
+            }
+            double fallbackR = isArty
+                    ? com.poseidon.sem_classsystem.config.ClassSystemConfig.sbwArtilleryMaxRange()
+                    : (isDrone ? com.poseidon.sem_classsystem.config.ClassSystemConfig.sbwDroneMaxRange()
+                            : com.poseidon.sem_classsystem.config.ClassSystemConfig.sbwMortarMaxRange());
+            double maxR = (vm != null && vm.maxFireRange() > 0.0F) ? vm.maxFireRange() : fallbackR;
+            double cx = vm != null ? vm.x() : marker.x();
+            double cz = vm != null ? vm.z() : marker.z();
+            double minR = isArty ? 55.0D : (isDrone ? 0.0D : 28.0D);
+            int maxColor = isArty ? 0xCCFF8822 : (isDrone ? 0xCC55EEFF : 0xCCF0E442);
+
+            this.semcs$drawDashedWorldCircle(guiGraphics, cx, cz, maxR, 48, maxColor);
+            if (minR > 0.0D) {
+                this.semcs$drawDashedWorldCircle(guiGraphics, cx, cz, minR, 24, 0x88FF4444);
+            }
+
+            int[] north = this.semcs$toScreenXZ(cx, cz - maxR);
+            String tag = (isArty ? "ARTY MAX " : (isDrone ? "DRONE MAX " : "MORTAR MAX ")) + Math.round(maxR) + "m";
+            guiGraphics.drawCenteredString(this.font, tag, north[0], north[1] - 10, maxColor);
+        }
+    }
+
+    @Unique
+    private void semcs$drawDashedWorldCircle(GuiGraphics g, double cx, double cz,
+                                             double radius, int segments, int color) {
+        for (int i = 0; i < segments; i += 2) {
+            double a0 = (i * Math.PI * 2.0D) / segments;
+            double a1 = ((i + 1) * Math.PI * 2.0D) / segments;
+            int[] p0 = this.semcs$toScreenXZ(cx + Math.cos(a0) * radius, cz + Math.sin(a0) * radius);
+            int[] p1 = this.semcs$toScreenXZ(cx + Math.cos(a1) * radius, cz + Math.sin(a1) * radius);
+            LineOrder.dashedLine(g, p0[0], p0[1], p1[0], p1[1], color);
+        }
+    }
+
+    @Unique
+    private void semcs$drawDepotPads(GuiGraphics guiGraphics) {
+        if (!com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()) return;
+        String viewedDim = this.semcs$viewedDimId();
+        if (viewedDim.isEmpty() || !viewedDim.equals(UnitMarkerStore.depotDimension())) return;
+        for (BlockPos pad : UnitMarkerStore.depotPads()) {
+            int[] at = this.semcs$toScreenXZ(pad.getX() + 0.5, pad.getZ() + 0.5);
+            int x = at[0], y = at[1];
+            guiGraphics.fill(x - 6, y - 6, x + 6, y + 6, 0xFF3BF59C);
+            guiGraphics.fill(x - 5, y - 5, x + 5, y + 5, 0xD8122018);
+            int pw = this.font.width("P");
+            guiGraphics.drawString(this.font, "P", x - pw / 2, y - 4, 0xFF3BF59C, false);
         }
     }
 

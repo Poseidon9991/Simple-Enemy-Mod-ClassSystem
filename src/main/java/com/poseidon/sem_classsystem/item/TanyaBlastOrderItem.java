@@ -75,9 +75,9 @@ public class TanyaBlastOrderItem extends Item {
                 player.getX(), player.getEyeY(), player.getZ(),
                 18, 0.55D, 0.35D, 0.55D, 0.08D);
         server.playSound(null, player.blockPosition(),
-                SemcsRegistries.TANYA_ARTILLERY_ARMED.get(), SoundSource.PLAYERS, 1.15F, 1.05F);
+                SemcsRegistries.TANYA_ARTILLERY_ARMED.get(), SoundSource.PLAYERS, 0.52F, 1.02F);
         server.playSound(null, player.blockPosition(),
-                SoundEvents.BEACON_POWER_SELECT, SoundSource.PLAYERS, 0.85F, 1.35F);
+                SoundEvents.BEACON_POWER_SELECT, SoundSource.PLAYERS, 0.32F, 1.25F);
 
         player.displayClientMessage(Component.translatable("message.sem_classsystem.tanya_blast_order_ok", authorized)
                 .withStyle(ChatFormatting.GOLD), true);

@@ -7,6 +7,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.poseidon.sem_classsystem.SemClassSystem;
 import com.poseidon.sem_classsystem.faction.ClassLoadouts;
+import com.poseidon.sem_classsystem.faction.UnitClass;
 import com.poseidon.sem_classsystem.faction.WeaponClass;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceManager;
@@ -116,10 +117,18 @@ public class ClassLoadoutManager extends SimpleJsonResourceReloadListener {
 
         LOADOUTS = table;
         Map<ResourceLocation, WeaponClass> gunIndex = new HashMap<>();
-        for (Map<WeaponClass, List<UnitLoadout>> byClass : table.values()) {
-            for (Map.Entry<WeaponClass, List<UnitLoadout>> e : byClass.entrySet()) {
+        Map<ResourceLocation, Integer> gunPriority = new HashMap<>();
+        for (Map.Entry<String, Map<WeaponClass, List<UnitLoadout>>> factionEntry : table.entrySet()) {
+            boolean secondaryPool = "vdf_units".equals(factionEntry.getKey());
+            for (Map.Entry<WeaponClass, List<UnitLoadout>> e : factionEntry.getValue().entrySet()) {
+                WeaponClass cls = e.getKey();
+                int prio = classIndexPriority(cls, secondaryPool);
                 for (UnitLoadout l : e.getValue()) {
-                    gunIndex.putIfAbsent(l.gunId, e.getKey());
+                    Integer prev = gunPriority.get(l.gunId);
+                    if (prev == null || prio > prev) {
+                        gunPriority.put(l.gunId, prio);
+                        gunIndex.put(l.gunId, cls);
+                    }
                 }
             }
         }
@@ -182,10 +191,44 @@ public class ClassLoadoutManager extends SimpleJsonResourceReloadListener {
         return valid.get(random.nextInt(valid.size()));
     }
 
-    // Which class claims this gun id? Scans every faction's pools so a gun
-    // listed anywhere counts as that class's weapon for the lock + inference.
+    // Sidearms must outrank cross-listed classes (Medic carries pistols too)
+    // and primary military pools outrank VDF militia overlaps (e.g. sks_tactical).
+    private static int classIndexPriority(WeaponClass cls, boolean secondaryPool) {
+        int base = switch (cls) {
+            case PISTOL -> 40;
+            case SMG, RIFLE, SHOTGUN, SNIPER, HEAVY_MG, HEAVY -> 30;
+            case MEDIC -> 15;
+            case JACK -> 10;
+        };
+        return secondaryPool ? base - 2 : base;
+    }
+
+    // Which class claims this gun id? Scans every faction's pools with priority so
+    // sidearms keep PISTOL and military primary guns keep their true class.
     @Nullable
     public static WeaponClass classOf(ResourceLocation gunId) {
         return GUN_TO_CLASS.get(gunId);
+    }
+
+    // True when gunId is explicitly listed in the given faction's pool for cls.
+    public static boolean isInClassPool(@Nullable UnitClass faction, WeaponClass cls,
+                                        @Nullable ResourceLocation gunId) {
+        if (faction == null || gunId == null) {
+            return false;
+        }
+        Map<WeaponClass, List<UnitLoadout>> byClass = LOADOUTS.get(faction.configSection() + "s");
+        if (byClass == null) {
+            return false;
+        }
+        List<UnitLoadout> pool = byClass.get(cls);
+        if (pool == null) {
+            return false;
+        }
+        for (UnitLoadout l : pool) {
+            if (gunId.equals(l.gunId)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

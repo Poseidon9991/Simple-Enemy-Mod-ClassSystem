@@ -2,6 +2,7 @@
 package com.poseidon.sem_classsystem.client;
 
 import com.poseidon.sem_classsystem.SemClassSystem;
+import com.poseidon.sem_classsystem.entity.UnitCrewPresentation;
 import com.poseidon.sem_classsystem.entity.VdfUnitEntity;
 import com.tacz.guns.api.item.IGun;
 import net.minecraft.client.model.HierarchicalModel;
@@ -106,7 +107,8 @@ public class VdfUnitModel extends HierarchicalModel<VdfUnitEntity> {
 
         net.minecraft.world.item.ItemStack mainHand = entity.getMainHandItem();
         IGun iGun = IGun.getIGunOrNull(mainHand);
-        boolean holdsGun = iGun != null;
+        boolean hideWeapon = UnitCrewPresentation.shouldHideHeldWeapon(entity);
+        boolean holdsGun = iGun != null && !hideWeapon;
 
         // Procedural layers in SEM's order. Head tracking owns the head rot
         // (mixin-smoothed); the combat-stance blend drops out-of-combat arms
@@ -130,29 +132,39 @@ public class VdfUnitModel extends HierarchicalModel<VdfUnitEntity> {
                 || entity.deathAnimationState.isStarted()) {
             return;
         }
+        if (UnitCrewPresentation.isMountedInVehicle(entity)) {
+            UnitProceduralPoses.applyVehicleSeatPose(this.unit, this.head, this.body,
+                    this.rightArm, this.leftArm, this.rightLeg, this.leftLeg, ageInTicks);
+            return;
+        }
+        if (UnitCrewPresentation.isManningOrLoadingMortar(entity)) {
+            UnitProceduralPoses.applyMortarCrewPose(entity, ageInTicks, this.unit, this.head, this.body,
+                    this.rightArm, this.leftArm, this.rightLeg, this.leftLeg);
+            return;
+        }
         if (com.poseidon.sem_classsystem.entity.ai.UnitMeleeAttackGoal.isMeleeWeapon(mainHand)) {
             UnitProceduralPoses.applyMeleePose(entity, limbSwing, limbSwingAmount, ageInTicks,
                     this.attackTime, this.unit, this.head, this.body,
                     this.rightArm, this.leftArm, this.rightLeg, this.leftLeg);
             return;
         }
-        UnitProceduralPoses.applyLocomotionPolish(this.unit, this.head, this.body,
+        UnitProceduralPoses.applyLocomotionPolish(entity, this.unit, this.head, this.body,
                 this.rightArm, this.leftArm, this.rightLeg, this.leftLeg,
                 limbSwing, limbSwingAmount, ageInTicks, animState);
         if (holdsGun) {
-            UnitProceduralPoses.applyGunProcedural(entity, animState,
-                    this.body, this.head, this.rightArm, this.leftArm);
+            UnitProceduralPoses.applyGunProcedural(entity, animState, ageInTicks,
+                    this.unit, this.body, this.head, this.rightArm, this.leftArm,
+                    this.rightLeg, this.leftLeg);
         }
-        UnitProceduralPoses.applyUseItem(animState, ageInTicks,
-                this.head, this.rightArm, this.leftArm);
 
         TanyaFlightAnim.State flightState = TanyaFlightAnim.update(entity, ageInTicks);
         float flightBlend = flightState.flightBlend;
         if (flightBlend < 0.5F) {
             float prone = animState.smoothProneBlend() * (1.0F - flightBlend);
             if (prone > 0.001F) {
-                UnitProceduralPoses.applyPronePose(prone, this.head,
-                        this.rightArm, this.leftArm, this.rightLeg, this.leftLeg);
+                UnitProceduralPoses.applyPronePose(prone, ageInTicks, animState,
+                        this.body, this.head, this.rightArm, this.leftArm,
+                        this.rightLeg, this.leftLeg);
             }
             if (prone <= 0.5F) {
                 float crouch = animState.smoothCrouchBlend() * (1.0F - prone) * (1.0F - flightBlend);
@@ -162,13 +174,13 @@ public class VdfUnitModel extends HierarchicalModel<VdfUnitEntity> {
                     if (cls == null) {
                         cls = com.poseidon.sem_classsystem.faction.WeaponClass.RIFLE;
                     }
-                    UnitProceduralPoses.applyCrouchStance(crouch, cls, this.body, this.head,
+                    UnitProceduralPoses.applyCrouchStance(crouch, cls, this.unit, this.body, this.head,
                             this.rightArm, this.leftArm, this.rightLeg, this.leftLeg);
-                    UnitProceduralPoses.applyUseItem(animState, ageInTicks,
-                            this.head, this.rightArm, this.leftArm);
                 }
             }
         }
+        UnitProceduralPoses.applyUseItem(animState, ageInTicks,
+                this.head, this.rightArm, this.leftArm);
         if (flightBlend > 0.001F) {
             UnitProceduralPoses.applyUnitFlightPose(entity, ageInTicks, holdsGun,
                     this.unit, this.head, this.body,

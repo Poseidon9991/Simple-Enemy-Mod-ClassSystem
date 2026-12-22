@@ -37,8 +37,11 @@ public abstract class MixinHeadTrackingSmooth {
         float netHeadYaw = Mth.wrapDegrees(headYaw - bodyYaw);
         float headPitch = Mth.lerp(pt, living.xRotO, living.getXRot());
 
-        netHeadYaw = Mth.clamp(netHeadYaw, -this.maxYawDegrees, this.maxYawDegrees);
-        headPitch = Mth.clamp(headPitch, this.minPitchDegrees, this.maxPitchDegrees);
+        float maxYaw = Math.max(this.maxYawDegrees, 48.0F);
+        float minPitch = Math.min(this.minPitchDegrees, -42.0F);
+        float maxPitch = Math.max(this.maxPitchDegrees, 52.0F);
+        netHeadYaw = Mth.clamp(netHeadYaw, -maxYaw, maxYaw);
+        headPitch = Mth.clamp(headPitch, minPitch, maxPitch);
 
         this.head.yRot += netHeadYaw * Mth.DEG_TO_RAD;
         this.head.xRot += headPitch * Mth.DEG_TO_RAD;

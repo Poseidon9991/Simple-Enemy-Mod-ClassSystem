@@ -3,6 +3,7 @@ package com.poseidon.sem_classsystem.entity.ai;
 
 import com.mojang.logging.LogUtils;
 import com.poseidon.sem_classsystem.config.ClassSystemConfig;
+import com.poseidon.sem_classsystem.entity.UnitCrewPresentation;
 import com.poseidon.sem_classsystem.entity.VdfUnitEntity;
 import com.poseidon.sem_classsystem.faction.UnitClass;
 import com.poseidon.sem_classsystem.faction.UnitClassAttributes;
@@ -133,6 +134,9 @@ public class VdfGunAttackGoal extends Goal {
 
     @Override
     public boolean canUse() {
+        if (UnitCrewPresentation.shouldHideHeldWeapon(this.unit)) {
+            return false;
+        }
         LivingEntity target = this.unit.getTarget();
         return target != null && target.isAlive() && this.holdsGun();
     }
@@ -198,7 +202,7 @@ public class VdfGunAttackGoal extends Goal {
 
         double distSqr = this.unit.distanceToSqr(target);
         double dist = Math.sqrt(distSqr);
-        boolean canSee = this.unit.getSensing().hasLineOfSight(target);
+        boolean canSee = WeaponClassSupport.hasCombatLineOfSight(this.unit, target);
         this.seeTime = canSee ? this.seeTime + 1 : 0;
 
         // Effective class = assigned class with gun-subclass overlay
@@ -282,9 +286,22 @@ public class VdfGunAttackGoal extends Goal {
         if (allyInFireLine(target)) {
             return;
         }
-        // Blast standoff: never fire a launcher inside its own splash zone.
-        if ((cls == WeaponClass.HEAVY || cls == WeaponClass.JACK)
+        // Blast standoff & teammate explosion safety: never fire an explosive round if
+        // shooter or any protected ally is inside the predicted splash zone; draw sidearm if possible.
+        ResourceLocation vdfGunId = iGun.getGunId(gunStack);
+        CommonGunIndex heldIndex = vdfGunId == null ? null : TimelessAPI.getCommonGunIndex(vdfGunId).orElse(null);
+        BulletData heldBullet = heldIndex == null ? null : heldIndex.getBulletData();
+        boolean explosiveGun = heldBullet != null && heldBullet.getExplosionData() != null
+                && heldBullet.getExplosionData().isExplode();
+        if ((cls == WeaponClass.HEAVY || cls == WeaponClass.JACK || explosiveGun)
                 && insideBlastRadius(target, dist)) {
+            WeaponClass assigned = WeaponClassSupport.get(this.unit);
+            long swapNow = this.unit.level().getGameTime();
+            if (assigned != null && assigned != WeaponClass.PISTOL
+                    && UnitWeaponFallbackGoal.canSwapNow(this.unit, swapNow)
+                    && UnitWeaponFallbackGoal.hasUsableBackup(this.unit, assigned)) {
+                UnitWeaponFallbackGoal.swapToBackup(this.unit, assigned, swapNow);
+            }
             return;
         }
         // Distance-scaled scoped hold: close-range snaps fire immediately or via quick-scope.
@@ -327,6 +344,16 @@ public class VdfGunAttackGoal extends Goal {
                 (float) dist, baseSpread, spreadInc, this.unit.getRandom());
         final float yaw = AiGunSpreadHelper.CalculateSpread(idealYaw,
                 (float) dist, baseSpread, spreadInc, this.unit.getRandom());
+        if (explosiveGun && WeaponClassSupport.isExplosiveShotUnsafe(this.unit, target, heldIndex, pitch, yaw)) {
+            WeaponClass assigned = WeaponClassSupport.get(this.unit);
+            long swapNow = this.unit.level().getGameTime();
+            if (assigned != null && assigned != WeaponClass.PISTOL
+                    && UnitWeaponFallbackGoal.canSwapNow(this.unit, swapNow)
+                    && UnitWeaponFallbackGoal.hasUsableBackup(this.unit, assigned)) {
+                UnitWeaponFallbackGoal.swapToBackup(this.unit, assigned, swapNow);
+            }
+            return;
+        }
         ShootResult result = operator.shoot(() -> pitch, () -> yaw);
         logShootResult(result);
 
@@ -413,8 +440,15 @@ public class VdfGunAttackGoal extends Goal {
         if (bullet.getSpeed() <= 0) {
             return pos;
         }
-        double t = Math.min(dist / (bullet.getSpeed() / 20.0),
-                launcher ? 24.0 : 8.0);
+        double tMax = launcher ? 45.0 : 8.0;
+        double t = Math.min(dist / (bullet.getSpeed() / 20.0), tMax);
+        double[] arcTicks = new double[1];
+        double drop = launcher
+                ? WeaponClassSupport.solveBallisticAimUp(this.unit.getEyePosition(), pos, bullet, arcTicks)
+                : Math.min(0.5 * bullet.getGravity() * t * t, 3.0);
+        if (launcher && arcTicks[0] > t) {
+            t = Math.min(arcTicks[0], tMax);
+        }
         Vec3 delta = target.getDeltaMovement();        // blocks per tick
         // Monsters move dumb and get fully led; players stay dodgeable.
         double leadScale = switch (cls) {
@@ -424,8 +458,6 @@ public class VdfGunAttackGoal extends Goal {
         };
         // Only airborne motion (jumps/falls) moves the aim point vertically.
         double leadY = target.onGround() ? 0.0 : delta.y * t * leadScale;
-        double drop = Math.min(0.5 * bullet.getGravity() * t * t,
-                launcher ? 30.0 : 3.0);
         return new Vec3(pos.x + delta.x * t * leadScale,
                 pos.y + leadY + drop,
                 pos.z + delta.z * t * leadScale);
@@ -440,8 +472,11 @@ public class VdfGunAttackGoal extends Goal {
                 || !bullet.getExplosionData().isExplode()) {
             return false;
         }
-        double danger = Math.min(bullet.getExplosionData().getRadius() + 2.5D, 12.0D);
-        return dist < danger;
+        double danger = Math.min(Math.max(4.5D, bullet.getExplosionData().getRadius() + 2.5D), 12.0D);
+        double dangerSqr = danger * danger;
+        return dist < danger
+                || WeaponClassSupport.hasFriendlyNearPoint(
+                        this.unit, target, target.position(), danger, dangerSqr);
     }
 
     // ---- tactical movement, weapon swap & squad awareness ----------------
@@ -661,14 +696,12 @@ public class VdfGunAttackGoal extends Goal {
     private boolean allyInFireLine(LivingEntity target) {
         Vec3 start = this.unit.getEyePosition();
         Vec3 end = target.getEyePosition();
-        UnitClass ownFaction = UnitClass.of(this.unit);
         var allies = this.unit.level().getEntitiesOfClass(
                 LivingEntity.class,
                 this.unit.getBoundingBox().expandTowards(end.subtract(start)).inflate(0.6D),
                 other -> other != this.unit && other != target && other.isAlive()
-                        && (this.unit.isAlliedTo(other)
-                        || VdfUnitEntity.isProtectedAlly(other)
-                        || (ownFaction != null && ownFaction == UnitClass.of(other))));
+                        && (WeaponClassSupport.isProtectedOrSameTeam(this.unit, other)
+                        || VdfUnitEntity.isProtectedAlly(other)));
         for (LivingEntity ally : allies) {
             if (ally.getBoundingBox().inflate(0.45D).clip(start, end).isPresent()) {
                 double ddx = end.x - start.x;

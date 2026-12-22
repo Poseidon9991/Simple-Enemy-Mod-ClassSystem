@@ -13,15 +13,23 @@ import net.minecraftforge.fml.ModLoadingContext;
 import net.minecraftforge.fml.config.ModConfig;
 
 // EnumMap is a fast Map specialised for enum keys
+import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 
 public class ClassSystemConfig {
 
-    // The builder accumulates every config key + section, then .build() freezes it
+    // Split into 3 focused config specs under config/sem_classsystem/:
+    //   common.toml - gameplay, raids, claims, needs, garrisons, compat
+    //   combat.toml - per-faction attributes & per-class combat tuning
+    //   tanya.toml  - Imperial Aerial Mage flight, barrier & spell artillery
     private static final ForgeConfigSpec.Builder BUILDER = new ForgeConfigSpec.Builder();
-    // The finished spec - handed to Forge in register()
+    private static final ForgeConfigSpec.Builder COMBAT_BUILDER = new ForgeConfigSpec.Builder();
+    private static final ForgeConfigSpec.Builder TANYA_BUILDER = new ForgeConfigSpec.Builder();
     public static final ForgeConfigSpec SPEC;
+    public static final ForgeConfigSpec COMBAT_SPEC;
+    public static final ForgeConfigSpec TANYA_SPEC;
 
     // faction -> its 4 attribute values  (phase 1)
     private static final Map<UnitClass, Entry> ENTRIES = new EnumMap<>(UnitClass.class);
@@ -103,150 +111,117 @@ public class ClassSystemConfig {
     // ---- [terrorist_spawning]: Desert patrols & global night raids -----
     private static ForgeConfigSpec.BooleanValue TERRORIST_NATURAL_SPAWNS_ENABLED;
     private static ForgeConfigSpec.BooleanValue TERRORIST_RAID_ENABLED;
+    private static ForgeConfigSpec.DoubleValue TERRORIST_ARMOR_DROP_CHANCE;
+
+    // ---- [superbwarfare]: Soft-dep SBW ground vehicles, mortars & AT -----
+    private static ForgeConfigSpec.BooleanValue SBW_OWNED_ENABLED;
+    private static ForgeConfigSpec.BooleanValue SBW_HOSTILE_WEAPONS_ENABLED;
+    private static ForgeConfigSpec.BooleanValue SBW_HOSTILE_MORTARS_ENABLED;
+    private static ForgeConfigSpec.BooleanValue SBW_HOSTILE_VEHICLES_ENABLED;
+    private static ForgeConfigSpec.BooleanValue SBW_HOSTILE_BOARD_ABANDONED;
+    private static ForgeConfigSpec.IntValue SBW_LAUNCHER_LOCK_TICKS;
+    private static ForgeConfigSpec.DoubleValue SBW_AT_ENGAGE_RANGE;
+    private static ForgeConfigSpec.DoubleValue SBW_AA_RANGE;
+    private static ForgeConfigSpec.DoubleValue SBW_MORTAR_FRIENDLY_SAFE_RADIUS;
+    private static ForgeConfigSpec.DoubleValue SBW_VEHICLE_BAILOUT_HP_FRAC;
+    private static ForgeConfigSpec.DoubleValue SBW_MORTAR_MAX_RANGE;
+    private static ForgeConfigSpec.DoubleValue SBW_TYPE63_MAX_RANGE;
+    private static ForgeConfigSpec.DoubleValue SBW_ARTILLERY_MAX_RANGE;
+    private static ForgeConfigSpec.BooleanValue SBW_AUTO_PARK_AT_DEPOT;
+    private static ForgeConfigSpec.BooleanValue SBW_HOSTILE_DRONES_ENABLED;
+    private static ForgeConfigSpec.DoubleValue SBW_DRONE_MAX_RANGE;
+    private static ForgeConfigSpec.BooleanValue SBW_HOSTILE_HELICOPTERS_ENABLED;
+    private static ForgeConfigSpec.DoubleValue SBW_HELI_CRUISE_AGL;
+    private static ForgeConfigSpec.DoubleValue SBW_HELI_ENGAGE_RANGE;
+    private static ForgeConfigSpec.IntValue SBW_HELI_IDLE_LAND_SECONDS;
+    private static ForgeConfigSpec.DoubleValue SBW_HOSTILE_VEHICLE_CHANCE;
+    private static ForgeConfigSpec.DoubleValue SBW_HOSTILE_HELI_CHANCE;
+    private static ForgeConfigSpec.DoubleValue SBW_HOSTILE_MORTAR_CHANCE;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_POOL_RU_GROUND;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_POOL_US_GROUND;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_POOL_TERRORIST_GROUND;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_POOL_RU_HELI;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_POOL_US_HELI;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_POOL_TERRORIST_HELI;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_POOL_MORTAR;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_ROLE_TANK;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_ROLE_ARTILLERY;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_ROLE_SPAA;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_ROLE_IFV;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_ROLE_ATTACK_HELI;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_ROLE_TRANSPORT_HELI;
 
     // static {} runs once at class load - defines ALL keys before register()
     static {
 
-        // ================= PHASE 1: per-faction attributes =================
+        // ================= COMBAT CONFIG: per-faction attributes =================
         for (UnitClass unitClass : UnitClass.values()) {
-            // One [ru_unit] / [us_unit] / [pmc_unit] section each
-            BUILDER.push(unitClass.configSection());
-            BUILDER.comment(unitClass.comment());
+            COMBAT_BUILDER.push(unitClass.configSection());
+            COMBAT_BUILDER.comment(unitClass.comment());
 
             Entry entry = new Entry(
-                    // max HP of this faction's soldiers (SEM default 20)
-                    BUILDER.comment("Max Health for " + unitClass.displayName() + " units")
+                    COMBAT_BUILDER.comment("Max Health for " + unitClass.displayName() + " units")
                             .defineInRange("health", factionHealthDefault(unitClass), 1.0, 200.0),
-                    // movement speed attribute (SEM default 0.27)
-                    BUILDER.comment("Walk Speed for " + unitClass.displayName() + " units")
+                    COMBAT_BUILDER.comment("Walk Speed for " + unitClass.displayName() + " units")
                             .defineInRange("speed", factionSpeedDefault(unitClass), 0.05, 1.5),
-                    // how far the unit spots targets (SEM default 96)
-                    BUILDER.comment("Detection Range for " + unitClass.displayName() + " units")
+                    COMBAT_BUILDER.comment("Detection Range for " + unitClass.displayName() + " units")
                             .defineInRange("detectionRange", factionRangeDefault(unitClass), 32.0, 384.0),
-                    // faction-wide accuracy tweak, stacked on the class multiplier
-                    BUILDER.comment(
-                                    "Accuracy multiplier for " + unitClass.displayName() + " units",
-                                    "Scales the base bullet spread: 1.0 = SEM default accuracy,",
-                                    "lower = more accurate, higher = less accurate.",
-                                    "Stacks with the per-class multiplier in [class_tuning].")
+                    COMBAT_BUILDER.comment("Accuracy multiplier (lower = tighter; stacks with [class_tuning])")
                             .defineInRange("accuracySpreadMultiplier", factionSpreadDefault(unitClass), 0.0, 10.0)
             );
 
-            ENTRIES.put(unitClass, entry);   // remember section for later lookup
-            BUILDER.pop();                   // close the [section]
+            ENTRIES.put(unitClass, entry);
+            COMBAT_BUILDER.pop();
         }
 
-        // ================= PHASE 2: per-class combat tuning =================
-        BUILDER.push("class_tuning");
-        BUILDER.comment("Per-weapon-class combat behaviour.",
+        // ================= COMBAT CONFIG: per-class combat tuning =================
+        COMBAT_BUILDER.push("class_tuning");
+        COMBAT_BUILDER.comment(
+                "Per-weapon-class combat behaviour.",
                 "accuracySpreadMultiplier: bullet spread scale (lower = more accurate)",
                 "rangeFalloffMultiplier: how fast accuracy worsens with distance (higher = worse at range)",
                 "burstLengthMultiplier: shots per burst scale (min 1 shot always)",
                 "cooldownMultiplier: pause between bursts scale (lower = higher fire rate)",
-                "crouchWhileFiring: unit takes a knee while the shoot goal runs",
-                "crouchSpreadMultiplier: extra accuracy bonus while crouched (lower = tighter)",
-                "tacticalPatienceMultiplier: no-LoS wait time before flanking (lower = flanks sooner)",
-                "tacticalFlankDurationMultiplier: flank arc time before a forced rush",
-                "tacticalRushSpeedMultiplier: movement speed of the forced rush",
-                "tacticalForcedRush: false = never charges on flank timeout, keeps arcing instead",
-                "tacticalRetreatHealthMultiplier: low-health cover threshold scale (higher = hides sooner)",
-                "tacticalCloseRangeMultiplier: close-quarters band edge scale (higher = CQB from further out)");
+                "engageDistance: preferred fighting distance in blocks",
+                "shootDistanceMultiplier: max firing range scale",
+                "approachSpeedMultiplier: movement speed while advancing",
+                "crouchWhileFiring / crouchSpreadMultiplier: kneel & tighten spread while firing",
+                "tacticalPatienceMultiplier: no-LoS wait before flanking (lower = flanks sooner)",
+                "tacticalFlankDurationMultiplier / tacticalRushSpeedMultiplier / tacticalForcedRush: flank & rush behaviour",
+                "tacticalRetreatHealthMultiplier: low-HP cover threshold scale (higher = hides sooner)",
+                "tacticalCloseRangeMultiplier / tacticalKiteDistance: CQB range & keep-away distance",
+                "proneDistance / sidearmDrawDistance / sidearmReturnDistance: prone range & backup pistol swap");
 
         for (WeaponClass cls : WeaponClass.values()) {
-            // One [class_tuning.smg] / [class_tuning.rifle] / ... section each
-            BUILDER.push(cls.configKey());
+            COMBAT_BUILDER.push(cls.configKey());
 
-            // Defaults tuned per class role:
-            //   SMG     - sloppy at range, fast follow-up bursts
-            //   RIFLE   - untouched baseline (all x1.0)
-            //   SHOTGUN - tight up close, falls off hard with distance
-            //   SNIPER  - very tight grouping, 1-shot "bursts", long pauses
-            //   HEAVYMG - wide-ish but steady stream of fire
             ClassEntry entry = new ClassEntry(
-                    // The name-tag suffix, e.g. "US Unit - Breacher"
-                    BUILDER.comment("Nickname shown in the unit name tag")
-                            .define("nickname", cls.defaultNickname()),
-                    BUILDER.comment("Bullet spread multiplier (lower = more accurate)")
-                            .defineInRange("accuracySpreadMultiplier", classSpreadDefault(cls), 0.0, 10.0),
-                    BUILDER.comment("Distance accuracy falloff multiplier (higher = worse at range)")
-                            .defineInRange("rangeFalloffMultiplier", classFalloffDefault(cls), 0.0, 20.0),
-                    BUILDER.comment("Burst length multiplier (shots per burst)")
-                            .defineInRange("burstLengthMultiplier", classBurstDefault(cls), 0.0, 20.0),
-                    BUILDER.comment("Cooldown multiplier between bursts (lower = fires faster)")
-                            .defineInRange("cooldownMultiplier", classCooldownDefault(cls), 0.0, 20.0),
-                    BUILDER.comment(
-                                    "Preferred fighting distance in blocks - how close the unit",
-                                    "tries to get to its target before it stops advancing",
-                                    "(SEM default ~90). Low = charges in, high = holds position.")
-                            .defineInRange("engageDistance", classEngageDefault(cls), 2.0, 384.0),
-                    BUILDER.comment(
-                                    "Max shooting distance multiplier - how far the unit fires from",
-                                    "(lower = holds fire until close, higher = reaches further)")
-                            .defineInRange("shootDistanceMultiplier", classShootDefault(cls), 0.1, 5.0),
-                    BUILDER.comment("Movement speed multiplier while advancing on a target")
-                            .defineInRange("approachSpeedMultiplier", classApproachDefault(cls), 0.3, 3.0),
-                    BUILDER.comment(
-                                    "Whether this class crouches while firing - snipers take a",
-                                    "knee, machine-gunners brace; assault classes stay mobile.")
-                            .define("crouchWhileFiring", classCrouchDefault(cls)),
-                    BUILDER.comment(
-                                    "Spread multiplier applied while crouched (lower = tighter).",
-                                    "Only matters for classes with crouchWhileFiring = true.")
-                            .defineInRange("crouchSpreadMultiplier", 0.8, 0.05, 2.0),
-                    BUILDER.comment(
-                                    "Tactical AI: patience multiplier - how long the unit waits",
-                                    "without line of sight before it starts flanking.",
-                                    "(lower = flanks sooner, higher = holds position waiting)")
-                            .defineInRange("tacticalPatienceMultiplier", classPatienceDefault(cls), 0.05, 10.0),
-                    BUILDER.comment(
-                                    "Tactical AI: flank duration multiplier - how long the unit",
-                                    "keeps arcing around the target before SEM forces a rush.")
-                            .defineInRange("tacticalFlankDurationMultiplier", classFlankDurationDefault(cls), 0.1, 10.0),
-                    BUILDER.comment("Tactical AI: movement speed multiplier of the forced rush")
-                            .defineInRange("tacticalRushSpeedMultiplier", classRushSpeedDefault(cls), 0.3, 3.0),
-                    BUILDER.comment(
-                                    "Tactical AI: whether a flank timeout triggers a forced charge.",
-                                    "false = the unit re-arms a fresh flank arc instead of rushing -",
-                                    "hold-position classes (Camper, Suppressor) use this.")
-                            .define("tacticalForcedRush", classForcedRushDefault(cls)),
-                    BUILDER.comment(
-                                    "Tactical AI: retreat health threshold multiplier - scales the",
-                                    "health fraction (SEM default 35%) below which the unit hides.",
-                                    "higher = seeks cover earlier, lower = fights wounded longer.")
-                            .defineInRange("tacticalRetreatHealthMultiplier", classRetreatHealthDefault(cls), 0.1, 3.0),
-                    BUILDER.comment(
-                                    "Tactical AI: close-range band edge multiplier - scales the",
-                                    "distance where CQB tactics start (SEM default 15 blocks).",
-                                    "higher = shotgun-style close tactics from further out.")
-                            .defineInRange("tacticalCloseRangeMultiplier", classCloseRangeDefault(cls), 0.3, 4.0),
-                    BUILDER.comment(
-                                    "Tactical AI: keep-away distance in blocks - while engaged, if",
-                                    "the target gets closer than this the unit back-pedals instead",
-                                    "of holding position. 0 disables it; Campers use it to keep",
-                                    "sniper standoff instead of standing still as enemies close in.")
-                            .defineInRange("tacticalKiteDistance", classKiteDistanceDefault(cls), 0.0, 96.0),
-                    BUILDER.comment(
-                                    "Go-prone distance in blocks - past this range a stationary",
-                                    "unit lies flat to fire (smaller silhouette, braced shot).",
-                                    "0 disables prone; between crouch range and prone distance",
-                                    "the unit kneels instead.")
-                            .defineInRange("proneDistance", classProneDistanceDefault(cls), 0.0, 200.0),
-                    BUILDER.comment(
-                                    "Sidearm draw distance in blocks - if an enemy closes inside",
-                                    "this range the long-range class pulls its pistol. 0 disables",
-                                    "the sidearm swap for this class (it keeps the primary out).")
-                            .defineInRange("sidearmDrawDistance", classSidearmDrawDefault(cls), 0.0, 64.0),
-                    BUILDER.comment(
-                                    "Sidearm return distance in blocks - the unit swaps back to",
-                                    "its primary once no live enemy is inside this range.",
-                                    "Should be comfortably above sidearmDrawDistance.")
-                            .defineInRange("sidearmReturnDistance", classSidearmReturnDefault(cls), 0.0, 96.0)
+                    COMBAT_BUILDER.define("nickname", cls.defaultNickname()),
+                    COMBAT_BUILDER.defineInRange("accuracySpreadMultiplier", classSpreadDefault(cls), 0.0, 10.0),
+                    COMBAT_BUILDER.defineInRange("rangeFalloffMultiplier", classFalloffDefault(cls), 0.0, 20.0),
+                    COMBAT_BUILDER.defineInRange("burstLengthMultiplier", classBurstDefault(cls), 0.0, 20.0),
+                    COMBAT_BUILDER.defineInRange("cooldownMultiplier", classCooldownDefault(cls), 0.0, 20.0),
+                    COMBAT_BUILDER.defineInRange("engageDistance", classEngageDefault(cls), 2.0, 384.0),
+                    COMBAT_BUILDER.defineInRange("shootDistanceMultiplier", classShootDefault(cls), 0.1, 5.0),
+                    COMBAT_BUILDER.defineInRange("approachSpeedMultiplier", classApproachDefault(cls), 0.3, 3.0),
+                    COMBAT_BUILDER.define("crouchWhileFiring", classCrouchDefault(cls)),
+                    COMBAT_BUILDER.defineInRange("crouchSpreadMultiplier", 0.8, 0.05, 2.0),
+                    COMBAT_BUILDER.defineInRange("tacticalPatienceMultiplier", classPatienceDefault(cls), 0.05, 10.0),
+                    COMBAT_BUILDER.defineInRange("tacticalFlankDurationMultiplier", classFlankDurationDefault(cls), 0.1, 10.0),
+                    COMBAT_BUILDER.defineInRange("tacticalRushSpeedMultiplier", classRushSpeedDefault(cls), 0.3, 3.0),
+                    COMBAT_BUILDER.define("tacticalForcedRush", classForcedRushDefault(cls)),
+                    COMBAT_BUILDER.defineInRange("tacticalRetreatHealthMultiplier", classRetreatHealthDefault(cls), 0.1, 3.0),
+                    COMBAT_BUILDER.defineInRange("tacticalCloseRangeMultiplier", classCloseRangeDefault(cls), 0.3, 4.0),
+                    COMBAT_BUILDER.defineInRange("tacticalKiteDistance", classKiteDistanceDefault(cls), 0.0, 96.0),
+                    COMBAT_BUILDER.defineInRange("proneDistance", classProneDistanceDefault(cls), 0.0, 200.0),
+                    COMBAT_BUILDER.defineInRange("sidearmDrawDistance", classSidearmDrawDefault(cls), 0.0, 64.0),
+                    COMBAT_BUILDER.defineInRange("sidearmReturnDistance", classSidearmReturnDefault(cls), 0.0, 96.0)
             );
 
             CLASS_ENTRIES.put(cls, entry);
-            BUILDER.pop();
+            COMBAT_BUILDER.pop();
         }
-        BUILDER.pop();   // close [class_tuning]
+        COMBAT_BUILDER.pop();   // close [class_tuning]
 
         // ================= GENERAL: global unit tweaks =================
         BUILDER.push("general");
@@ -368,11 +343,11 @@ public class ClassSystemConfig {
                 .comment("Multiplier applied to rolled raid squad size (2.5 = 2-3x larger raids: ~8-15 raiders)")
                 .defineInRange("squadSizeMultiplier", 2.5, 1.0, 5.0);
         NIGHT_RAID_DISTANCE = BUILDER
-                .comment("Minimum spawn distance in blocks from players (48.0 = 3 chunks; raids roll 3-6 chunks away)")
-                .defineInRange("spawnDistance", 48.0, 48.0, 128.0);
+                .comment("Minimum spawn distance in blocks from players (80.0 = 5 chunks; raids roll 5-8 chunks away)")
+                .defineInRange("spawnDistance", 80.0, 64.0, 160.0);
         NIGHT_RAID_CLAIM_BUFFER = BUILDER
-                .comment("Minimum blocks outside a player's claimed chunks raids spawn (48.0 = 3 chunks)")
-                .defineInRange("claimEdgeBuffer", 48.0, 16.0, 96.0);
+                .comment("Minimum blocks outside a player's claimed chunks raids spawn (56.0 = 3.5 chunks)")
+                .defineInRange("claimEdgeBuffer", 56.0, 24.0, 112.0);
         NIGHT_RAID_AIRDROP_ENABLED = BUILDER
                 .comment("Drop a supply crate airdrop with guns, ammo, food and gear upon defeating a raid")
                 .define("airdropEnabled", true);
@@ -476,76 +451,76 @@ public class ClassSystemConfig {
                         "while out of combat.")
                 .define("lootPickup", true);
 
-        BUILDER.push("tanya_armor");
-        TANYA_FLIGHT_MINUTES = BUILDER
+        TANYA_BUILDER.push("tanya_armor");
+        TANYA_FLIGHT_MINUTES = TANYA_BUILDER
                 .comment("Total active aerial flight duration in minutes when wearing",
                         "the full Imperial Aerial Mage (Tanya) armor set.")
                 .defineInRange("flightMinutes", 5.0, 0.5, 60.0);
-        TANYA_RECHARGE_PER_TICK = BUILDER
+        TANYA_RECHARGE_PER_TICK = TANYA_BUILDER
                 .comment("Flight ticks restored per tick while standing on the ground",
                         "(2 = 2x recharge rate, 1 = 1:1 with flight drain).")
                 .defineInRange("rechargePerTick", 2, 1, 20);
-        TANYA_BOOST_FLIGHT_SPEED = BUILDER
+        TANYA_BOOST_FLIGHT_SPEED = TANYA_BUILDER
                 .comment("Player flyingSpeed while Type-95 Flight Booster Mode ([X]) is active (vanilla default is 0.05; 0.12 = 2.4x faster).")
                 .defineInRange("boostFlightSpeed", 0.12, 0.06, 0.30);
-        TANYA_BOOST_DRAIN_PER_TICK = BUILDER
+        TANYA_BOOST_DRAIN_PER_TICK = TANYA_BUILDER
                 .comment("Total mana ticks drained per tick while flying in Booster Mode (4 = 4x normal flight drain).")
                 .defineInRange("boostDrainPerTick", 4, 2, 20);
-        TANYA_BARRIER_DRAIN_PER_TICK = BUILDER
+        TANYA_BARRIER_DRAIN_PER_TICK = TANYA_BUILDER
                 .comment("Passive mana ticks drained per tick while Active Mana Barrier is deployed.")
                 .defineInRange("barrierDrainPerTick", 1, 0, 20);
-        TANYA_BARRIER_DAMAGE_REDUCTION = BUILDER
+        TANYA_BARRIER_DAMAGE_REDUCTION = TANYA_BUILDER
                 .comment("Fraction of incoming gun/projectile damage absorbed by the Mana Barrier (0.75 = 75%).")
                 .defineInRange("barrierDamageReduction", 0.75, 0.1, 0.95);
-        TANYA_BARRIER_MANA_PER_DAMAGE = BUILDER
+        TANYA_BARRIER_MANA_PER_DAMAGE = TANYA_BUILDER
                 .comment("Mana ticks drained per 1.0 incoming attack damage absorbed by the Mana Barrier (35.0 = ~350 mana per 10-dmg shot; heavy blasts shatter barrier).")
                 .defineInRange("barrierManaPerDamage", 35.0, 1.0, 200.0);
-        TANYA_SPELL_BULLET_MANA_COST = BUILDER
+        TANYA_SPELL_BULLET_MANA_COST = TANYA_BUILDER
                 .comment("Mana ticks consumed per Mana-Infused Spell Sniping shot.")
                 .defineInRange("spellBulletManaCost", 40, 0, 600);
-        TANYA_SPELL_BULLET_DAMAGE_MULT = BUILDER
+        TANYA_SPELL_BULLET_DAMAGE_MULT = TANYA_BUILDER
                 .comment("Damage multiplier applied to Mana-Infused Spell Sniping shots.")
                 .defineInRange("spellBulletDamageMultiplier", 1.35, 1.0, 3.0);
-        TANYA_SPELL_BULLET_VELOCITY_MULT = BUILDER
+        TANYA_SPELL_BULLET_VELOCITY_MULT = TANYA_BUILDER
                 .comment("Velocity multiplier applied to Mana-Infused Spell Sniping shots.")
                 .defineInRange("spellBulletVelocityMultiplier", 1.45, 1.0, 2.5);
-        TANYA_SPELL_BULLET_BLAST_RADIUS = BUILDER
+        TANYA_SPELL_BULLET_BLAST_RADIUS = TANYA_BUILDER
                 .comment("Kinetic mana detonation radius on bullet impact (blocks, 0 to disable AoE).")
                 .defineInRange("spellBulletBlastRadius", 2.5, 0.0, 8.0);
-        TANYA_ARTILLERY_CAST_TICKS = BUILDER
+        TANYA_ARTILLERY_CAST_TICKS = TANYA_BUILDER
                 .comment("Channel/enchantment ticks required before the Type-95 Explosion Formula arms the next bullet (60 = 3s).")
                 .defineInRange("artilleryCastTicks", 60, 10, 200);
-        TANYA_ARTILLERY_MANA_COST = BUILDER
+        TANYA_ARTILLERY_MANA_COST = TANYA_BUILDER
                 .comment("Base mana ticks consumed when firing the enchanted Explosion Formula bullet.")
                 .defineInRange("artilleryManaCost", 240, 0, 4000);
-        TANYA_ARTILLERY_MANA_COST_MULT = BUILDER
+        TANYA_ARTILLERY_MANA_COST_MULT = TANYA_BUILDER
                 .comment("Mana cost multiplier for the upgraded colossal Explosion Formula (4.5 = ~1080 mana per blast).")
                 .defineInRange("artilleryManaCostMultiplier", 4.5, 1.0, 20.0);
-        TANYA_ARTILLERY_COOLDOWN_TICKS = BUILDER
+        TANYA_ARTILLERY_COOLDOWN_TICKS = TANYA_BUILDER
                 .comment("Base cooldown in ticks after firing the Explosion Formula bullet (120 = 6s).")
                 .defineInRange("artilleryCooldownTicks", 120, 0, 2400);
-        TANYA_ARTILLERY_COOLDOWN_MULT = BUILDER
+        TANYA_ARTILLERY_COOLDOWN_MULT = TANYA_BUILDER
                 .comment("Cooldown multiplier for the upgraded colossal Explosion Formula (3.5 = ~21s cooldown).")
                 .defineInRange("artilleryCooldownMultiplier", 3.5, 1.0, 20.0);
-        TANYA_ARTILLERY_DAMAGE_MULT = BUILDER
+        TANYA_ARTILLERY_DAMAGE_MULT = TANYA_BUILDER
                 .comment("Direct-hit bullet damage multiplier for the enchanted Explosion Formula shot.")
                 .defineInRange("artilleryDamageMultiplier", 6.0, 1.0, 40.0);
-        TANYA_ARTILLERY_BLAST_DAMAGE = BUILDER
+        TANYA_ARTILLERY_BLAST_DAMAGE = TANYA_BUILDER
                 .comment("Base epicenter AoE magic explosion damage dealt by the Explosion Formula shot.")
                 .defineInRange("artilleryBlastDamage", 220.0, 4.0, 4000.0);
-        TANYA_ARTILLERY_BLAST_RADIUS = BUILDER
+        TANYA_ARTILLERY_BLAST_RADIUS = TANYA_BUILDER
                 .comment("Base explosion radius (in blocks) of the Explosion Formula detonation.")
                 .defineInRange("artilleryBlastRadius", 18.0, 1.0, 96.0);
-        TANYA_ARTILLERY_BLAST_POWER = BUILDER
+        TANYA_ARTILLERY_BLAST_POWER = TANYA_BUILDER
                 .comment("Primary devastation scale for Explosion Formula (5.0 default).")
                 .defineInRange("artilleryBlastPower", 5.0, 1.0, 16.0);
-        TANYA_ARTILLERY_ULTIMATE_SCALE = BUILDER
+        TANYA_ARTILLERY_ULTIMATE_SCALE = TANYA_BUILDER
                 .comment("Additional colossal blast multiplier stacked on top of artilleryBlastPower (3.2 = massive blast zone, crater & damage).")
                 .defineInRange("artilleryUltimateScale", 3.2, 1.0, 6.0);
-        TANYA_ARTILLERY_BREAK_BLOCKS = BUILDER
+        TANYA_ARTILLERY_BREAK_BLOCKS = TANYA_BUILDER
                 .comment("Whether the Explosion Formula blast destroys terrain blocks like RPG ammo (false = non-griefing).")
-                .define("artilleryBreakBlocks", true);
-        BUILDER.pop();   // close [tanya_armor]
+                .define("artilleryBreakBlocks", false);
+        TANYA_BUILDER.pop();   // close [tanya_armor]
 
         BUILDER.push("terrorist_spawning");
         TERRORIST_NATURAL_SPAWNS_ENABLED = BUILDER
@@ -554,10 +529,151 @@ public class ClassSystemConfig {
         TERRORIST_RAID_ENABLED = BUILDER
                 .comment("Allow Terrorist Insurgent squads to appear as a Night Raid faction in any biome.")
                 .define("raidEnabled", true);
+        TERRORIST_ARMOR_DROP_CHANCE = BUILDER
+                .comment("Per-piece bonus trophy drop chance (0.0-1.0) when a player kills a Terrorist Insurgent (all 4 armor variants).")
+                .defineInRange("armorDropChance", 0.05, 0.0, 1.0);
         BUILDER.pop();   // close [terrorist_spawning]
 
-        // Freeze the builder into the immutable spec Forge will register
+        BUILDER.push("superbwarfare");
+        BUILDER.comment("Soft-dependency integration with Superb Warfare (mortars, ground vehicles, TOWs, Javelin/Igla).");
+        SBW_OWNED_ENABLED = BUILDER
+                .comment("Allow owned units (PMC, BHQ, VDF) to use SBW handheld weapons, mortars, emplacements, and ground vehicles.")
+                .define("ownedEnabled", true);
+        SBW_HOSTILE_WEAPONS_ENABLED = BUILDER
+                .comment("Allow hostile units (RU, US, Terrorists) to use SBW handheld weapons / launchers (default false).")
+                .define("hostileWeaponsEnabled", false);
+        SBW_HOSTILE_MORTARS_ENABLED = BUILDER
+                .comment("Allow hostile units to man abandoned mortars and spawn crewed mortar batteries (default false).")
+                .define("hostileMortarsEnabled", false);
+        SBW_HOSTILE_VEHICLES_ENABLED = BUILDER
+                .comment("Allow hostile units (RU, US, Terrorists) to spawn crewed in Night Raid ground vehicles (default false).")
+                .define("hostileVehiclesEnabled", false);
+        SBW_HOSTILE_BOARD_ABANDONED = BUILDER
+                .comment("Allow hostile units (RU, US, Terrorists) to board nearby abandoned ground vehicles even when not spawning with them (default true).")
+                .define("hostileBoardAbandonedVehicles", true);
+        SBW_LAUNCHER_LOCK_TICKS = BUILDER
+                .comment("Lock-on dwell ticks before Javelin/Igla fires (30 = 1.5s telegraph).")
+                .defineInRange("launcherLockTicks", 30, 0, 100);
+        SBW_AT_ENGAGE_RANGE = BUILDER
+                .comment("Max engagement range in blocks for handheld AT launchers (Javelin/RPG).")
+                .defineInRange("atEngageRange", 96.0, 16.0, 200.0);
+        SBW_AA_RANGE = BUILDER
+                .comment("Max engagement range in blocks for handheld AA launchers (Igla).")
+                .defineInRange("aaEngageRange", 140.0, 24.0, 256.0);
+        SBW_MORTAR_FRIENDLY_SAFE_RADIUS = BUILDER
+                .comment("Minimum distance in blocks from friendly units before a mortar will fire at a coordinate.")
+                .defineInRange("mortarFriendlySafeRadius", 10.0, 0.0, 32.0);
+        SBW_VEHICLE_BAILOUT_HP_FRAC = BUILDER
+                .comment("Hull HP fraction below which AI crew bails out of a burning/critical ground vehicle.")
+                .defineInRange("vehicleBailoutHpFrac", 0.20, 0.05, 0.60);
+        SBW_MORTAR_MAX_RANGE = BUILDER
+                .comment("Max indirect-fire range in blocks for manned mortars.")
+                .defineInRange("mortarMaxRange", 180.0, 48.0, 800.0);
+        SBW_TYPE63_MAX_RANGE = BUILDER
+                .comment("Max indirect-fire range in blocks for manned Type 63 rocket artillery.")
+                .defineInRange("type63MaxRange", 240.0, 64.0, 800.0);
+        SBW_ARTILLERY_MAX_RANGE = BUILDER
+                .comment("Max indirect-fire range in blocks for mobile artillery vehicles (HIMARS/BM-21/SPGs).")
+                .defineInRange("artilleryMaxRange", 220.0, 64.0, 800.0);
+        SBW_AUTO_PARK_AT_DEPOT = BUILDER
+                .comment("If true, idle owned vehicles low on HP/power/ammo automatically drive to the nearest Vehicle Depot pad.")
+                .define("autoParkAtDepot", true);
+        SBW_HOSTILE_DRONES_ENABLED = BUILDER
+                .comment("Allow hostile units (RU, US, Terrorists) to deploy or operate drones in raids (default false).")
+                .define("hostileDronesEnabled", false);
+        SBW_DRONE_MAX_RANGE = BUILDER
+                .comment("Max operating radius in blocks for AI-piloted drones.")
+                .defineInRange("droneMaxRange", 220.0, 48.0, 600.0);
+        SBW_HOSTILE_HELICOPTERS_ENABLED = BUILDER
+                .comment("Allow hostile units (RU, US, Terrorists) to spawn/board helicopters in raids (default false).")
+                .define("hostileHelicoptersEnabled", false);
+        SBW_HELI_CRUISE_AGL = BUILDER
+                .comment("Default cruise height in blocks above terrain/trees for AI-flown helicopters.")
+                .defineInRange("heliCruiseAgl", 32.0, 14.0, 72.0);
+        SBW_HELI_ENGAGE_RANGE = BUILDER
+                .comment("Max combat acquisition & weapon engagement radius in blocks for AI helicopters.")
+                .defineInRange("heliEngageRange", 160.0, 64.0, 320.0);
+        SBW_HELI_IDLE_LAND_SECONDS = BUILDER
+                .comment("Seconds an idle airborne PMC helicopter hovers with no orders before auto-landing safely.")
+                .defineInRange("heliIdleLandSeconds", 15, 5, 180);
+
+        BUILDER.push("pools");
+        BUILDER.comment("Per-faction vehicle spawn pools (SBW / FCP 2.0 / Ultima Ratio entity IDs). Uninstalled IDs are skipped.");
+        SBW_HOSTILE_VEHICLE_CHANCE = BUILDER
+                .comment("Probability (0.0-1.0) a hostile raid commander spawns with a ground vehicle from that faction's pool.")
+                .defineInRange("hostileVehicleSpawnChance", 0.35, 0.0, 1.0);
+        SBW_HOSTILE_HELI_CHANCE = BUILDER
+                .comment("Probability (0.0-1.0) a hostile raid commander spawns with an attack helicopter from that faction's pool.")
+                .defineInRange("hostileHelicopterSpawnChance", 0.25, 0.0, 1.0);
+        SBW_HOSTILE_MORTAR_CHANCE = BUILDER
+                .comment("Probability (0.0-1.0) a hostile raid unit deploys with an indirect launcher from the mortar pool.")
+                .defineInRange("hostileMortarSpawnChance", 0.25, 0.0, 1.0);
+        SBW_POOL_RU_GROUND = BUILDER
+                .comment("RU faction ground vehicle entity IDs (tanks, IFVs, SPAA, artillery, cars).")
+                .defineListAllowEmpty("ruGroundPool",
+                        () -> List.of("superbwarfare:t_90a", "superbwarfare:bmp_2", "superbwarfare:lav_150"),
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_POOL_US_GROUND = BUILDER
+                .comment("US faction ground vehicle entity IDs.")
+                .defineListAllowEmpty("usGroundPool",
+                        () -> List.of("superbwarfare:m_1a_2", "superbwarfare:bradley", "superbwarfare:humvee"),
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_POOL_TERRORIST_GROUND = BUILDER
+                .comment("Terrorist / Insurgent faction ground vehicle entity IDs.")
+                .defineListAllowEmpty("terroristGroundPool",
+                        () -> List.of("superbwarfare:lav_150", "superbwarfare:yk_12", "superbwarfare:humvee"),
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_POOL_RU_HELI = BUILDER
+                .comment("RU faction helicopter entity IDs.")
+                .defineListAllowEmpty("ruHeliPool",
+                        () -> List.of("superbwarfare:mi_28", "superbwarfare:z_10"),
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_POOL_US_HELI = BUILDER
+                .comment("US faction helicopter entity IDs.")
+                .defineListAllowEmpty("usHeliPool",
+                        () -> List.of("superbwarfare:ah_6"),
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_POOL_TERRORIST_HELI = BUILDER
+                .comment("Terrorist / Insurgent faction helicopter entity IDs.")
+                .defineListAllowEmpty("terroristHeliPool",
+                        () -> List.of("superbwarfare:ah_6"),
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_POOL_MORTAR = BUILDER
+                .comment("Indirect mortar / rocket launcher entity IDs for hostile raids.")
+                .defineListAllowEmpty("mortarPool",
+                        () -> List.of("superbwarfare:mortar", "superbwarfare:type_63"),
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_ROLE_TANK = BUILDER
+                .comment("Default entity ID overrides treated explicitly as Role.TANK (world-editable in Tablet 5 POOLS).")
+                .defineListAllowEmpty("roleTankIds", List::of,
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_ROLE_ARTILLERY = BUILDER
+                .comment("Default entity ID overrides treated explicitly as Role.ARTILLERY (indirect long-range fire only).")
+                .defineListAllowEmpty("roleArtilleryIds", List::of,
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_ROLE_SPAA = BUILDER
+                .comment("Default entity ID overrides treated explicitly as Role.SPAA (anti-aircraft / drone defense).")
+                .defineListAllowEmpty("roleSpaaIds", List::of,
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_ROLE_IFV = BUILDER
+                .comment("Default entity ID overrides treated explicitly as Role.IFV_APC.")
+                .defineListAllowEmpty("roleIfvIds", List::of,
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_ROLE_ATTACK_HELI = BUILDER
+                .comment("Default entity ID overrides treated explicitly as Role.ATTACK_HELI.")
+                .defineListAllowEmpty("roleAttackHeliIds", List::of,
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_ROLE_TRANSPORT_HELI = BUILDER
+                .comment("Default entity ID overrides treated explicitly as Role.TRANSPORT_HELI (fast-rope / troop LZ).")
+                .defineListAllowEmpty("roleTransportHeliIds", List::of,
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        BUILDER.pop();   // close [superbwarfare.pools]
+        BUILDER.pop();   // close [superbwarfare]
+
+        // Freeze all 3 builders into immutable specs for Forge registration
         SPEC = BUILDER.build();
+        COMBAT_SPEC = COMBAT_BUILDER.build();
+        TANYA_SPEC = TANYA_BUILDER.build();
     }
 
     // ---- per-faction stat defaults -------------------------------------
@@ -799,8 +915,9 @@ public class ClassSystemConfig {
 
     // Called once from the mod constructor while Forge loads us
     public static void register() {
-        // Type.COMMON -> config/sem_classsystem-common.toml (global, all worlds).
-        ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, SPEC);
+        ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, SPEC, "sem_classsystem/common.toml");
+        ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, COMBAT_SPEC, "sem_classsystem/combat.toml");
+        ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, TANYA_SPEC, "sem_classsystem/tanya.toml");
     }
 
     // ================= Faction accessors (phase 1) =================
@@ -982,7 +1099,7 @@ public class ClassSystemConfig {
     }
 
     public static double nightRaidSpawnDistance() {
-        return safeGet(NIGHT_RAID_DISTANCE, 48.0);
+        return safeGet(NIGHT_RAID_DISTANCE, 80.0);
     }
 
     public static double nightRaidSizeMultiplier() {
@@ -990,7 +1107,7 @@ public class ClassSystemConfig {
     }
 
     public static double nightRaidClaimBufferBlocks() {
-        return safeGet(NIGHT_RAID_CLAIM_BUFFER, 48.0);
+        return safeGet(NIGHT_RAID_CLAIM_BUFFER, 56.0);
     }
 
     public static boolean nightRaidAirdropEnabled() {
@@ -1274,7 +1391,7 @@ public class ClassSystemConfig {
         try {
             return TANYA_ARTILLERY_BREAK_BLOCKS.get();
         } catch (IllegalStateException notLoadedYet) {
-            return true;
+            return false;
         }
     }
 
@@ -1299,6 +1416,185 @@ public class ClassSystemConfig {
             return TERRORIST_RAID_ENABLED.get();
         } catch (IllegalStateException notLoadedYet) {
             return true;
+        }
+    }
+
+    public static double terroristArmorDropChance() {
+        try {
+            return TERRORIST_ARMOR_DROP_CHANCE.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return 0.05;
+        }
+    }
+
+    public static boolean sbwOwnedEnabled() {
+        try {
+            return SBW_OWNED_ENABLED.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return true;
+        }
+    }
+
+    public static boolean sbwHostileWeaponsEnabled() {
+        try {
+            return SBW_HOSTILE_WEAPONS_ENABLED.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return false;
+        }
+    }
+
+    public static boolean sbwHostileMortarsEnabled() {
+        try {
+            return SBW_HOSTILE_MORTARS_ENABLED.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return false;
+        }
+    }
+
+    public static boolean sbwHostileVehiclesEnabled() {
+        try {
+            return SBW_HOSTILE_VEHICLES_ENABLED.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return false;
+        }
+    }
+
+    public static boolean sbwHostileBoardAbandonedVehicles() {
+        try {
+            return SBW_HOSTILE_BOARD_ABANDONED.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return true;
+        }
+    }
+
+    public static int sbwLauncherLockTicks() {
+        return safeInt(SBW_LAUNCHER_LOCK_TICKS, 30);
+    }
+
+    public static double sbwAtEngageRange() {
+        return safeGet(SBW_AT_ENGAGE_RANGE, 96.0);
+    }
+
+    public static double sbwAaRange() {
+        return safeGet(SBW_AA_RANGE, 140.0);
+    }
+
+    public static double sbwMortarFriendlySafeRadius() {
+        return safeGet(SBW_MORTAR_FRIENDLY_SAFE_RADIUS, 10.0);
+    }
+
+    public static double sbwVehicleBailoutHpFrac() {
+        return safeGet(SBW_VEHICLE_BAILOUT_HP_FRAC, 0.20);
+    }
+
+    public static double sbwMortarMaxRange() {
+        return safeGet(SBW_MORTAR_MAX_RANGE, 180.0);
+    }
+
+    public static double sbwType63MaxRange() {
+        return safeGet(SBW_TYPE63_MAX_RANGE, 240.0);
+    }
+
+    public static double sbwArtilleryMaxRange() {
+        return safeGet(SBW_ARTILLERY_MAX_RANGE, 220.0);
+    }
+
+    public static boolean sbwAutoParkAtDepot() {
+        try {
+            return SBW_AUTO_PARK_AT_DEPOT.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return true;
+        }
+    }
+
+    public static boolean sbwHostileDronesEnabled() {
+        try {
+            return SBW_HOSTILE_DRONES_ENABLED.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return false;
+        }
+    }
+
+    public static double sbwDroneMaxRange() {
+        return safeGet(SBW_DRONE_MAX_RANGE, 220.0);
+    }
+
+    public static boolean sbwHostileHelicoptersEnabled() {
+        try {
+            return SBW_HOSTILE_HELICOPTERS_ENABLED.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return false;
+        }
+    }
+
+    public static double sbwHeliCruiseAgl() {
+        return safeGet(SBW_HELI_CRUISE_AGL, 32.0);
+    }
+
+    public static double sbwHeliEngageRange() {
+        return safeGet(SBW_HELI_ENGAGE_RANGE, 160.0);
+    }
+
+    public static int sbwHeliIdleLandTicks() {
+        return safeInt(SBW_HELI_IDLE_LAND_SECONDS, 15) * 20;
+    }
+
+    public static double sbwHostileVehicleChance() {
+        return safeGet(SBW_HOSTILE_VEHICLE_CHANCE, 0.35);
+    }
+
+    public static double sbwHostileHeliChance() {
+        return safeGet(SBW_HOSTILE_HELI_CHANCE, 0.25);
+    }
+
+    public static double sbwHostileMortarChance() {
+        return safeGet(SBW_HOSTILE_MORTAR_CHANCE, 0.25);
+    }
+
+    public static List<String> sbwGroundPool(String faction) {
+        return switch (faction) {
+            case "RU" -> safeStringList(SBW_POOL_RU_GROUND, List.of("superbwarfare:t_90a", "superbwarfare:bmp_2", "superbwarfare:lav_150"));
+            case "US" -> safeStringList(SBW_POOL_US_GROUND, List.of("superbwarfare:m_1a_2", "superbwarfare:bradley", "superbwarfare:humvee"));
+            default -> safeStringList(SBW_POOL_TERRORIST_GROUND, List.of("superbwarfare:lav_150", "superbwarfare:yk_12", "superbwarfare:humvee"));
+        };
+    }
+
+    public static List<String> sbwHeliPool(String faction) {
+        return switch (faction) {
+            case "RU" -> safeStringList(SBW_POOL_RU_HELI, List.of("superbwarfare:mi_28", "superbwarfare:z_10"));
+            case "US" -> safeStringList(SBW_POOL_US_HELI, List.of("superbwarfare:ah_6"));
+            default -> safeStringList(SBW_POOL_TERRORIST_HELI, List.of("superbwarfare:ah_6"));
+        };
+    }
+
+    public static List<String> sbwMortarPool() {
+        return safeStringList(SBW_POOL_MORTAR, List.of("superbwarfare:mortar", "superbwarfare:type_63"));
+    }
+
+    public static List<String> sbwRoleOverrideIds(String roleKey) {
+        return switch (roleKey) {
+            case "TANK" -> safeStringList(SBW_ROLE_TANK, List.of());
+            case "ARTILLERY" -> safeStringList(SBW_ROLE_ARTILLERY, List.of());
+            case "SPAA" -> safeStringList(SBW_ROLE_SPAA, List.of());
+            case "IFV_APC" -> safeStringList(SBW_ROLE_IFV, List.of());
+            case "ATTACK_HELI" -> safeStringList(SBW_ROLE_ATTACK_HELI, List.of());
+            case "TRANSPORT_HELI" -> safeStringList(SBW_ROLE_TRANSPORT_HELI, List.of());
+            default -> List.of();
+        };
+    }
+
+    private static List<String> safeStringList(ForgeConfigSpec.ConfigValue<List<? extends String>> cfg,
+                                               List<String> fallback) {
+        try {
+            List<? extends String> raw = cfg.get();
+            if (raw == null) return fallback;
+            List<String> out = new ArrayList<>(raw.size());
+            for (String s : raw) {
+                if (s != null && !s.isBlank()) out.add(s.trim());
+            }
+            return out;
+        } catch (IllegalStateException notLoadedYet) {
+            return fallback;
         }
     }
 

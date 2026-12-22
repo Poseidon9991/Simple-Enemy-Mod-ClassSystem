@@ -1,22 +1,33 @@
 package com.poseidon.sem_classsystem.item;
 
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.poseidon.sem_classsystem.client.ClientPlateInsertAnimator;
+import com.poseidon.sem_classsystem.client.SemcsPlateItemRenderer;
+import com.poseidon.sem_classsystem.registry.SemcsRegistries;
 import net.minecraft.ChatFormatting;
+import net.minecraft.client.model.HumanoidModel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.renderer.BlockEntityWithoutLevelRenderer;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
-import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResultHolder;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.HumanoidArm;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ArmorItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.TooltipFlag;
+import net.minecraft.world.item.UseAnim;
 import net.minecraft.world.level.Level;
+import net.minecraftforge.client.extensions.common.IClientItemExtensions;
 import net.minecraftforge.common.capabilities.Capability;
 import net.minecraftforge.common.capabilities.ForgeCapabilities;
 import net.minecraftforge.common.capabilities.ICapabilityProvider;
@@ -24,33 +35,64 @@ import net.minecraftforge.common.util.LazyOptional;
 import net.minecraftforge.items.IItemHandlerModifiable;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import software.bernie.geckolib.animatable.GeoItem;
+import software.bernie.geckolib.core.animatable.instance.AnimatableInstanceCache;
+import software.bernie.geckolib.core.animation.AnimatableManager;
+import software.bernie.geckolib.util.GeckoLibUtil;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
-// Craftable ballistic trauma plate (Levels 1 to 5) inspired by WARBORN armor slots.
-// Can be slotted into any BhqArmorItem vest (2 plate slots: Front + Back) or helmet
-// (1 ballistic insert slot) by:
-//   - Right-clicking the plate onto a vest/helmet in inventory (or vice-versa)
-//   - Right-clicking with the plate in hand while wearing a vest/helmet
-// Reduces incoming attack damage and especially TaCZ bullet/projectile damage,
-// absorbing impact wear into the plate's own durability.
-public class ArmorPlateItem extends Item {
+// Craftable ballistic trauma plates (Levels 1 to 5):
+//   - PlateTarget.BODY (armor_plate_t1..t5): slotted into BhqArmorItem vests (Front + Back).
+//   - PlateTarget.HEAD (helmet_plate_t1..t5): dedicated curved helmet ballistic inserts (1 slot).
+// Hold right-click in hand to play the 1st-person tactical plate insertion animation,
+// or slot via inventory right-click / [V] plate carrier GUI / Armorer Bench.
+public class ArmorPlateItem extends Item implements GeoItem {
+
+    public enum PlateTarget {
+        BODY,
+        HEAD
+    }
 
     public static final String NBT_PLATES = "semcs_plates";
+    public static final int INSERT_TICKS_BODY = 36;
+    public static final int INSERT_TICKS_HEAD = 28;
 
+    private final AnimatableInstanceCache cache = GeckoLibUtil.createInstanceCache(this);
     private final int tier;
     private final float generalReduction;
     private final float bulletReduction;
     private final ChatFormatting tierColor;
+    private final PlateTarget target;
 
     public ArmorPlateItem(int tier, int maxDurability, float generalReduction,
                           float bulletReduction, ChatFormatting tierColor) {
+        this(tier, maxDurability, generalReduction, bulletReduction, tierColor, PlateTarget.BODY);
+    }
+
+    public ArmorPlateItem(int tier, int maxDurability, float generalReduction,
+                          float bulletReduction, ChatFormatting tierColor, PlateTarget target) {
         super(new Properties().stacksTo(1).durability(maxDurability));
         this.tier = tier;
         this.generalReduction = generalReduction;
         this.bulletReduction = bulletReduction;
         this.tierColor = tierColor;
+        this.target = target;
+    }
+
+    public String modelSlug() {
+        return (this.target == PlateTarget.HEAD ? "helmet_plate_t" : "armor_plate_t") + this.tier;
+    }
+
+    @Override
+    public void registerControllers(AnimatableManager.ControllerRegistrar controllers) {
+    }
+
+    @Override
+    public AnimatableInstanceCache getAnimatableInstanceCache() {
+        return this.cache;
     }
 
     public int tier() {
@@ -67,6 +109,28 @@ public class ArmorPlateItem extends Item {
 
     public ChatFormatting tierColor() {
         return tierColor;
+    }
+
+    public PlateTarget target() {
+        return target;
+    }
+
+    public boolean isHelmetPlate() {
+        return this.target == PlateTarget.HEAD;
+    }
+
+    public EquipmentSlot targetEquipmentSlot() {
+        return this.target == PlateTarget.HEAD ? EquipmentSlot.HEAD : EquipmentSlot.CHEST;
+    }
+
+    @Override
+    public int getUseDuration(ItemStack stack) {
+        return this.target == PlateTarget.HEAD ? INSERT_TICKS_HEAD : INSERT_TICKS_BODY;
+    }
+
+    @Override
+    public UseAnim getUseAnimation(ItemStack stack) {
+        return UseAnim.CUSTOM;
     }
 
     @Override
@@ -93,69 +157,108 @@ public class ArmorPlateItem extends Item {
         };
     }
 
-    // Right-click in hand -> quick-insert into worn Chest vest (or Helmet if vest is full)
+    // Hold right-click in hand -> 1st-person animated insertion into worn vest (BODY) or helmet (HEAD)
     @Override
     public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
         ItemStack held = player.getItemInHand(hand);
-        ItemStack chest = player.getItemBySlot(EquipmentSlot.CHEST);
-        if (maxPlateSlots(chest) > 0 && canAcceptPlate(chest, held)) {
-            ItemStack single = held.copy();
-            single.setCount(1);
-            ItemStack swapped = insertOrReplacePlate(chest, single);
-            if (swapped == null) {
-                // Inserted into an empty slot
-                if (!level.isClientSide) {
-                    held.shrink(1);
-                    player.playSound(SoundEvents.ARMOR_EQUIP_IRON, 1.0F, 1.15F);
-                    player.displayClientMessage(Component.translatable(
-                            "message.sem_classsystem.plate_installed",
-                            single.getHoverName(), chest.getHoverName())
-                            .withStyle(ChatFormatting.GREEN), true);
-                }
-                return InteractionResultHolder.sidedSuccess(held, level.isClientSide);
-            } else if (!swapped.isEmpty()) {
-                // Swapped with an existing damaged/lower-tier plate
-                if (!level.isClientSide) {
-                    player.setItemInHand(hand, swapped);
-                    player.playSound(SoundEvents.ARMOR_EQUIP_IRON, 1.0F, 1.05F);
-                    player.displayClientMessage(Component.translatable(
-                            "message.sem_classsystem.plate_swapped",
-                            single.getHoverName(), chest.getHoverName())
-                            .withStyle(ChatFormatting.AQUA), true);
-                }
-                return InteractionResultHolder.sidedSuccess(player.getItemInHand(hand), level.isClientSide);
+        EquipmentSlot slot = targetEquipmentSlot();
+        ItemStack worn = player.getItemBySlot(slot);
+
+        if (maxPlateSlots(worn) <= 0) {
+            if (!level.isClientSide) {
+                String msgKey = this.target == PlateTarget.HEAD
+                        ? "message.sem_classsystem.plate_need_helmet"
+                        : "message.sem_classsystem.plate_need_vest";
+                player.displayClientMessage(Component.translatable(msgKey).withStyle(ChatFormatting.YELLOW), true);
             }
+            return InteractionResultHolder.pass(held);
         }
 
-        ItemStack head = player.getItemBySlot(EquipmentSlot.HEAD);
-        if (maxPlateSlots(head) > 0 && canAcceptPlate(head, held)) {
-            ItemStack single = held.copy();
-            single.setCount(1);
-            ItemStack swapped = insertOrReplacePlate(head, single);
-            if (swapped == null) {
-                if (!level.isClientSide) {
-                    held.shrink(1);
-                    player.playSound(SoundEvents.ARMOR_EQUIP_IRON, 1.0F, 1.2F);
-                    player.displayClientMessage(Component.translatable(
-                            "message.sem_classsystem.plate_installed",
-                            single.getHoverName(), head.getHoverName())
-                            .withStyle(ChatFormatting.GREEN), true);
-                }
-                return InteractionResultHolder.sidedSuccess(held, level.isClientSide);
-            } else if (!swapped.isEmpty()) {
-                if (!level.isClientSide) {
-                    player.setItemInHand(hand, swapped);
-                    player.playSound(SoundEvents.ARMOR_EQUIP_IRON, 1.0F, 1.1F);
-                    player.displayClientMessage(Component.translatable(
-                            "message.sem_classsystem.plate_swapped",
-                            single.getHoverName(), head.getHoverName())
-                            .withStyle(ChatFormatting.AQUA), true);
-                }
-                return InteractionResultHolder.sidedSuccess(player.getItemInHand(hand), level.isClientSide);
+        if (!canAcceptPlate(worn, held)) {
+            if (!level.isClientSide) {
+                player.displayClientMessage(
+                        Component.translatable("message.sem_classsystem.plate_tier_too_high", maxAllowedTier(worn))
+                                .withStyle(ChatFormatting.RED),
+                        true);
             }
+            return InteractionResultHolder.pass(held);
         }
 
-        return InteractionResultHolder.pass(held);
+        player.startUsingItem(hand);
+        return InteractionResultHolder.consume(held);
+    }
+
+    @Override
+    public void onUseTick(Level level, LivingEntity entity, ItemStack stack, int remainingUseTicks) {
+        if (level.isClientSide || !(entity instanceof Player player)) {
+            return;
+        }
+        ItemStack worn = player.getItemBySlot(targetEquipmentSlot());
+        if (maxPlateSlots(worn) <= 0 || !canAcceptPlate(worn, stack)) {
+            player.stopUsingItem();
+            return;
+        }
+        int total = getUseDuration(stack);
+        int elapsed = total - remainingUseTicks;
+        float pitchScale = this.target == PlateTarget.HEAD ? 1.12F : 1.0F;
+        if (elapsed == 1) {
+            level.playSound(null, player.blockPosition(),
+                    SemcsRegistries.PLATE_UNZIP.get(), SoundSource.PLAYERS,
+                    0.62F, pitchScale);
+        } else if (elapsed == (total * 38) / 100) {
+            level.playSound(null, player.blockPosition(),
+                    SemcsRegistries.PLATE_INSERT_SLIDE.get(), SoundSource.PLAYERS,
+                    0.62F, pitchScale);
+        } else if (elapsed == (total * 64) / 100) {
+            level.playSound(null, player.blockPosition(),
+                    SemcsRegistries.PLATE_ZIP_BACK.get(), SoundSource.PLAYERS,
+                    0.62F, pitchScale);
+        }
+    }
+
+    @Override
+    public ItemStack finishUsingItem(ItemStack stack, Level level, LivingEntity entity) {
+        if (!(entity instanceof Player player)) {
+            return stack;
+        }
+        EquipmentSlot slot = targetEquipmentSlot();
+        ItemStack worn = player.getItemBySlot(slot);
+        if (maxPlateSlots(worn) <= 0 || !canAcceptPlate(worn, stack)) {
+            return stack;
+        }
+
+        ItemStack single = stack.copy();
+        single.setCount(1);
+        ItemStack swapped = insertOrReplacePlate(worn, single);
+        if (swapped == null) {
+            if (!level.isClientSide) {
+                level.playSound(null, player.blockPosition(),
+                        SemcsRegistries.PLATE_INSERT_FINISH.get(), SoundSource.PLAYERS,
+                        0.72F, this.target == PlateTarget.HEAD ? 1.14F : 1.0F);
+                player.displayClientMessage(Component.translatable(
+                                "message.sem_classsystem.plate_installed",
+                                single.getHoverName(), worn.getHoverName())
+                        .withStyle(ChatFormatting.GREEN), true);
+                player.getCooldowns().addCooldown(this, 8);
+            }
+            if (!player.getAbilities().instabuild) {
+                stack.shrink(1);
+            }
+            return stack;
+        } else if (!swapped.isEmpty()) {
+            if (!level.isClientSide) {
+                level.playSound(null, player.blockPosition(),
+                        SemcsRegistries.PLATE_INSERT_FINISH.get(), SoundSource.PLAYERS,
+                        0.72F, this.target == PlateTarget.HEAD ? 1.06F : 0.94F);
+                player.displayClientMessage(Component.translatable(
+                                "message.sem_classsystem.plate_swapped",
+                                single.getHoverName(), worn.getHoverName())
+                        .withStyle(ChatFormatting.AQUA), true);
+                player.getCooldowns().addCooldown(this, 8);
+            }
+            return player.getAbilities().instabuild ? stack : swapped;
+        }
+        return stack;
     }
 
     @Override
@@ -165,20 +268,59 @@ public class ArmorPlateItem extends Item {
         int bulletPct = Math.round(this.bulletReduction * 100.0F);
         int genPct = Math.round(this.generalReduction * 100.0F);
 
+        String typeKey = this.target == PlateTarget.HEAD
+                ? "item.sem_classsystem.helmet_plate.slot_type"
+                : "item.sem_classsystem.armor_plate.slot_type";
+        tooltip.add(Component.translatable(typeKey).withStyle(ChatFormatting.GOLD));
         tooltip.add(Component.translatable("item.sem_classsystem.armor_plate.tier",
                         this.tier, bulletPct, genPct)
                 .withStyle(this.tierColor));
         tooltip.add(Component.translatable("item.sem_classsystem.armor_plate.durability",
                         left, stack.getMaxDamage())
                 .withStyle(ChatFormatting.GRAY));
-        tooltip.add(Component.translatable("item.sem_classsystem.armor_plate.usage")
-                .withStyle(ChatFormatting.DARK_GRAY));
+        String usageKey = this.target == PlateTarget.HEAD
+                ? "item.sem_classsystem.helmet_plate.usage"
+                : "item.sem_classsystem.armor_plate.usage";
+        tooltip.add(Component.translatable(usageKey).withStyle(ChatFormatting.DARK_GRAY));
         super.appendHoverText(stack, level, tooltip, flag);
+    }
+
+    @Override
+    public void initializeClient(@NotNull Consumer<IClientItemExtensions> consumer) {
+        consumer.accept(new IClientItemExtensions() {
+            private BlockEntityWithoutLevelRenderer renderer;
+
+            @Override
+            public @NotNull BlockEntityWithoutLevelRenderer getCustomRenderer() {
+                if (this.renderer == null) {
+                    this.renderer = new SemcsPlateItemRenderer();
+                }
+                return this.renderer;
+            }
+
+            @Override
+            public boolean applyForgeHandTransform(PoseStack poseStack, LocalPlayer player, HumanoidArm arm,
+                                                   ItemStack itemInHand, float partialTick,
+                                                   float equipProcess, float swingProcess) {
+                return ClientPlateInsertAnimator.applyFirstPersonTransform(
+                        poseStack, player, arm, itemInHand, partialTick, equipProcess, swingProcess);
+            }
+
+            @Override
+            public HumanoidModel.ArmPose getArmPose(LivingEntity entityLiving, InteractionHand hand, ItemStack itemStack) {
+                if (entityLiving.isUsingItem() && entityLiving.getUsedItemHand() == hand) {
+                    return ArmorPlateItem.this.isHelmetPlate()
+                            ? HumanoidModel.ArmPose.TOOT_HORN
+                            : HumanoidModel.ArmPose.CROSSBOW_CHARGE;
+                }
+                return HumanoidModel.ArmPose.ITEM;
+            }
+        });
     }
 
     // ---- Static Plate Slot Helpers for BhqArmorItem & Combat Events ----------
 
-    // Vests hold 2 plates (Front Strike + Back Trauma); Helmets hold 1 ballistic insert.
+    // Vests hold 2 body plates (Front Strike + Back Trauma); Helmets hold 1 dedicated helmet insert.
     public static int maxPlateSlots(ItemStack armorStack) {
         if (armorStack.isEmpty() || !(armorStack.getItem() instanceof BhqArmorItem bhq)) {
             return 0;
@@ -192,7 +334,21 @@ public class ArmorPlateItem extends Item {
         return 0;
     }
 
-    // Soft caps/berets/boonies only accept up to Level 3 soft/medium inserts;
+    @Nullable
+    public static PlateTarget requiredTargetFor(ItemStack armorStack) {
+        if (armorStack.isEmpty() || !(armorStack.getItem() instanceof BhqArmorItem bhq)) {
+            return null;
+        }
+        if (bhq.getType() == ArmorItem.Type.CHESTPLATE) {
+            return PlateTarget.BODY;
+        }
+        if (bhq.getType() == ArmorItem.Type.HELMET) {
+            return PlateTarget.HEAD;
+        }
+        return null;
+    }
+
+    // Soft caps/berets/boonies only accept up to Level 3 soft/medium helmet inserts;
     // hard ballistic helmets and all vests accept Levels 1 through 5.
     public static int maxAllowedTier(ItemStack armorStack) {
         if (!(armorStack.getItem() instanceof BhqArmorItem bhq)) {
@@ -201,7 +357,8 @@ public class ArmorPlateItem extends Item {
         if (bhq.getType() == ArmorItem.Type.HELMET) {
             String p = bhq.piece();
             if ("bhq_cap".equals(p) || "sf911_beret".equals(p)
-                    || "camper_helmet".equals(p) || "terrorist_helmet".equals(p)) {
+                    || "camper_helmet".equals(p) || "terrorist_helmet".equals(p)
+                    || "terrorist_black_helmet".equals(p) || "terrorist_sahel_helmet".equals(p)) {
                 return 3;
             }
         }
@@ -209,7 +366,11 @@ public class ArmorPlateItem extends Item {
     }
 
     public static boolean canAcceptPlate(ItemStack armorStack, ItemStack plateStack) {
-        if (maxPlateSlots(armorStack) <= 0 || !(plateStack.getItem() instanceof ArmorPlateItem plate)) {
+        PlateTarget required = requiredTargetFor(armorStack);
+        if (required == null || !(plateStack.getItem() instanceof ArmorPlateItem plate)) {
+            return false;
+        }
+        if (plate.target() != required) {
             return false;
         }
         return plate.tier() <= maxAllowedTier(armorStack);

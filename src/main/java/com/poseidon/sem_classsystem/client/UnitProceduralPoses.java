@@ -51,13 +51,14 @@ public final class UnitProceduralPoses {
         if (combatBlend >= 0.999F) {
             return;
         }
-        rightArm.xRot = Mth.lerp(combatBlend, -0.95F, rightArm.xRot);
+        float arc = Mth.sin(combatBlend * (float) Math.PI) * 0.08F;
+        rightArm.xRot = Mth.lerp(combatBlend, -0.95F, rightArm.xRot) - arc;
         rightArm.yRot = Mth.lerp(combatBlend, 0.00F, rightArm.yRot);
         rightArm.zRot = Mth.lerp(combatBlend, 0.00F, rightArm.zRot);
 
-        leftArm.xRot = Mth.lerp(combatBlend, -0.25F, leftArm.xRot);
-        leftArm.yRot = Mth.lerp(combatBlend, 0.50F, leftArm.yRot);
-        leftArm.zRot = Mth.lerp(combatBlend, 0.50F, leftArm.zRot);
+        leftArm.xRot = Mth.lerp(combatBlend, -0.26F, leftArm.xRot) - arc * 0.8F;
+        leftArm.yRot = Mth.lerp(combatBlend, 0.45F, leftArm.yRot);
+        leftArm.zRot = Mth.lerp(combatBlend, 0.42F, leftArm.zRot);
     }
 
     // -------------------------------------------------------------------
@@ -66,17 +67,39 @@ public final class UnitProceduralPoses {
     // stride, strafe/backpedal leg direction, turn banking, airborne tuck,
     // natural knee lift, idle breathing, and rush lean.
     // -------------------------------------------------------------------
-    public static void applyLocomotionPolish(ModelPart unit, ModelPart head, ModelPart body,
+    public static void applyLocomotionPolish(LivingEntity living, ModelPart unit, ModelPart head, ModelPart body,
                                              ModelPart rightArm, ModelPart leftArm,
                                              ModelPart rightLeg, ModelPart leftLeg,
                                              float limbSwing, float limbSwingAmount, float ageInTicks,
                                              UnitProceduralAnimState state) {
         float phase = state.hasWalkPhase() ? state.walkPhase() : (limbSwing * 0.6662F);
         float effLimbAmt = state.hasWalkPhase() ? state.smoothStrideAmplitude() : limbSwingAmount;
-        applyLocomotionPolish(unit, head, body, rightArm, leftArm, rightLeg, leftLeg,
+        boolean passenger = living != null && living.isPassenger();
+        boolean twoHandedGun = living == null || isTwoHandedGun(living);
+        applyLocomotionPolishCore(unit, head, body, rightArm, leftArm, rightLeg, leftLeg,
                 phase / 0.6662F, effLimbAmt, ageInTicks,
                 state.smoothWalkBlend(), state.smoothRunBlend(), state.smoothCombatBlend(),
-                state.moveForward(), state.moveSide(), state.turnRate(), state.smoothAirBlend());
+                state.moveForward(), state.moveSide(), state.turnRate(), state.smoothAirBlend(),
+                state.idlePhaseOffset(), state.landingImpact(),
+                state.smoothCrouchBlend(), state.smoothRecoilKick(),
+                state.aimPitchRad(), state.aimYawRad(), twoHandedGun, passenger);
+    }
+
+    public static void applyLocomotionPolish(ModelPart unit, ModelPart head, ModelPart body,
+                                             ModelPart rightArm, ModelPart leftArm,
+                                             ModelPart rightLeg, ModelPart leftLeg,
+                                             float limbSwing, float limbSwingAmount, float ageInTicks,
+                                             UnitProceduralAnimState state) {
+        applyLocomotionPolish(null, unit, head, body, rightArm, leftArm, rightLeg, leftLeg,
+                limbSwing, limbSwingAmount, ageInTicks, state);
+    }
+
+    private static boolean isTwoHandedGun(LivingEntity living) {
+        ItemStack main = living.getMainHandItem();
+        if (IGun.getIGunOrNull(main) == null) {
+            return false;
+        }
+        return effectiveClass(living) != WeaponClass.PISTOL;
     }
 
     public static void applyLocomotionPolish(ModelPart unit, ModelPart head, ModelPart body,
@@ -106,97 +129,184 @@ public final class UnitProceduralPoses {
                                              float limbSwing, float limbSwingAmount, float ageInTicks,
                                              float walkBlend, float runBlend, float combatBlend,
                                              float moveFwd, float moveSide, float turnRate, float airBlend) {
+        applyLocomotionPolishCore(unit, head, body, rightArm, leftArm, rightLeg, leftLeg,
+                limbSwing, limbSwingAmount, ageInTicks, walkBlend, runBlend, combatBlend,
+                moveFwd, moveSide, turnRate, airBlend,
+                0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, true, false);
+    }
+
+    private static void applyLocomotionPolishCore(ModelPart unit, ModelPart head, ModelPart body,
+                                                  ModelPart rightArm, ModelPart leftArm,
+                                                  ModelPart rightLeg, ModelPart leftLeg,
+                                                  float limbSwing, float limbSwingAmount, float ageInTicks,
+                                                  float walkBlend, float runBlend, float combatBlend,
+                                                  float moveFwd, float moveSide, float turnRate, float airBlend,
+                                                  float idlePhaseOffset, float landingImpact,
+                                                  float crouchBlend, float recoil,
+                                                  float aimPitchRad, float aimYawRad,
+                                                  boolean twoHandedGun, boolean passenger) {
         // 1. Strip SEM's cartoon squash-and-stretch scale keyframes (1.10x/0.97y)
         resetScales(unit, head, body, rightArm, leftArm, rightLeg, leftLeg);
 
-        // Stride dynamics: moveAmt scales calmly with walkBlend and actual speed-locked stride amplitude
-        float moveAmt = Mth.clamp(limbSwingAmount * Mth.clamp(walkBlend * 2.0F, 0.0F, 1.0F), 0.0F, 1.0F);
+        float moveAmt = passenger ? 0.0F
+                : Mth.clamp(limbSwingAmount * Mth.clamp(walkBlend * 2.0F, 0.0F, 1.0F), 0.0F, 1.0F);
         float phase = limbSwing * 0.6662F;
         float stride = Mth.cos(phase);
         float stepSin = Mth.sin(phase);
         float doubleStep = Mth.cos(phase * 2.0F);
-        float breath = Mth.sin(ageInTicks * 0.09F);
-        float idleSway = Mth.cos(ageInTicks * 0.045F) * (1.0F - moveAmt);
-        float turnBank = Mth.clamp(turnRate * 0.0040F, -0.08F, 0.08F);
+        float idleWeight = (1.0F - moveAmt) * (1.0F - crouchBlend * 0.65F);
+        float relaxScale = 1.0F - 0.65F * combatBlend;
 
-        // 2. Stabilize root & torso: keep lateral weight-shift subtle (0.08) so bodies never shimmy sideways
-        float bounceScale = Mth.lerp(runBlend, 0.14F, 0.45F);
-        unit.x = stepSin * 0.08F * moveAmt + idleSway * 0.04F;
-        unit.y = -Math.abs(stepSin) * bounceScale * moveAmt;
-        unit.z = 0.0F;
-        unit.xRot = 0.0873F;
-        unit.yRot = 0.0F;
-        unit.zRot = stepSin * (0.010F + runBlend * 0.014F) * moveAmt + turnBank * 0.85F;
+        // Desynced dual-harmonic idle breathing + slow posture weight shift
+        float breathRate = Mth.lerp(combatBlend, 0.088F, 0.118F);
+        float bPhase = ageInTicks * breathRate + idlePhaseOffset;
+        float breath = Mth.sin(bPhase) + 0.24F * Mth.sin(2.0F * bPhase - 0.5F);
+        float swayPhase = ageInTicks * 0.038F + idlePhaseOffset * 1.7F;
+        float idleSway = Mth.cos(swayPhase) * idleWeight;
+        float shift = Mth.sin(ageInTicks * 0.024F + idlePhaseOffset * 2.3F) * idleWeight;
+        float turnBank = Mth.clamp(turnRate * 0.0045F, -0.09F, 0.09F);
 
-        // Upright tactical walk vs forward-pitched athletic sprint lean
-        float baseBodyYRot = Mth.lerp(walkBlend * (1.0F - 0.55F * combatBlend), 0.6536F, 0.34F);
-        float fwdLean = runBlend * (0.20F * Math.max(-0.35F, moveFwd));
-        float sideLean = moveSide * (0.05F + runBlend * 0.04F) * moveAmt + turnBank * 0.65F;
+        // 2. Stabilize root & torso: responsive walk bounce <-> athletic sprint drive + idle shift
+        float walkBounce = -Math.abs(stepSin) * 0.28F;
+        float sprintBounce = -Math.abs(Mth.sin(phase - 0.25F)) * 0.56F + 0.14F * runBlend;
+        float strideBounce = Mth.lerp(runBlend, walkBounce, sprintBounce) * moveAmt;
+
+        if (!passenger) {
+            unit.x = stepSin * 0.11F * moveAmt + idleSway * (0.14F + 0.14F * relaxScale);
+            unit.y = strideBounce + Math.abs(shift) * 0.09F * relaxScale;
+            unit.z = 0.0F;
+            unit.xRot = 0.075F;
+            unit.yRot = 0.0F;
+            unit.zRot = stepSin * (0.014F + runBlend * 0.016F) * moveAmt + turnBank * 0.85F
+                    + idleSway * (0.014F + 0.010F * relaxScale);
+        }
+
+        // Upper-body aim alignment (chest follows vertical elevation + subtle off-axis yaw)
+        float aimWeight = Mth.lerp(combatBlend, 0.30F, 1.0F) * (1.0F - crouchBlend * 0.35F);
+        float aimPitchBody = Mth.clamp(aimPitchRad, -0.78F, 0.85F) * 0.24F * aimWeight;
+        float aimYawExcess = Mth.clamp(aimYawRad, -0.85F, 0.85F) * 0.22F * aimWeight;
+
+        // Tactical idle/walk lean & counter-rotation (removes frozen torso twist)
+        float idleAngle = Mth.lerp(combatBlend, 0.34F, 0.44F);
+        float walkAngle = Mth.lerp(combatBlend, 0.20F, 0.30F);
+        float baseBodyYRot = Mth.lerp(walkBlend, idleAngle, walkAngle);
+        float walkTwist = stride * (0.085F + runBlend * 0.115F) * moveAmt;
+        float walkLean = walkBlend * (0.055F * (0.6F + 0.4F * Math.max(0.0F, moveFwd)));
+        float fwdLean = walkLean + runBlend * (0.24F * Math.max(-0.35F, moveFwd));
+        float posLean = Math.max(0.0F, fwdLean + Math.max(0.0F, aimPitchBody));
+        float sideLean = moveSide * (0.055F + runBlend * 0.045F) * moveAmt + turnBank * 0.65F;
         body.x = 0.0F;
-        body.y = -6.26F + breath * 0.08F * (1.0F - moveAmt);
+        body.y = -6.26F + breath * 0.14F * idleWeight;
         body.z = 1.0616F;
-        body.xRot = 0.0997F + fwdLean + breath * 0.016F * (1.0F - moveAmt);
-        body.yRot = baseBodyYRot - stride * (0.035F + runBlend * 0.085F) * moveAmt - turnBank * 0.85F;
-        body.zRot = 0.0238F + stepSin * (0.012F + runBlend * 0.015F) * moveAmt + sideLean + idleSway * 0.008F;
+        body.xRot = 0.085F + fwdLean + aimPitchBody + breath * 0.026F * idleWeight;
+        body.yRot = baseBodyYRot - walkTwist - turnBank * 0.85F + aimYawExcess
+                + shift * 0.045F * relaxScale;
+        body.zRot = 0.020F + stepSin * (0.020F + runBlend * 0.018F) * moveAmt + sideLean
+                + idleSway * (0.012F + 0.010F * relaxScale);
 
+        // Counter-stabilize head against chest twist + multi-frequency patrol look scan
         head.x = 0.0F;
-        head.y = -6.16F + breath * 0.04F * (1.0F - moveAmt);
-        head.z = 1.0616F - Math.max(0.0F, fwdLean) * 2.0F;
-        head.zRot = -sideLean * 0.30F;
+        head.y = -6.16F + posLean * 0.85F + breath * 0.08F * idleWeight;
+        head.z = 1.0616F - posLean * 2.0F;
+        head.xRot += (breath * 0.018F + Mth.cos(swayPhase * 0.52F) * 0.016F) * idleWeight * (1.0F - combatBlend * 0.75F)
+                - aimPitchBody * 0.55F;
+        head.yRot += (Mth.sin(swayPhase * 0.7F) * 0.075F + Mth.sin(swayPhase * 0.31F) * 0.045F)
+                * idleWeight * (1.0F - combatBlend)
+                + walkTwist * 0.55F * (1.0F - 0.35F * combatBlend)
+                - aimYawExcess * 0.45F;
+        head.zRot = -sideLean * 0.30F + idleSway * 0.014F * relaxScale;
 
-        // 3. Symmetric, distance-synchronized legs centered cleanly on the torso hip axis (z = 1.0616):
-        //    Slow walk: calm ~14-32 deg swing, gentle knee lift
-        //    Running: wide ~63 deg swing, high driving knee lift
-        float absSide = Math.abs(moveSide) * moveAmt;
-        float fwdScale = 1.0F - 0.35F * absSide;
-        float rSwing = stride * 1.10F * moveAmt * fwdScale;
-        float lSwing = -stride * 1.10F * moveAmt * fwdScale;
-        float liftScale = Mth.lerp(runBlend, 0.28F, 0.82F);
-        float rLift = Math.max(0.0F, -rSwing) * liftScale + Math.max(0.0F, stepSin * moveSide) * 0.35F * absSide;
-        float lLift = Math.max(0.0F, -lSwing) * liftScale + Math.max(0.0F, -stepSin * moveSide) * 0.35F * absSide;
-        float strafeRoll = stride * moveSide * (0.16F + runBlend * 0.08F) * moveAmt;
-        float strafeShiftX = stepSin * moveSide * 0.30F * moveAmt;
+        // 3. Asymmetric human Walk & Sprint stride (damped during crouch; untouched if riding)
+        if (!passenger) {
+            float crouchDamp = 1.0F - 0.55F * crouchBlend;
+            float absSide = Math.abs(moveSide) * moveAmt;
+            float fwdScale = 1.0F - 0.35F * absSide;
+            float asymShape = 0.16F * Mth.sin(2.0F * phase) * (0.55F + 0.45F * runBlend);
+            float rSwing = (stride + asymShape) * 1.12F * moveAmt * fwdScale * crouchDamp;
+            float lSwing = (-stride + asymShape) * 1.12F * moveAmt * fwdScale * crouchDamp;
+            float liftScale = Mth.lerp(runBlend, 0.36F, 0.90F);
+            float rLift = (Math.max(0.0F, -rSwing) + Math.max(0.0F, -stepSin) * 0.24F * moveAmt) * liftScale
+                    + Math.max(0.0F, stepSin * moveSide) * 0.35F * absSide;
+            float lLift = (Math.max(0.0F, -lSwing) + Math.max(0.0F, stepSin) * 0.24F * moveAmt) * liftScale
+                    + Math.max(0.0F, -stepSin * moveSide) * 0.35F * absSide;
+            float strafeRoll = stride * moveSide * (0.16F + runBlend * 0.08F) * moveAmt;
+            float strafeShiftX = stepSin * moveSide * 0.30F * moveAmt;
+            float strideYaw = stepSin * 0.045F * moveAmt * (1.0F - 0.5F * combatBlend);
 
-        rightLeg.x = -1.9F + strafeShiftX;
-        rightLeg.y = 6.0F - rLift;
-        rightLeg.z = Mth.lerp(walkBlend, 4.0F, 1.0616F) + rSwing * 0.42F;
-        rightLeg.xRot = Mth.lerp(walkBlend, 0.1309F, 0.0F) + rSwing;
-        rightLeg.yRot = moveSide * 0.12F * moveAmt;
-        rightLeg.zRot = strafeRoll;
+            rightLeg.x = -1.9F + strafeShiftX;
+            rightLeg.y = 6.0F - rLift;
+            rightLeg.z = Mth.lerp(walkBlend, 4.0F, 1.0616F) + rSwing * 0.44F;
+            rightLeg.xRot = Mth.lerp(walkBlend, 0.1309F, 0.0F) + rSwing;
+            rightLeg.yRot = moveSide * 0.12F * moveAmt + strideYaw;
+            rightLeg.zRot = strafeRoll;
 
-        leftLeg.x = Mth.lerp(walkBlend, 2.15F, 1.9F) + strafeShiftX;
-        leftLeg.y = Mth.lerp(walkBlend, 5.85F, 6.0F) - lLift;
-        leftLeg.z = Mth.lerp(walkBlend, -1.0F, 1.0616F) + lSwing * 0.42F;
-        leftLeg.xRot = Mth.lerp(walkBlend, -0.1745F, 0.0F) + lSwing;
-        leftLeg.yRot = moveSide * 0.12F * moveAmt;
-        leftLeg.zRot = -strafeRoll * 0.85F;
+            leftLeg.x = Mth.lerp(walkBlend, 2.15F, 1.9F) + strafeShiftX;
+            leftLeg.y = Mth.lerp(walkBlend, 5.85F, 6.0F) - lLift;
+            leftLeg.z = Mth.lerp(walkBlend, -1.0F, 1.0616F) + lSwing * 0.44F;
+            leftLeg.xRot = Mth.lerp(walkBlend, -0.1745F, 0.0F) + lSwing;
+            leftLeg.yRot = moveSide * 0.12F * moveAmt - strideYaw;
+            leftLeg.zRot = -strafeRoll * 0.85F;
+        }
 
-        // 4. Anchored shoulders & speed-damped arm cadence (eliminates sprint-level arm whip during slow walks)
+        // 4. Coupled shoulders, idle breathing, weapon cradle sway & athletic sprint pump
         float patrolRelax = 1.0F - 0.72F * combatBlend;
-        float armSpeedScale = 0.25F + 0.75F * runBlend;
-        float armBobY = doubleStep * (0.04F + runBlend * 0.22F) * moveAmt + breath * 0.09F * (1.0F - moveAmt);
-        float swayX = stepSin * (0.025F + runBlend * 0.065F) * moveAmt * patrolRelax * armSpeedScale;
-        float swayY = stride * (0.018F + runBlend * 0.045F) * moveAmt * patrolRelax * armSpeedScale;
+        float carryWeight = patrolRelax * moveAmt;
+        float armBobY = doubleStep * (0.10F + runBlend * 0.28F) * moveAmt + breath * 0.15F * idleWeight;
+        float cradleZ = stepSin * 0.16F * carryWeight;
+        float sprintPump = runBlend * moveAmt * (1.0F - recoil * 0.85F);
+        float pumpX = stepSin * 0.050F * sprintPump;
+        float pumpY = stride * 0.036F * sprintPump;
+
         rightArm.x = -3.0F;
-        rightArm.y = -2.9089F + armBobY;
-        rightArm.z = 3.4377F;
-        rightArm.xRot += swayX;
-        rightArm.yRot += swayY;
-
+        rightArm.y = -2.9089F + posLean * 0.85F + armBobY;
+        rightArm.z = 3.4377F - posLean * 1.4F + cradleZ;
         leftArm.x = 2.5F;
-        leftArm.y = -3.2588F + armBobY;
-        leftArm.z = -3.4123F;
-        leftArm.xRot += swayX * 0.85F;
-        leftArm.yRot += swayY;
+        leftArm.y = -3.2588F + posLean * 0.85F + armBobY;
+        leftArm.z = -3.4123F - posLean * 1.4F + cradleZ;
 
-        // 5. Airborne tuck (jumping / dropping off a ledge)
-        if (airBlend > 0.001F) {
-            rightLeg.xRot = Mth.lerp(airBlend, rightLeg.xRot, 0.38F);
-            leftLeg.xRot = Mth.lerp(airBlend, leftLeg.xRot, -0.28F);
-            rightLeg.y -= 0.9F * airBlend;
-            leftLeg.y -= 0.5F * airBlend;
-            rightArm.xRot -= 0.12F * airBlend;
-            leftArm.xRot -= 0.12F * airBlend;
+        if (!twoHandedGun && !passenger) {
+            float freeSwing = (1.0F - 0.82F * combatBlend) * moveAmt * (0.28F + 0.22F * runBlend);
+            float freeRoll = stride * 0.045F * (1.0F - 0.82F * combatBlend) * moveAmt;
+            rightArm.xRot += (-stride * freeSwing) + pumpX * 0.5F + breath * 0.026F * idleWeight * (1.0F - 0.65F * combatBlend);
+            rightArm.yRot += freeRoll + shift * 0.022F * idleWeight * relaxScale;
+            leftArm.xRot += (stride * freeSwing) + pumpX * 0.5F + breath * 0.022F * idleWeight * (1.0F - 0.65F * combatBlend);
+            leftArm.yRot -= freeRoll + shift * 0.018F * idleWeight * relaxScale;
+        } else {
+            float swayX = stepSin * (0.075F + runBlend * 0.085F) * carryWeight;
+            float swayY = stride * (0.042F + runBlend * 0.052F) * carryWeight;
+            float cradleRoll = stepSin * 0.032F * carryWeight;
+            rightArm.xRot += swayX + pumpX + breath * 0.028F * idleWeight * (1.0F - 0.65F * combatBlend);
+            rightArm.yRot += swayY + pumpY + shift * 0.020F * idleWeight * relaxScale;
+            rightArm.zRot += cradleRoll;
+            leftArm.xRot += swayX * 0.90F + pumpX * 0.90F + breath * 0.022F * idleWeight * (1.0F - 0.65F * combatBlend);
+            leftArm.yRot += swayY + pumpY + shift * 0.016F * idleWeight * relaxScale;
+            leftArm.zRot += cradleRoll;
+        }
+
+        // 5. Dynamic Airborne tuck (jumping / dropping off a ledge)
+        if (!passenger && airBlend > 0.001F) {
+            rightLeg.xRot = Mth.lerp(airBlend, rightLeg.xRot, 0.42F);
+            leftLeg.xRot = Mth.lerp(airBlend, leftLeg.xRot, -0.34F);
+            rightLeg.y -= 1.0F * airBlend;
+            leftLeg.y -= 0.55F * airBlend;
+            body.xRot += 0.08F * airBlend;
+            rightArm.xRot -= 0.14F * airBlend;
+            leftArm.xRot -= 0.14F * airBlend;
+        }
+
+        // 6. Landing impact knee-absorb compression
+        float land = passenger ? 0.0F : landingImpact * (1.0F - airBlend);
+        if (land > 0.005F) {
+            unit.y += 1.35F * land;
+            body.xRot += 0.14F * land;
+            head.y += 0.35F * land;
+            head.xRot += 0.06F * land;
+            rightLeg.xRot += 0.22F * land;
+            rightLeg.y -= 0.70F * land;
+            leftLeg.xRot -= 0.18F * land;
+            leftLeg.y -= 0.70F * land;
+            rightArm.xRot += 0.09F * land;
+            leftArm.xRot += 0.07F * land;
         }
     }
 
@@ -228,7 +338,8 @@ public final class UnitProceduralPoses {
         float phase = animState.hasWalkPhase() ? animState.walkPhase() : (limbSwing * 0.6662F);
         float stride = Mth.cos(phase);
         float stepSin = Mth.sin(phase);
-        float breath = Mth.sin(ageInTicks * 0.09F);
+        float bPhase = ageInTicks * 0.09F + animState.idlePhaseOffset();
+        float breath = Mth.sin(bPhase) + 0.20F * Mth.sin(2.0F * bPhase - 0.5F);
 
         unit.x = stepSin * 0.08F * legMove;
         unit.y = -Math.abs(stepSin) * Mth.lerp(runBlend, 0.14F, 0.42F) * legMove;
@@ -309,8 +420,9 @@ public final class UnitProceduralPoses {
                 applyOneHandedComboSwing(swing, combo, body, rightArm, leftArm);
             }
             if (crouchBlend > 0.001F && TanyaFlightAnim.get(living).flightBlend < 0.5F) {
-                applyMeleeWatchCrouch(crouchBlend, body, head, rightArm, leftArm, rightLeg, leftLeg);
+                applyMeleeWatchCrouch(crouchBlend, unit, body, head, rightArm, leftArm, rightLeg, leftLeg);
             }
+            applyMeleeLanding(animState, unit, body, head, rightArm, leftArm, rightLeg, leftLeg);
             applyUnitFlightPose(living, ageInTicks, true, unit, head, body, rightArm, leftArm, rightLeg, leftLeg);
             return;
         }
@@ -358,31 +470,51 @@ public final class UnitProceduralPoses {
         }
 
         if (crouchBlend > 0.001F && TanyaFlightAnim.get(living).flightBlend < 0.5F) {
-            applyMeleeWatchCrouch(crouchBlend, body, head, rightArm, leftArm, rightLeg, leftLeg);
+            applyMeleeWatchCrouch(crouchBlend, unit, body, head, rightArm, leftArm, rightLeg, leftLeg);
         }
+        applyMeleeLanding(animState, unit, body, head, rightArm, leftArm, rightLeg, leftLeg);
         applyUnitFlightPose(living, ageInTicks, false, unit, head, body, rightArm, leftArm, rightLeg, leftLeg);
     }
 
-    private static void applyMeleeWatchCrouch(float c, ModelPart body, ModelPart head,
+    private static void applyMeleeLanding(UnitProceduralAnimState animState, ModelPart unit, ModelPart body,
+                                          ModelPart head, ModelPart rightArm, ModelPart leftArm,
+                                          ModelPart rightLeg, ModelPart leftLeg) {
+        float land = animState.landingImpact() * (1.0F - animState.smoothAirBlend());
+        if (land <= 0.005F) {
+            return;
+        }
+        unit.y += 1.25F * land;
+        body.xRot += 0.12F * land;
+        head.y += 0.30F * land;
+        rightLeg.xRot += 0.20F * land;
+        rightLeg.y -= 0.65F * land;
+        leftLeg.xRot -= 0.16F * land;
+        leftLeg.y -= 0.65F * land;
+        rightArm.xRot += 0.08F * land;
+        leftArm.xRot += 0.06F * land;
+    }
+
+    private static void applyMeleeWatchCrouch(float c, ModelPart unit, ModelPart body, ModelPart head,
                                               ModelPart rightArm, ModelPart leftArm,
                                               ModelPart rightLeg, ModelPart leftLeg) {
-        body.xRot += 0.36F * c;
-        body.y += 1.8F * c;
-        body.z += 0.5F * c;
+        unit.y += 1.6F * c;
+        body.xRot += 0.34F * c;
+        body.y += 0.6F * c;
+        body.z += 0.4F * c;
 
-        head.y += 2.8F * c;
-        head.z += 0.9F * c;
+        head.y += 0.9F * c;
+        head.z += 0.2F * c;
 
         rightLeg.xRot += 0.24F * c;
-        rightLeg.y -= 0.3F * c;
+        rightLeg.y -= 0.9F * c;
         leftLeg.xRot -= 0.32F * c;
-        leftLeg.y += 0.9F * c;
+        leftLeg.y += 0.1F * c;
 
-        rightArm.y += 2.4F * c;
-        rightArm.z += 0.8F * c;
+        rightArm.y += 0.7F * c;
+        rightArm.z += 0.4F * c;
         rightArm.xRot -= 0.18F * c;
-        leftArm.y += 2.4F * c;
-        leftArm.z += 0.8F * c;
+        leftArm.y += 0.7F * c;
+        leftArm.z += 0.4F * c;
     }
 
     private static void applyOneHandedComboSwing(float t, int combo, ModelPart body,
@@ -531,92 +663,212 @@ public final class UnitProceduralPoses {
     }
 
     // -------------------------------------------------------------------
-    // Per-shot recoil kick, 3-stage reload animation, and bolt cycling
+    // Per-shot recoil kick, 4-stage / shell-feed reload, and bolt cycling
     // -------------------------------------------------------------------
     public static void applyGunProcedural(LivingEntity living, UnitProceduralAnimState state,
                                           ModelPart body, ModelPart head,
                                           ModelPart rightArm, ModelPart leftArm) {
-        // 1. Per-shot recoil kick: crisp muzzle rise + shoulder pushback
-        float recoil = state.recoilImpulse();
+        applyGunProcedural(living, state, 0.0F, null, body, head, rightArm, leftArm, null, null);
+    }
+
+    public static void applyGunProcedural(LivingEntity living, UnitProceduralAnimState state,
+                                          float ageInTicks,
+                                          ModelPart body, ModelPart head,
+                                          ModelPart rightArm, ModelPart leftArm) {
+        applyGunProcedural(living, state, ageInTicks, null, body, head, rightArm, leftArm, null, null);
+    }
+
+    public static void applyGunProcedural(LivingEntity living, UnitProceduralAnimState state,
+                                          float ageInTicks,
+                                          ModelPart unit, ModelPart body, ModelPart head,
+                                          ModelPart rightArm, ModelPart leftArm,
+                                          ModelPart rightLeg, ModelPart leftLeg) {
+        WeaponClass cls = effectiveClass(living);
+        ItemStack main = living.getMainHandItem();
+        IGun iGun = IGun.getIGunOrNull(main);
+        ResourceLocation gunId = iGun != null ? iGun.getGunId(main) : null;
+        boolean isMinigun = gunId != null && gunId.getPath().contains("minigun");
+
+        // 0. Class-distinctive standing/moving combat gun holds (breaks 1-pose RIFLE_AIM stiffness)
+        float combat = state.smoothCombatBlend();
+        float actionSuppress = Math.max(state.smoothReloadBlend(), state.smoothBoltBlend());
+        float aimStance = combat * (1.0F - actionSuppress * 0.85F) * (1.0F - state.smoothProneBlend());
+        if (aimStance > 0.01F && cls != null && !isMinigun) {
+            switch (cls) {
+                case SNIPER -> {
+                    head.z -= 0.40F * aimStance;
+                    head.zRot += 0.055F * aimStance;
+                    rightArm.y -= 0.25F * aimStance;
+                    rightArm.z += 0.25F * aimStance;
+                    leftArm.z += 0.25F * aimStance;
+                }
+                case HEAVY_MG -> {
+                    rightArm.y += 0.65F * aimStance;
+                    rightArm.xRot += 0.18F * aimStance;
+                    rightArm.zRot += 0.06F * aimStance;
+                    leftArm.xRot += 0.12F * aimStance;
+                    body.xRot += 0.05F * aimStance;
+                }
+                case SMG -> {
+                    rightArm.z -= 0.35F * aimStance;
+                    leftArm.z -= 0.35F * aimStance;
+                    body.xRot += 0.06F * aimStance;
+                }
+                case SHOTGUN -> {
+                    body.yRot -= 0.08F * aimStance;
+                    leftArm.z -= 0.35F * aimStance;
+                }
+                case HEAVY -> {
+                    rightArm.y -= 0.40F * aimStance;
+                    rightArm.xRot -= 0.10F * aimStance;
+                    body.xRot -= 0.04F * aimStance;
+                }
+                default -> {
+                }
+            }
+        }
+
+        // 1. Punchy class-tuned recoil kick + damped follow-through + lower-body brace
+        float recoil = state.smoothRecoilKick();
+        float sustained = state.sustainedRecoil();
         if (recoil > 0.005F) {
             float scale = UnitProceduralAnimState.classRecoilScale(living);
             float kick = recoil * scale;
-            float side = state.recoilSign() * 0.016F * kick;
+            float side = state.recoilSign() * 0.020F * kick;
+            float settle = -0.18F * kick * Mth.sin(Math.min(state.recoilAge(), 3.2F) * 1.65F);
+            boolean heavyKick = cls == WeaponClass.SNIPER || cls == WeaponClass.HEAVY || cls == WeaponClass.SHOTGUN;
+            float extraPush = heavyKick ? 0.26F * kick : 0.0F;
+            float extraTwist = heavyKick ? 0.040F * kick : 0.0F;
 
-            rightArm.xRot -= 0.068F * kick;
-            rightArm.yRot += side;
-            rightArm.z += 0.28F * kick;
+            rightArm.xRot -= 0.165F * kick + settle * 0.07F;
+            rightArm.yRot += side * 1.40F;
+            rightArm.zRot += side * 1.25F;
+            rightArm.z += 0.68F * kick + extraPush;
 
-            leftArm.xRot -= 0.056F * kick;
-            leftArm.yRot += side;
-            leftArm.z += 0.24F * kick;
+            leftArm.xRot -= 0.135F * kick + settle * 0.055F;
+            leftArm.yRot += side * 1.15F;
+            leftArm.z += 0.56F * kick + extraPush * 0.85F;
 
-            body.xRot -= 0.022F * kick;
-            body.yRot += 0.014F * kick;
-            head.xRot -= 0.014F * kick;
+            body.xRot -= 0.068F * kick;
+            body.yRot += 0.042F * kick + extraTwist;
+            body.z += 0.28F * kick;
+            head.xRot -= 0.034F * kick;
+            head.z += 0.14F * kick;
+
+            if (unit != null && rightLeg != null && leftLeg != null && !living.isPassenger()) {
+                float brace = (1.0F - state.smoothWalkBlend() * 0.75F)
+                        * (1.0F - state.smoothCrouchBlend())
+                        * (1.0F - state.smoothProneBlend());
+                if (brace > 0.01F) {
+                    unit.y += 0.20F * kick * brace;
+                    rightLeg.xRot += 0.045F * kick * brace;
+                    leftLeg.xRot -= 0.040F * kick * brace;
+                }
+            }
+        }
+        if (cls == WeaponClass.HEAVY_MG && sustained > 0.01F) {
+            float vib = Mth.sin(ageInTicks * 2.6F) * sustained * 0.030F;
+            rightArm.xRot += vib;
+            leftArm.xRot -= vib * 0.85F;
+            body.xRot += 0.06F * sustained + vib * 0.45F;
+        } else if ((cls == WeaponClass.RIFLE || cls == WeaponClass.SMG) && sustained > 0.18F) {
+            float vib = Mth.sin(ageInTicks * 2.9F) * (sustained - 0.18F) * 0.012F;
+            rightArm.xRot += vib;
+            leftArm.xRot += vib * 0.8F;
         }
 
-        // 2. Tactical reload animation (cant weapon, left hand mag pouch -> magwell -> bolt)
+        // 2. Tactical reload animation (shotgun shell-feed vs 4-stage mag reload)
         float rel = state.smoothReloadBlend();
         if (rel > 0.005F) {
-            float phase = (state.reloadTicks() % 36.0F) / 36.0F;
-            // Right arm cants the weapon inward and slightly down for inspection
-            rightArm.xRot += 0.22F * rel;
-            rightArm.yRot -= 0.18F * rel;
-            rightArm.zRot -= 0.32F * rel;
-
-            // Slight torso settle + head glances down toward receiver
-            body.xRot += 0.06F * rel;
-            body.yRot -= 0.08F * rel;
-            head.xRot += 0.20F * rel;
-            head.yRot -= 0.10F * rel;
-
-            // Left arm 3-stage cycle:
-            //   0.00..0.35: drop hand to chest rig mag pouch
-            //   0.35..0.75: bring fresh magazine up into magwell + tap
-            //   0.75..1.00: reach over/forward to rack charging handle
-            float lx, ly, lz;
-            if (phase < 0.35F) {
-                float p = Mth.sin((phase / 0.35F) * ((float) Math.PI * 0.5F));
-                lx = 0.55F * p;
-                ly = 0.35F * p;
-                lz = -0.25F * p;
-            } else if (phase < 0.75F) {
-                float p = (phase - 0.35F) / 0.40F;
-                float tap = Mth.sin(p * (float) Math.PI);
-                lx = 0.55F * (1.0F - p) - 0.12F * tap;
-                ly = 0.35F - 0.20F * p;
-                lz = -0.25F * (1.0F - p) + 0.10F * tap;
+            if (cls == WeaponClass.SHOTGUN) {
+                float p = (state.reloadTicks() % 14.0F) / 14.0F;
+                float stuff = Mth.sin(p * (float) Math.PI);
+                rightArm.xRot += 0.16F * rel - 0.06F * stuff * rel;
+                rightArm.yRot -= 0.16F * rel;
+                rightArm.zRot -= 0.48F * rel;
+                body.xRot += 0.06F * rel;
+                head.xRot += 0.18F * rel;
+                leftArm.xRot += (0.50F - 0.34F * stuff) * rel;
+                leftArm.yRot += (0.34F - 0.14F * stuff) * rel;
+                leftArm.zRot -= 0.12F * stuff * rel;
             } else {
-                float p = Mth.sin(((phase - 0.75F) / 0.25F) * (float) Math.PI);
-                lx = 0.22F * p;
-                ly = 0.25F * p;
-                lz = 0.15F * p;
+                float phase = (state.reloadTicks() % 36.0F) / 36.0F;
+                rightArm.xRot += 0.22F * rel;
+                rightArm.yRot -= 0.18F * rel;
+                rightArm.zRot -= 0.36F * rel;
+
+                body.xRot += 0.06F * rel;
+                body.yRot -= 0.08F * rel;
+
+                float lx, ly, lz;
+                if (phase < 0.22F) {
+                    float u = smoothstep01(phase / 0.22F);
+                    lx = 0.38F * u;
+                    ly = 0.24F * u;
+                    lz = -0.14F * u;
+                    head.xRot += 0.16F * u * rel;
+                } else if (phase < 0.48F) {
+                    float u = smoothstep01((phase - 0.22F) / 0.26F);
+                    lx = Mth.lerp(u, 0.38F, 0.60F);
+                    ly = Mth.lerp(u, 0.24F, 0.38F);
+                    lz = Mth.lerp(u, -0.14F, -0.26F);
+                    head.xRot += 0.22F * rel;
+                } else if (phase < 0.74F) {
+                    float u = smoothstep01((phase - 0.48F) / 0.26F);
+                    float jolt = Mth.sin(Math.max(0.0F, (u - 0.55F) / 0.45F) * (float) Math.PI);
+                    lx = Mth.lerp(u, 0.60F, -0.10F);
+                    ly = Mth.lerp(u, 0.38F, 0.16F);
+                    lz = Mth.lerp(u, -0.26F, 0.12F);
+                    rightArm.xRot -= 0.07F * jolt * rel;
+                    rightArm.y -= 0.25F * jolt * rel;
+                    head.xRot += Mth.lerp(u, 0.22F, 0.10F) * rel;
+                } else {
+                    float u = (phase - 0.74F) / 0.26F;
+                    float rack = Mth.sin(u * (float) Math.PI);
+                    lx = 0.24F * rack;
+                    ly = 0.26F * rack;
+                    lz = 0.16F * rack;
+                    leftArm.z += 0.65F * rack * rel;
+                    rightArm.xRot += 0.05F * rack * rel;
+                    head.xRot += 0.10F * (1.0F - u) * rel;
+                }
+                leftArm.xRot += lx * rel;
+                leftArm.yRot += ly * rel;
+                leftArm.zRot += lz * rel;
             }
-            leftArm.xRot += lx * rel;
-            leftArm.yRot += ly * rel;
-            leftArm.zRot += lz * rel;
         }
 
-        // 3. Bolt-action / pump cycling: pump shotguns cycle the left forend
-        //    hand back-and-forth while bolt rifles work the right-hand bolt.
+        // 3. Asymmetric mechanical bolt-action / pump cycling
         float bolt = state.smoothBoltBlend();
         if (bolt > 0.005F) {
-            float cycle = Mth.sin(Math.min(1.0F, state.boltTicks() / 12.0F) * (float) Math.PI);
-            WeaponClass cls = effectiveClass(living);
-            if (cls == WeaponClass.SHOTGUN) {
-                leftArm.xRot += 0.28F * bolt * cycle;
-                leftArm.yRot -= 0.10F * bolt * cycle;
-                leftArm.z += 0.55F * bolt * cycle;
-                rightArm.xRot += 0.08F * bolt * cycle;
-                body.xRot += 0.03F * bolt * cycle;
+            float bt = Math.min(1.0F, state.boltTicks() / 12.0F);
+            float cycle;
+            if (bt < 0.38F) {
+                cycle = smoothstep01(bt / 0.38F);
+            } else if (bt < 0.55F) {
+                cycle = 1.0F;
             } else {
-                rightArm.xRot += 0.26F * bolt * cycle;
-                rightArm.yRot += 0.18F * bolt * cycle;
-                rightArm.zRot -= 0.22F * bolt * cycle;
-                head.yRot -= 0.05F * bolt * cycle;
+                cycle = 1.0F - smoothstep01((bt - 0.55F) / 0.45F);
+            }
+            if (cls == WeaponClass.SHOTGUN) {
+                leftArm.xRot += 0.30F * bolt * cycle;
+                leftArm.yRot -= 0.12F * bolt * cycle;
+                leftArm.z += 0.70F * bolt * cycle;
+                rightArm.xRot += 0.10F * bolt * cycle;
+                body.xRot += 0.04F * bolt * cycle;
+            } else {
+                rightArm.xRot += 0.28F * bolt * cycle;
+                rightArm.yRot += 0.20F * bolt * cycle;
+                rightArm.zRot -= 0.26F * bolt * cycle;
+                leftArm.zRot += 0.12F * bolt * cycle;
+                head.yRot -= 0.06F * bolt * cycle;
             }
         }
+    }
+
+    private static float smoothstep01(float v) {
+        float t = Mth.clamp(v, 0.0F, 1.0F);
+        return t * t * (3.0F - 2.0F * t);
     }
 
     // -------------------------------------------------------------------
@@ -657,51 +909,78 @@ public final class UnitProceduralPoses {
     // Prone firing stance: MixinUnitRenderProne tilts the whole PoseStack
     // forward -82 deg onto the belly; counter-pitch head and arms up so the
     // soldier props on its elbows and aims horizontally at the target, with
-    // legs spread in a stable prone V-stance.
+    // legs neutralized onto the hip line and spread into a prone V-stance.
     // -------------------------------------------------------------------
     public static void applyPronePose(float p, ModelPart head,
                                       ModelPart rightArm, ModelPart leftArm,
                                       ModelPart rightLeg, ModelPart leftLeg) {
+        applyPronePose(p, 0.0F, null, null, head, rightArm, leftArm, rightLeg, leftLeg);
+    }
+
+    public static void applyPronePose(float p, float ageInTicks, UnitProceduralAnimState state,
+                                      ModelPart body, ModelPart head,
+                                      ModelPart rightArm, ModelPart leftArm,
+                                      ModelPart rightLeg, ModelPart leftLeg) {
+        float phaseOff = state != null ? state.idlePhaseOffset() : 0.0F;
+        float pb = Mth.sin(ageInTicks * 0.07F + phaseOff) * p;
+
+        if (body != null) {
+            body.yRot = Mth.lerp(p, body.yRot, 0.12F);
+            body.zRot = Mth.lerp(p, body.zRot, 0.0F);
+            body.y += 0.08F * pb;
+        }
+
         // Lift head so eyes & helmet look forward along the ground
-        head.xRot -= 1.32F * p;
+        head.xRot -= 1.30F * p - 0.015F * pb;
         head.y += 1.2F * p;
-        head.z -= 1.6F * p;
+        head.z -= 1.5F * p;
 
         // Prop both arms forward on elbows so the rifle points at the target
-        rightArm.xRot -= 1.28F * p;
+        rightArm.xRot -= 1.26F * p;
         rightArm.zRot += 0.14F * p;
         rightArm.y += 1.4F * p;
         rightArm.z -= 1.0F * p;
 
-        leftArm.xRot -= 1.32F * p;
+        leftArm.xRot -= 1.30F * p;
         leftArm.yRot += 0.22F * p;
         leftArm.zRot -= 0.16F * p;
         leftArm.y += 1.4F * p;
         leftArm.z -= 1.0F * p;
 
-        // Flatten leg walk swing and spread legs into a prone V-brace
+        // Align staggered idle legs onto hip line and spread into grounded V-brace
         rightLeg.xRot = Mth.lerp(p, rightLeg.xRot, 0.06F);
         leftLeg.xRot = Mth.lerp(p, leftLeg.xRot, -0.04F);
-        rightLeg.zRot -= 0.18F * p;
-        leftLeg.zRot += 0.18F * p;
+        rightLeg.z = Mth.lerp(p, rightLeg.z, 1.06F);
+        leftLeg.z = Mth.lerp(p, leftLeg.z, 1.06F);
+        rightLeg.zRot = Mth.lerp(p, rightLeg.zRot, -0.20F);
+        leftLeg.zRot = Mth.lerp(p, leftLeg.zRot, 0.20F);
+        rightLeg.yRot = Mth.lerp(p, rightLeg.yRot, 0.12F);
+        leftLeg.yRot = Mth.lerp(p, leftLeg.yRot, -0.12F);
     }
 
     // -------------------------------------------------------------------
-    // Class-specific crouch/kneel stances. Caller passes the effective
-    // weapon class (RIFLE is the default for classless rigs).
+    // Class-specific crouch/kneel stances. Caller passes unit + limbs so
+    // hip-drop lives on unit.y (keeping torso/head/arms/3D armor coupled).
     // -------------------------------------------------------------------
     public static void applyCrouchStance(float c, WeaponClass cls,
                                          ModelPart body, ModelPart head,
                                          ModelPart rightArm, ModelPart leftArm,
                                          ModelPart rightLeg, ModelPart leftLeg) {
+        applyCrouchStance(c, cls, null, body, head, rightArm, leftArm, rightLeg, leftLeg);
+    }
+
+    public static void applyCrouchStance(float c, WeaponClass cls,
+                                         ModelPart unit, ModelPart body, ModelPart head,
+                                         ModelPart rightArm, ModelPart leftArm,
+                                         ModelPart rightLeg, ModelPart leftLeg) {
         switch (cls) {
-            case SNIPER -> applyMarksmanKneel(c, body, head, rightArm, leftArm, rightLeg, leftLeg);
-            case HEAVY_MG -> applyBipodCrouch(c, body, head, rightArm, leftArm, rightLeg, leftLeg);
-            case HEAVY -> applyDemolisherBlastStance(c, body, head, rightArm, leftArm, rightLeg, leftLeg);
-            case SMG -> applyBreacherCqcCrouch(c, body, head, rightArm, leftArm, rightLeg, leftLeg);
-            case SHOTGUN -> applySweeperStance(c, body, head, rightArm, leftArm, rightLeg, leftLeg);
-            case PISTOL -> applyPistolStance(c, body, head, rightArm, leftArm, rightLeg, leftLeg);
-            default -> applyTacticalHalfKneel(c, body, head, rightArm, leftArm, rightLeg, leftLeg);
+            case SNIPER -> applyMarksmanKneel(c, unit, body, head, rightArm, leftArm, rightLeg, leftLeg);
+            case HEAVY_MG -> applyBipodCrouch(c, unit, body, head, rightArm, leftArm, rightLeg, leftLeg);
+            case HEAVY -> applyDemolisherBlastStance(c, unit, body, head, rightArm, leftArm, rightLeg, leftLeg);
+            case SMG -> applyBreacherCqcCrouch(c, unit, body, head, rightArm, leftArm, rightLeg, leftLeg);
+            case SHOTGUN -> applySweeperStance(c, unit, body, head, rightArm, leftArm, rightLeg, leftLeg);
+            case PISTOL -> applyPistolStance(c, unit, body, head, rightArm, leftArm, rightLeg, leftLeg);
+            default -> applyTacticalHalfKneel(c, unit, body, head, rightArm, leftArm, rightLeg, leftLeg);
         }
     }
 
@@ -725,33 +1004,50 @@ public final class UnitProceduralPoses {
         return gunId == null ? null : ClassLoadouts.inferClass(gunId);
     }
 
+    private static void applyCrouchDrop(float c, ModelPart unit, float unitDrop,
+                                        ModelPart body, float bodyDrop, float bodyZ,
+                                        ModelPart head, float headZShift,
+                                        ModelPart rightArm, ModelPart leftArm,
+                                        ModelPart rightLeg, ModelPart leftLeg) {
+        if (unit != null) {
+            unit.y += unitDrop * c;
+        }
+        float totalTopDrop = (unit != null ? bodyDrop : unitDrop + bodyDrop) * c;
+        body.y += totalTopDrop;
+        body.z += bodyZ * c;
+
+        // Collar-coupled head + cheek-weld tuck forward (never sinks into chest)
+        head.y += totalTopDrop + 0.15F * c;
+        head.z += (bodyZ - headZShift) * c;
+
+        rightArm.y += totalTopDrop;
+        rightArm.z += bodyZ * c;
+        leftArm.y += totalTopDrop;
+        leftArm.z += bodyZ * c;
+
+        // Normalize idle leg stagger onto hip line while keeping feet planted
+        rightLeg.z = Mth.lerp(c, rightLeg.z, 1.0616F);
+        leftLeg.z = Mth.lerp(c, leftLeg.z, 1.0616F);
+    }
+
     // -------------------------------------------------------------------
     // Pose: BREACHER (SMG) - aggressive tight CQB crouch
     // -------------------------------------------------------------------
-    private static void applyBreacherCqcCrouch(float c, ModelPart body, ModelPart head,
+    private static void applyBreacherCqcCrouch(float c, ModelPart unit, ModelPart body, ModelPart head,
                                                ModelPart rightArm, ModelPart leftArm,
                                                ModelPart rightLeg, ModelPart leftLeg) {
-        body.xRot += 0.50F * c;
-        body.y += 2.4F * c;
-        body.z += 0.6F * c;
+        body.xRot += 0.44F * c;
+        applyCrouchDrop(c, unit, 3.0F, body, 0.5F, 0.4F, head, 0.55F, rightArm, leftArm, rightLeg, leftLeg);
 
-        head.y += 3.8F * c;
-        head.z += 1.4F * c;
+        rightLeg.xRot += 0.40F * c;
+        rightLeg.y -= 2.4F * c;
+        rightLeg.z -= 1.0F * c;
+        leftLeg.xRot -= 0.52F * c;
+        leftLeg.y -= 0.4F * c;
+        leftLeg.z += 0.9F * c;
 
-        // Tight forward step, shins tucked
-        rightLeg.xRot += 0.35F * c;
-        rightLeg.y -= 0.4F * c;
-        leftLeg.xRot -= 0.50F * c;
-        leftLeg.y += 1.4F * c;
-
-        // Tucked arms: tight to chest, CQB ready position
-        rightArm.y += 3.4F * c;
-        rightArm.z += 1.2F * c;
         rightArm.xRot -= 0.10F * c;
         rightArm.zRot -= 0.15F * c;
-
-        leftArm.y += 3.4F * c;
-        leftArm.z += 1.2F * c;
         leftArm.xRot += 0.10F * c;
         leftArm.zRot += 0.10F * c;
     }
@@ -759,57 +1055,44 @@ public final class UnitProceduralPoses {
     // -------------------------------------------------------------------
     // Pose: SWEEPER (SHOTGUN) - wide-base recoil absorption crouch
     // -------------------------------------------------------------------
-    private static void applySweeperStance(float c, ModelPart body, ModelPart head,
+    private static void applySweeperStance(float c, ModelPart unit, ModelPart body, ModelPart head,
                                            ModelPart rightArm, ModelPart leftArm,
                                            ModelPart rightLeg, ModelPart leftLeg) {
-        body.xRot += 0.46F * c;
+        body.xRot += 0.40F * c;
         body.yRot -= 0.08F * c;
-        body.y += 2.2F * c;
+        applyCrouchDrop(c, unit, 2.7F, body, 0.4F, 0.3F, head, 0.50F, rightArm, leftArm, rightLeg, leftLeg);
 
-        head.y += 3.6F * c;
-        head.z += 1.2F * c;
-
-        // Wide stance for recoil stability
-        rightLeg.xRot += 0.40F * c;
+        rightLeg.xRot += 0.42F * c;
         rightLeg.zRot -= 0.15F * c;
-        rightLeg.y -= 0.3F * c;
+        rightLeg.y -= 2.1F * c;
+        rightLeg.z -= 0.9F * c;
 
-        leftLeg.xRot -= 0.45F * c;
+        leftLeg.xRot -= 0.46F * c;
         leftLeg.zRot += 0.15F * c;
-        leftLeg.y += 1.2F * c;
-
-        rightArm.y += 3.2F * c;
-        rightArm.z += 1.2F * c;
-        leftArm.y += 3.2F * c;
-        leftArm.z += 1.2F * c;
+        leftLeg.y -= 0.5F * c;
+        leftLeg.z += 0.8F * c;
     }
 
     // -------------------------------------------------------------------
     // Pose: SIDEARM (PISTOL) - tactical one-knee pistol stance
     // -------------------------------------------------------------------
-    private static void applyPistolStance(float c, ModelPart body, ModelPart head,
+    private static void applyPistolStance(float c, ModelPart unit, ModelPart body, ModelPart head,
                                           ModelPart rightArm, ModelPart leftArm,
                                           ModelPart rightLeg, ModelPart leftLeg) {
-        body.xRot += 0.38F * c;
-        body.y += 2.2F * c;
+        body.xRot += 0.34F * c;
+        applyCrouchDrop(c, unit, 2.5F, body, 0.35F, 0.25F, head, 0.45F, rightArm, leftArm, rightLeg, leftLeg);
 
-        head.y += 3.2F * c;
-        head.z += 1.0F * c;
+        rightLeg.xRot -= 0.72F * c;
+        rightLeg.y -= 0.2F * c;
+        rightLeg.z += 1.0F * c;
 
-        // Grounded right knee, left foot planted
-        rightLeg.xRot -= 0.70F * c;
-        rightLeg.y += 2.0F * c;
+        leftLeg.xRot += 0.46F * c;
+        leftLeg.y -= 2.2F * c;
+        leftLeg.z -= 1.0F * c;
 
-        leftLeg.xRot += 0.45F * c;
-        leftLeg.y -= 0.5F * c;
-
-        // Both arms punch forward toward the target
-        rightArm.y += 3.0F * c;
-        rightArm.z += 1.5F * c;
+        rightArm.z += 0.6F * c;
         rightArm.xRot -= 0.20F * c;
-
-        leftArm.y += 3.0F * c;
-        leftArm.z += 1.5F * c;
+        leftArm.z += 0.6F * c;
         leftArm.xRot -= 0.20F * c;
         leftArm.yRot += 0.15F * c;
     }
@@ -817,123 +1100,84 @@ public final class UnitProceduralPoses {
     // -------------------------------------------------------------------
     // Pose: CAMPER / SNIPER - deep one-knee marksman kneel
     // -------------------------------------------------------------------
-    private static void applyMarksmanKneel(float c, ModelPart body, ModelPart head,
+    private static void applyMarksmanKneel(float c, ModelPart unit, ModelPart body, ModelPart head,
                                            ModelPart rightArm, ModelPart leftArm,
                                            ModelPart rightLeg, ModelPart leftLeg) {
-        // Strong forward body lean
-        body.xRot += 0.65F * c;
-        body.y += 2.8F * c;
-        body.z += 0.8F * c;
+        body.xRot += 0.56F * c;
+        applyCrouchDrop(c, unit, 3.6F, body, 0.55F, 0.5F, head, 0.70F, rightArm, leftArm, rightLeg, leftLeg);
 
-        // Head rides the torso lean
-        head.y += 4.5F * c;
-        head.z += 1.8F * c;
+        rightLeg.xRot += 0.52F * c;
+        rightLeg.y -= 2.9F * c;
+        rightLeg.z -= 1.2F * c;
 
-        // Right leg - knee swings well forward, shin planted
-        rightLeg.xRot += 0.50F * c;
-        rightLeg.y -= 1.0F * c;
+        leftLeg.xRot -= 1.18F * c;
+        leftLeg.y -= 0.1F * c;
+        leftLeg.z += 1.2F * c;
 
-        // Left leg - folds back, knee toward ground
-        leftLeg.xRot -= 1.20F * c;
-        leftLeg.y += 2.5F * c;
-
-        // Arms follow the body drop; right arm (trigger arm) up for scope
-        rightArm.y += 4.0F * c;
-        rightArm.z += 1.8F * c;
         rightArm.xRot -= 0.15F * c;
-
-        // Left arm (support arm) drops deeper - elbow on knee
-        leftArm.y += 5.2F * c;
-        leftArm.z += 1.8F * c;
+        leftArm.y += 1.0F * c;
         leftArm.xRot += 0.20F * c;
     }
 
     // -------------------------------------------------------------------
     // Pose: SUPPRESSOR - wide bipod crouch
     // -------------------------------------------------------------------
-    private static void applyBipodCrouch(float c, ModelPart body, ModelPart head,
+    private static void applyBipodCrouch(float c, ModelPart unit, ModelPart body, ModelPart head,
                                          ModelPart rightArm, ModelPart leftArm,
                                          ModelPart rightLeg, ModelPart leftLeg) {
-        // Heavy forward lean with a slight sink
-        body.xRot += 0.55F * c;
-        body.y += 3.2F * c;
-        body.z += 0.5F * c;
+        body.xRot += 0.48F * c;
+        applyCrouchDrop(c, unit, 3.8F, body, 0.5F, 0.4F, head, 0.60F, rightArm, leftArm, rightLeg, leftLeg);
 
-        head.y += 4.8F * c;
-        head.z += 1.4F * c;
-
-        // Both legs spread outward (crouch width)
-        rightLeg.xRot += 0.40F * c;
+        rightLeg.xRot += 0.44F * c;
         rightLeg.zRot -= 0.20F * c;
-        rightLeg.y -= 0.5F * c;
+        rightLeg.y -= 2.8F * c;
+        rightLeg.z -= 0.8F * c;
 
-        leftLeg.xRot += 0.40F * c;
+        leftLeg.xRot += 0.44F * c;
         leftLeg.zRot += 0.20F * c;
-        leftLeg.y -= 0.5F * c;
+        leftLeg.y -= 2.8F * c;
+        leftLeg.z -= 0.8F * c;
 
-        // Arms
-        rightArm.y += 4.5F * c;
-        rightArm.z += 1.4F * c;
-
-        // Left arm reaches well forward to "grip the bipod"
-        leftArm.y += 4.5F * c;
-        leftArm.z += 2.4F * c;
+        leftArm.z -= 0.9F * c;
         leftArm.xRot -= 0.35F * c;
     }
 
     // -------------------------------------------------------------------
     // Pose: DEMOLISHER - upright wide-leg blast stance
     // -------------------------------------------------------------------
-    private static void applyDemolisherBlastStance(float c, ModelPart body, ModelPart head,
+    private static void applyDemolisherBlastStance(float c, ModelPart unit, ModelPart body, ModelPart head,
                                                    ModelPart rightArm, ModelPart leftArm,
                                                    ModelPart rightLeg, ModelPart leftLeg) {
-        // Very slight rear-lean - bracing for back-blast
-        body.xRot += 0.18F * c;
-        body.y += 0.8F * c;
+        body.xRot += 0.16F * c;
+        applyCrouchDrop(c, unit, 0.9F, body, 0.2F, 0.0F, head, 0.25F, rightArm, leftArm, rightLeg, leftLeg);
 
-        head.y += 1.0F * c;
-
-        // Legs planted wide - stable base for the tube
         rightLeg.zRot -= 0.25F * c;
-        rightLeg.xRot += 0.12F * c;
+        rightLeg.xRot += 0.14F * c;
+        rightLeg.y -= 0.6F * c;
 
         leftLeg.zRot += 0.25F * c;
-        leftLeg.xRot += 0.12F * c;
+        leftLeg.xRot += 0.14F * c;
+        leftLeg.y -= 0.6F * c;
 
-        // Arms ride the small body shift
-        rightArm.y += 1.2F * c;
-        leftArm.y += 1.2F * c;
-
-        // Right arm rises slightly to cradle the tube on the shoulder
         rightArm.xRot -= 0.20F * c;
     }
 
     // -------------------------------------------------------------------
     // Pose: DEFAULT - tactical half-kneel: moderate lean, CQB low silhouette
     // -------------------------------------------------------------------
-    private static void applyTacticalHalfKneel(float c, ModelPart body, ModelPart head,
+    private static void applyTacticalHalfKneel(float c, ModelPart unit, ModelPart body, ModelPart head,
                                                ModelPart rightArm, ModelPart leftArm,
                                                ModelPart rightLeg, ModelPart leftLeg) {
-        // Moderate forward lean
-        body.xRot += 0.42F * c;
-        body.y += 2.0F * c;
+        body.xRot += 0.38F * c;
+        applyCrouchDrop(c, unit, 2.4F, body, 0.4F, 0.25F, head, 0.45F, rightArm, leftArm, rightLeg, leftLeg);
 
-        head.y += 3.4F * c;
-        head.z += 1.1F * c;
+        rightLeg.xRot += 0.28F * c;
+        rightLeg.y -= 1.8F * c;
+        rightLeg.z -= 0.7F * c;
 
-        // Right leg - slight forward step
-        rightLeg.xRot += 0.25F * c;
-        rightLeg.y -= 0.3F * c;
-
-        // Left leg - shifted back, partial crouch
-        leftLeg.xRot -= 0.35F * c;
-        leftLeg.y += 1.0F * c;
-
-        // Arms follow naturally
-        rightArm.y += 3.0F * c;
-        rightArm.z += 1.1F * c;
-        leftArm.y += 3.0F * c;
-        leftArm.z += 1.1F * c;
+        leftLeg.xRot -= 0.38F * c;
+        leftLeg.y -= 0.4F * c;
+        leftLeg.z += 0.7F * c;
     }
 
     // -------------------------------------------------------------------
@@ -991,5 +1235,165 @@ public final class UnitProceduralPoses {
             rightArm.zRot = Mth.lerp(fb, rightArm.zRot, targetArmZ);
             leftArm.zRot = Mth.lerp(fb, leftArm.zRot, -targetArmZ);
         }
+    }
+
+    // -------------------------------------------------------------------
+    // Seated crew pose when inside a SuperbWarfare vehicle seat
+    // -------------------------------------------------------------------
+    public static void applyVehicleSeatPose(ModelPart unit, ModelPart head, ModelPart body,
+                                            ModelPart rightArm, ModelPart leftArm,
+                                            ModelPart rightLeg, ModelPart leftLeg,
+                                            float ageInTicks) {
+        resetScales(unit, head, body, rightArm, leftArm, rightLeg, leftLeg);
+        float breath = Mth.sin(ageInTicks * 0.09F) * 0.02F;
+
+        unit.x = 0.0F;
+        unit.y = 0.0F;
+        unit.z = 0.0F;
+        unit.xRot = 0.06F;
+        unit.yRot = 0.0F;
+        unit.zRot = 0.0F;
+
+        body.x = 0.0F;
+        body.y = -6.26F;
+        body.z = 1.0616F;
+        body.xRot = 0.08F + breath;
+        body.yRot = 0.0F;
+        body.zRot = 0.0F;
+
+        head.x = 0.0F;
+        head.y = -6.16F;
+        head.z = 1.0616F;
+
+        rightLeg.x = -1.9F;
+        rightLeg.y = 6.0F;
+        rightLeg.z = 1.0616F;
+        rightLeg.xRot = -1.4137167F;
+        rightLeg.yRot = 0.31415927F;
+        rightLeg.zRot = 0.07853982F;
+
+        leftLeg.x = 1.9F;
+        leftLeg.y = 6.0F;
+        leftLeg.z = 1.0616F;
+        leftLeg.xRot = -1.4137167F;
+        leftLeg.yRot = -0.31415927F;
+        leftLeg.zRot = -0.07853982F;
+
+        rightArm.x = -5.0F;
+        rightArm.y = -4.26F;
+        rightArm.z = 1.0616F;
+        rightArm.xRot = -0.68F + breath * 0.5F;
+        rightArm.yRot = 0.18F;
+        rightArm.zRot = 0.06F;
+
+        leftArm.x = 5.0F;
+        leftArm.y = -4.26F;
+        leftArm.z = 1.0616F;
+        leftArm.xRot = -0.68F + breath * 0.5F;
+        leftArm.yRot = -0.18F;
+        leftArm.zRot = -0.06F;
+    }
+
+    // -------------------------------------------------------------------
+    // Mortar / Type-63 crew pose: standby crouch beside tube + 2-hand shell load
+    // -------------------------------------------------------------------
+    public static void applyMortarCrewPose(LivingEntity living, float ageInTicks,
+                                           ModelPart unit, ModelPart head, ModelPart body,
+                                           ModelPart rightArm, ModelPart leftArm,
+                                           ModelPart rightLeg, ModelPart leftLeg) {
+        resetScales(unit, head, body, rightArm, leftArm, rightLeg, leftLeg);
+        float idleShift = Mth.sin(ageInTicks * 0.08F) * 0.025F;
+
+        float bodyPitch = 0.24F + idleShift;
+        float dipY = 1.6F;
+        float armXR = -0.85F;
+        float armYR = 0.12F;
+        float armZR = 0.08F;
+        float armXL = -0.60F;
+        float armYL = -0.22F;
+        float armZL = -0.08F;
+
+        if (com.poseidon.sem_classsystem.entity.UnitCrewPresentation.getCrewActivity(living)
+                == com.poseidon.sem_classsystem.entity.UnitCrewPresentation.ACTIVITY_LOADING_MORTAR) {
+            float p = com.poseidon.sem_classsystem.entity.UnitCrewPresentation.getMortarLoadProgress(
+                    living, ageInTicks,
+                    com.poseidon.sem_classsystem.entity.UnitCrewPresentation.getOrdnanceLoadDuration(living));
+            if (p < 0.35F) {
+                float k = p / 0.35F;
+                k = k * k * (3.0F - 2.0F * k);
+                bodyPitch = Mth.lerp(k, 0.16F, 0.28F);
+                dipY = Mth.lerp(k, 1.5F, 1.8F);
+                armXR = Mth.lerp(k, -0.85F, -2.15F);
+                armXL = Mth.lerp(k, -0.60F, -2.15F);
+                armYR = Mth.lerp(k, 0.12F, 0.28F);
+                armYL = Mth.lerp(k, -0.22F, -0.28F);
+            } else if (p < 0.75F) {
+                float k = (p - 0.35F) / 0.40F;
+                k = k * k * (3.0F - 2.0F * k);
+                bodyPitch = Mth.lerp(k, 0.28F, 0.34F);
+                dipY = Mth.lerp(k, 1.8F, 2.4F);
+                armXR = Mth.lerp(k, -2.15F, -1.15F);
+                armXL = Mth.lerp(k, -2.15F, -1.15F);
+                armYR = 0.28F;
+                armYL = -0.28F;
+            } else {
+                float k = (p - 0.75F) / 0.25F;
+                k = k * k * (3.0F - 2.0F * k);
+                bodyPitch = Mth.lerp(k, 0.34F, 0.20F);
+                dipY = Mth.lerp(k, 2.4F, 1.6F);
+                armXR = Mth.lerp(k, -1.15F, -1.35F);
+                armXL = Mth.lerp(k, -1.15F, -1.35F);
+                armYR = Mth.lerp(k, 0.28F, 0.15F);
+                armYL = Mth.lerp(k, -0.28F, -0.15F);
+                armZR = Mth.lerp(k, 0.08F, 0.35F);
+                armZL = Mth.lerp(k, -0.08F, -0.35F);
+            }
+        }
+
+        unit.x = 0.0F;
+        unit.y = dipY;
+        unit.z = 0.0F;
+        unit.xRot = 0.075F;
+        unit.yRot = 0.0F;
+        unit.zRot = 0.0F;
+
+        body.x = 0.0F;
+        body.y = -6.26F;
+        body.z = 1.0616F;
+        body.xRot = bodyPitch;
+        body.yRot = 0.0F;
+        body.zRot = 0.0F;
+
+        head.x = 0.0F;
+        head.y = -6.16F;
+        head.z = 1.0616F;
+
+        rightLeg.x = -2.1F;
+        rightLeg.y = 4.6F;
+        rightLeg.z = 0.4F;
+        rightLeg.xRot = 0.32F;
+        rightLeg.yRot = 0.16F;
+        rightLeg.zRot = -0.12F;
+
+        leftLeg.x = 2.1F;
+        leftLeg.y = 5.4F;
+        leftLeg.z = 1.7F;
+        leftLeg.xRot = -0.45F;
+        leftLeg.yRot = -0.16F;
+        leftLeg.zRot = 0.12F;
+
+        rightArm.x = -5.0F;
+        rightArm.y = -4.26F;
+        rightArm.z = 1.0616F;
+        rightArm.xRot = armXR;
+        rightArm.yRot = armYR;
+        rightArm.zRot = armZR;
+
+        leftArm.x = 5.0F;
+        leftArm.y = -4.26F;
+        leftArm.z = 1.0616F;
+        leftArm.xRot = armXL;
+        leftArm.yRot = armYL;
+        leftArm.zRot = armZL;
     }
 }

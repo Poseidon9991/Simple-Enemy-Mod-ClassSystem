@@ -68,9 +68,8 @@ public final class UnitVoiceEvents {
 
         SoundEvent sound = resolveSound(speaker, kind);
         if (sound != null) {
-            float pitch = 0.96F + speaker.getRandom().nextFloat() * 0.08F;
             speaker.level().playSound(null, speaker.blockPosition(), sound,
-                    SoundSource.NEUTRAL, 1.0F, pitch);
+                    SoundSource.NEUTRAL, 1.0F, 1.0F);
         }
     }
 

@@ -52,10 +52,17 @@ public final class UnitProceduralAnimState {
     private float proneBlend = 0.0F;
     private float recoilImpulse = 0.0F;
     private float recoilSign = 1.0F;
+    private float recoilAge = 0.0F;
+    private float sustainedRecoil = 0.0F;
     private float reloadBlend = 0.0F;
     private float reloadTicks = 0.0F;
     private float boltBlend = 0.0F;
     private float boltTicks = 0.0F;
+    private float idlePhaseOffset = 0.0F;
+    private boolean idlePhaseInitialized = false;
+    private boolean wasAirborne = false;
+    private float airPeakDrop = 0.0F;
+    private float landingImpact = 0.0F;
 
     // Locomotion direction relative to the body (units fight while strafing
     // and backpedalling with the body locked on the target), body turn rate
@@ -73,6 +80,8 @@ public final class UnitProceduralAnimState {
     private float lastSampledYaw = Float.NaN;
     private float phaseDirection = 1.0F;
     private boolean walkPhaseInitialized = false;
+    private float aimPitchRad = 0.0F;
+    private float aimYawRad = 0.0F;
 
     // Better Combat style smooth melee swing timer & 3-hit combo index
     private boolean wasSwinging = false;
@@ -85,6 +94,10 @@ public final class UnitProceduralAnimState {
     private long lastShootCoolDown = 0L;
 
     public void update(LivingEntity entity, float ageInTicks) {
+        if (!this.idlePhaseInitialized) {
+            this.idlePhaseOffset = Math.abs((entity.getId() * 1.618034F) % Mth.TWO_PI);
+            this.idlePhaseInitialized = true;
+        }
         float dt;
         if (Float.isNaN(this.lastAgeInTicks) || ageInTicks < this.lastAgeInTicks) {
             dt = 0.05F;
@@ -109,9 +122,10 @@ public final class UnitProceduralAnimState {
         }
         this.lastAgeInTicks = ageInTicks;
 
-        // Smooth prone transition (~5 ticks = 0.25s)
+        // Smooth prone transition (~6-7 ticks) for weighty drop/stand
         float targetProne = (entity.isAlive() && entity.getPose() == net.minecraft.world.entity.Pose.SWIMMING) ? 1.0F : 0.0F;
-        this.proneBlend = approach(this.proneBlend, targetProne, dt * 0.20F);
+        this.proneBlend = approach(this.proneBlend, targetProne,
+                dt * (targetProne > this.proneBlend ? 0.145F : 0.165F));
 
         // Smooth crouch / kneel transition (~4 ticks = 0.20s) - eliminates 1-frame
         // snapping when VdfNightWatchGoal or RangedGunAttackGoal toggles sneak.
@@ -127,14 +141,14 @@ public final class UnitProceduralAnimState {
                     ? 1 : Math.min(4, entity.tickCount - this.lastSampledTick);
             this.lastSampledTick = entity.tickCount;
 
-            double dx = entity.getX() - entity.xo;
-            double dz = entity.getZ() - entity.zo;
+            double dx = entity.isPassenger() ? 0.0D : (entity.getX() - entity.xo);
+            double dz = entity.isPassenger() ? 0.0D : (entity.getZ() - entity.zo);
             float horizDist = (float) Math.sqrt(dx * dx + dz * dz);
             if (horizDist > 1.2F) {
                 // Ignore sudden teleport jumps so legs do not violently wind up
                 horizDist = 0.0F;
             }
-            float limbTickSpeed = entity.walkAnimation.speed(1.0F);
+            float limbTickSpeed = entity.isPassenger() ? 0.0F : entity.walkAnimation.speed(1.0F);
             float instantSpeed = horizDist > 0.002F ? horizDist : (limbTickSpeed * 0.22F);
             float speedAlpha = 1.0F - (float) Math.pow(0.62D, tickDelta);
             this.sampledSpeed = Mth.lerp(speedAlpha, this.sampledSpeed, instantSpeed);
@@ -166,45 +180,54 @@ public final class UnitProceduralAnimState {
             }
         }
 
+        // Smooth per-frame aim pitch and head-relative yaw so upper body follows target elevation
+        float interpBodyYaw = Mth.rotLerp(pt, entity.yBodyRotO, entity.yBodyRot);
+        float interpHeadYaw = Mth.rotLerp(pt, entity.yHeadRotO, entity.yHeadRot);
+        float rawYawRad = Mth.clamp(Mth.wrapDegrees(interpHeadYaw - interpBodyYaw), -55.0F, 55.0F) * Mth.DEG_TO_RAD;
+        float rawPitchRad = Mth.clamp(Mth.lerp(pt, entity.xRotO, entity.getXRot()), -48.0F, 52.0F) * Mth.DEG_TO_RAD;
+        float aimAlpha = 1.0F - (float) Math.exp(-dt * 0.42F);
+        this.aimYawRad = Mth.lerp(aimAlpha, this.aimYawRad, rawYawRad);
+        this.aimPitchRad = Mth.lerp(aimAlpha, this.aimPitchRad, rawPitchRad);
+
         // Exponentially smooth locomotion speed, direction, and turn rate per frame.
-        float speed = this.sampledSpeed;
-        float limbNow = entity.walkAnimation.speed(pt);
-        boolean movingHoriz = speed > 0.004F || limbNow > 0.025F;
+        float speed = entity.isPassenger() ? 0.0F : this.sampledSpeed;
+        float limbNow = entity.isPassenger() ? 0.0F : entity.walkAnimation.speed(pt);
+        boolean movingHoriz = !entity.isPassenger() && (speed > 0.004F || limbNow > 0.025F);
 
         // Walk blend: rises proportionally to actual ground speed rather than pinning to 1.0 on slow strolls
-        float targetWalk = movingHoriz ? Mth.clamp((speed - 0.003F) / 0.12F, 0.25F, 1.0F) : 0.0F;
-        float walkAlpha = 1.0F - (float) Math.exp(-dt * (targetWalk > this.walkBlend ? 0.38F : 0.24F));
+        float targetWalk = movingHoriz ? Mth.clamp((speed - 0.003F) / 0.11F, 0.25F, 1.0F) : 0.0F;
+        float walkAlpha = 1.0F - (float) Math.exp(-dt * (targetWalk > this.walkBlend ? 0.42F : 0.26F));
         this.walkBlend = Mth.lerp(walkAlpha, this.walkBlend, targetWalk);
         if (targetWalk == 0.0F && this.walkBlend < 0.002F) {
             this.walkBlend = 0.0F;
         }
 
-        // Run blend: strictly 0 during slow patrol & normal walk (< 0.17 b/t), ramps up on sprints
-        boolean isSprinting = (entity.isSprinting() && speed > 0.10F)
-                || (entity instanceof AbstractUnit u && u.isInCombat() && speed > 0.20F)
-                || (entity instanceof VdfUnitEntity v && v.isInCombat() && speed > 0.20F);
-        float targetRun = (movingHoriz && (speed > 0.17F || isSprinting))
-                ? Mth.clamp(isSprinting ? Math.max(0.75F, (speed - 0.15F) / 0.10F) : (speed - 0.17F) / 0.10F, 0.0F, 1.0F)
+        // Run blend: smoothly ramps across brisk jogs (0.125..0.21 b/t) into full sprints
+        boolean isSprinting = (entity.isSprinting() && speed > 0.095F)
+                || (entity instanceof AbstractUnit u && u.isInCombat() && speed > 0.145F)
+                || (entity instanceof VdfUnitEntity v && v.isInCombat() && speed > 0.145F);
+        float targetRun = (movingHoriz && (speed > 0.125F || isSprinting))
+                ? Mth.clamp(isSprinting ? Math.max(0.65F, (speed - 0.11F) / 0.095F) : (speed - 0.125F) / 0.085F, 0.0F, 1.0F)
                 : 0.0F;
-        float runAlpha = 1.0F - (float) Math.exp(-dt * (targetRun > this.runBlend ? 0.30F : 0.20F));
+        float runAlpha = 1.0F - (float) Math.exp(-dt * (targetRun > this.runBlend ? 0.34F : 0.22F));
         this.runBlend = Mth.lerp(runAlpha, this.runBlend, targetRun);
 
         // Clip playback ratio for base UNIT_WALK definition
         float targetSpeedRatio = movingHoriz
-                ? Mth.clamp(0.14F + speed * 3.2F, 0.16F, 1.30F)
+                ? Mth.clamp(0.18F + speed * 3.5F, 0.20F, 1.35F)
                 : 0.0F;
-        float ratioAlpha = 1.0F - (float) Math.exp(-dt * 0.32F);
+        float ratioAlpha = 1.0F - (float) Math.exp(-dt * 0.34F);
         this.speedRatio = Mth.lerp(ratioAlpha, this.speedRatio, targetSpeedRatio);
 
-        // Stride amplitude: calm compact steps at stroll (<0.4), measured at walk (~0.5), full drive at sprint
-        float walkStride = Mth.clamp(0.24F + speed * 2.1F, 0.24F, 0.56F);
+        // Stride amplitude: natural human step at walk (0.32..0.72), full drive at sprint
+        float walkStride = Mth.clamp(0.32F + speed * 2.4F, 0.30F, 0.72F);
         float targetStrideAmp = movingHoriz
-                ? Mth.lerp(this.runBlend, walkStride, Mth.clamp(0.76F + speed * 0.9F, 0.80F, 1.05F))
+                ? Mth.lerp(this.runBlend, walkStride, Mth.clamp(0.80F + speed * 0.9F, 0.84F, 1.08F))
                 : 0.0F;
-        float ampAlpha = 1.0F - (float) Math.exp(-dt * (targetStrideAmp > this.strideAmplitude ? 0.34F : 0.22F));
+        float ampAlpha = 1.0F - (float) Math.exp(-dt * (targetStrideAmp > this.strideAmplitude ? 0.38F : 0.24F));
         this.strideAmplitude = Mth.lerp(ampAlpha, this.strideAmplitude, targetStrideAmp);
 
-        float moveAlpha = 1.0F - (float) Math.exp(-dt * 0.34F);
+        float moveAlpha = 1.0F - (float) Math.exp(-dt * 0.36F);
         this.moveForward = Mth.lerp(moveAlpha, this.moveForward, this.sampledMoveForward);
         this.moveSide = Mth.lerp(moveAlpha, this.moveSide, this.sampledMoveSide);
         this.turnRate = Mth.lerp(moveAlpha, this.turnRate, this.sampledTurnRate);
@@ -218,17 +241,35 @@ public final class UnitProceduralAnimState {
 
         if (this.walkBlend > 0.02F) {
             float stepFreq = Mth.lerp(this.runBlend,
-                    Mth.clamp(0.11F + speed * 1.45F, 0.11F, 0.38F),
-                    Mth.clamp(0.36F + speed * 1.15F, 0.38F, 0.58F));
+                    Mth.clamp(0.15F + speed * 1.65F, 0.14F, 0.42F),
+                    Mth.clamp(0.38F + speed * 1.25F, 0.40F, 0.62F));
             this.walkPhase += dt * stepFreq * this.phaseDirection;
             this.walkPhaseInitialized = true;
         }
 
-        // Airborne (jump / drop off a ledge) - legs tuck, arms balance
+        // Airborne (jump / drop off a ledge) - legs tuck, arms balance, landing absorbs impact
         boolean airborne = entity.isAlive() && !entity.onGround() && !entity.isInWater()
                 && !entity.isPassenger() && !entity.onClimbable()
                 && Math.abs(entity.getY() - entity.yo) > 0.02D;
         this.airBlend = approach(this.airBlend, airborne ? 1.0F : 0.0F, dt * (airborne ? 0.18F : 0.30F));
+        if (airborne) {
+            double dy = entity.yo - entity.getY();
+            if (dy > 0.0D) {
+                this.airPeakDrop = Math.max(this.airPeakDrop, (float) dy);
+            }
+        } else if (this.wasAirborne && entity.onGround() && entity.isAlive() && !entity.isInWater()) {
+            this.landingImpact = Mth.clamp(0.42F + this.airPeakDrop * 1.4F, 0.42F, 1.0F);
+            this.airPeakDrop = 0.0F;
+        } else if (entity.onGround()) {
+            this.airPeakDrop = 0.0F;
+        }
+        this.wasAirborne = airborne;
+        if (this.landingImpact > 0.001F && dt > 0.0F) {
+            this.landingImpact *= (float) Math.exp(-dt * 0.42F);
+            if (this.landingImpact < 0.004F) {
+                this.landingImpact = 0.0F;
+            }
+        }
 
         // Smooth offhand food / medkit use blend (~3.5 ticks)
         float targetUse = (entity.isAlive() && entity.isUsingItem() && !entity.getOffhandItem().isEmpty()) ? 1.0F : 0.0F;
@@ -270,6 +311,8 @@ public final class UnitProceduralAnimState {
             this.lastGunId = null;
             this.lastAmmo = -1;
             this.recoilImpulse = 0.0F;
+            this.recoilAge = 0.0F;
+            this.sustainedRecoil = 0.0F;
             this.reloadBlend = Math.max(0.0F, this.reloadBlend - dt * 0.25F);
             this.boltBlend = Math.max(0.0F, this.boltBlend - dt * 0.25F);
             return;
@@ -285,19 +328,29 @@ public final class UnitProceduralAnimState {
             boolean ammoDropped = this.lastAmmo > 0 && ammo < this.lastAmmo && (this.lastAmmo - ammo) <= 4;
             boolean cdSpiked = shootCd > this.lastShootCoolDown + 1L && shootCd > 0L;
             if (ammoDropped || cdSpiked) {
-                this.recoilImpulse = 1.0F;
+                this.recoilImpulse = Math.min(1.0F, this.recoilImpulse * 0.35F + 0.92F);
+                this.recoilAge = 0.0F;
                 this.recoilSign = -this.recoilSign;
+                this.sustainedRecoil = Math.min(1.0F, this.sustainedRecoil + 0.34F);
             }
         }
         this.lastGunId = gunId;
         this.lastAmmo = ammo;
         this.lastShootCoolDown = shootCd;
 
-        // Exponential recoil recovery (snappier decay so full-auto doesn't over-kick)
+        // Exponential recoil recovery + sustained-fire heat
         if (this.recoilImpulse > 0.001F && dt > 0.0F) {
-            this.recoilImpulse *= (float) Math.exp(-dt * 0.78F);
+            this.recoilImpulse *= (float) Math.exp(-dt * 0.52F);
+            this.recoilAge += dt;
             if (this.recoilImpulse < 0.005F) {
                 this.recoilImpulse = 0.0F;
+                this.recoilAge = 0.0F;
+            }
+        }
+        if (this.sustainedRecoil > 0.001F && dt > 0.0F) {
+            this.sustainedRecoil *= (float) Math.exp(-dt * 0.22F);
+            if (this.sustainedRecoil < 0.005F) {
+                this.sustainedRecoil = 0.0F;
             }
         }
 
@@ -395,8 +448,40 @@ public final class UnitProceduralAnimState {
         return this.recoilImpulse;
     }
 
+    public float smoothRecoilKick() {
+        if (this.recoilImpulse <= 0.001F) {
+            return 0.0F;
+        }
+        float attack = smoothstep(0.45F + this.recoilAge / 0.36F);
+        return this.recoilImpulse * attack;
+    }
+
+    public float aimPitchRad() {
+        return this.aimPitchRad;
+    }
+
+    public float aimYawRad() {
+        return this.aimYawRad;
+    }
+
     public float recoilSign() {
         return this.recoilSign;
+    }
+
+    public float recoilAge() {
+        return this.recoilAge;
+    }
+
+    public float sustainedRecoil() {
+        return this.sustainedRecoil;
+    }
+
+    public float idlePhaseOffset() {
+        return this.idlePhaseOffset;
+    }
+
+    public float landingImpact() {
+        return this.landingImpact;
     }
 
     public float smoothReloadBlend() {

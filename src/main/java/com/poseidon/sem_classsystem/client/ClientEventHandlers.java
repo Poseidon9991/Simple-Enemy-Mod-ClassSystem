@@ -100,6 +100,9 @@ public final class ClientEventHandlers {
             if (entry.get() instanceof BhqArmorItem armor) {
                 event.register(new ModelResourceLocation(
                         SemClassSystem.MODID, armor.piece() + "_flat", "inventory"));
+            } else if (entry.get() instanceof com.poseidon.sem_classsystem.item.ArmorPlateItem plate) {
+                event.register(new ModelResourceLocation(
+                        SemClassSystem.MODID, plate.modelSlug() + "_flat", "inventory"));
             }
         }
     }
@@ -135,6 +138,13 @@ public final class ClientEventHandlers {
             // which VDF no longer extends.
         }
 
+        attachBackHolsterLayer(event, ModEntities.PMCUNIT.get());
+        attachBackHolsterLayer(event, SemcsRegistries.BHQ_UNIT.get());
+        attachBackHolsterLayer(event, ModEntities.RUUNIT.get());
+        attachBackHolsterLayer(event, ModEntities.USUNIT.get());
+        attachBackHolsterLayer(event, SemcsRegistries.VDF_UNIT.get());
+        attachBackHolsterLayer(event, SemcsRegistries.TERRORIST_UNIT.get());
+
         if (ModList.get().isLoaded("curios")) {
             attachCuriosLayer(event, ModEntities.PMCUNIT.get());
             attachCuriosLayer(event, SemcsRegistries.BHQ_UNIT.get());
@@ -144,6 +154,15 @@ public final class ClientEventHandlers {
             attachCuriosLayer(event, SemcsRegistries.TERRORIST_UNIT.get());
         }
 
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static <T extends net.minecraft.world.entity.LivingEntity> void attachBackHolsterLayer(
+            EntityRenderersEvent.AddLayers event, net.minecraft.world.entity.EntityType<T> type) {
+        LivingEntityRenderer<T, ?> renderer = event.getRenderer(type);
+        if (renderer != null) {
+            renderer.addLayer(new UnitBackHolsterLayer((LivingEntityRenderer) renderer));
+        }
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
