@@ -2,11 +2,11 @@ package com.poseidon.sem_classsystem.client.xaero;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.poseidon.sem_classsystem.client.UnitMarkerStore;
+import com.poseidon.sem_classsystem.client.VehicleMarkerStyle;
 import com.poseidon.sem_classsystem.map.VehicleMarker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.MultiBufferSource.BufferSource;
-import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.Level;
 import xaero.common.graphics.renderer.multitexture.MultiTextureRenderTypeRendererProvider;
@@ -34,7 +34,7 @@ public final class VehicleMinimapElements {
     private VehicleMinimapElements() {}
 
     public static final class Ctx {
-        ResourceKey<Level> mapDimension;
+        String mapDimId = "";
     }
 
     public static final class Renderer extends MinimapElementRenderer<VehicleMarker, Ctx> {
@@ -46,8 +46,9 @@ public final class VehicleMinimapElements {
         @Override
         public void preRender(MinimapElementRenderInfo info, BufferSource buffers,
                               MultiTextureRenderTypeRendererProvider provider) {
-            this.context.mapDimension = info.mapDimension != null
+            ResourceKey<Level> dim = info.mapDimension != null
                     ? info.mapDimension : info.renderEntityDimension;
+            this.context.mapDimId = dim != null ? dim.location().toString() : "";
         }
 
         @Override
@@ -66,7 +67,7 @@ public final class VehicleMinimapElements {
             pose.translate(0.0D, 0.0D, optionalDepth);
             pose.scale(Math.max(optionalScale, 0.55F), Math.max(optionalScale, 0.55F), 1.0F);
 
-            int roleCol = VehicleMarkerElements.roleColor(vm);
+            int roleCol = VehicleMarkerStyle.roleColor(vm);
             int frame = switch (vm.crewAllegiance()) {
                 case 1 -> FRAME_OWN;
                 case 3 -> FRAME_FRIENDLY;
@@ -81,7 +82,7 @@ public final class VehicleMinimapElements {
             guiGraphics.fill(-HALF + 1, -HALF + 1, HALF - 1, -HALF + 2, roleCol);
 
             Minecraft mc = Minecraft.getInstance();
-            String glyph = VehicleMarkerElements.shortGlyph(vm);
+            String glyph = VehicleMarkerStyle.shortGlyph(vm);
             pose.pushPose();
             pose.scale(0.75F, 0.75F, 1.0F);
             int gw = mc.font.width(glyph);
@@ -141,8 +142,8 @@ public final class VehicleMinimapElements {
 
         @Override
         public boolean isHidden(VehicleMarker vm, Ctx context) {
-            return context.mapDimension != null
-                    && !context.mapDimension.location().toString().equals(vm.dimension());
+            return context.mapDimId != null && !context.mapDimId.isEmpty()
+                    && !context.mapDimId.equals(vm.dimension());
         }
 
         @Override

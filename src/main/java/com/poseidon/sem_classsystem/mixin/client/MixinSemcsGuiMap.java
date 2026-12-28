@@ -256,6 +256,33 @@ public abstract class MixinSemcsGuiMap extends Screen {
             cir.setReturnValue(true);
             return;
         }
+        if (button == 1) {
+            com.poseidon.sem_classsystem.map.VehicleMarker vPressed = this.semcs$vehicleMarkerAt(mouseX, mouseY);
+            boolean ownCrewedVeh = vPressed != null
+                    && vPressed.ownedCrewIds() != null && vPressed.ownedCrewIds().length > 0;
+            boolean shift = Screen.hasShiftDown();
+            if (ownCrewedVeh && (shift || UnitMarkerStore.selectedUnitIds().isEmpty())) {
+                if (UnitMarkerStore.toggleVehicleCrewSelected(vPressed)) {
+                    UiSounds.click();
+                    int selCount = UnitMarkerStore.selectedUnitIds().size();
+                    if (selCount > 0) {
+                        this.semcs$hint("message.sem_classsystem.map.vehicle_selected", vPressed.label(), selCount);
+                    }
+                    cir.setReturnValue(true);
+                    return;
+                }
+            }
+            if (shift) {
+                UnitMarker uPressed = this.semcs$markerAt(mouseX, mouseY);
+                if (uPressed != null && uPressed.allegiance() == UnitMarker.Allegiance.OWN
+                        && UnitMarkerStore.toggleSelected(uPressed)) {
+                    UiSounds.click();
+                    cir.setReturnValue(true);
+                    return;
+                }
+            }
+            return;
+        }
         if (button != 0) {
             return;
         }
@@ -440,18 +467,11 @@ public abstract class MixinSemcsGuiMap extends Screen {
         boolean claimed = owner != null;
         boolean mine = me.equals(owner);
 
-        // Allow direct right-click on any hostile unit marker to issue an immediate attack order
-        // without requiring a prior left-click designation.
-        UnitMarker clickedHostile = null;
-        if (this.viewed != null
-                && this.viewed.getElement() instanceof UnitMarker m
-                && m.allegiance() == UnitMarker.Allegiance.HOSTILE) {
-            clickedHostile = m;
-        }
+        // Allow direct right-click on ANY unit marker (hostile, friendly/ally, or another own unit)
+        // OR ANY vehicle marker (hostile, ally/friendly, own, or empty) to issue an attack order.
+        Set<Integer> selectedIds = UnitMarkerStore.selectedUnitIds();
         int[] rcScreen = this.semcs$toScreenXZ(this.rightClickX + 0.5, this.rightClickZ + 0.5);
-        if (clickedHostile == null) {
-            clickedHostile = this.semcs$hostileMarkerAt(rcScreen[0], rcScreen[1]);
-        }
+
         com.poseidon.sem_classsystem.map.VehicleMarker clickedVeh = null;
         if (this.viewed != null
                 && this.viewed.getElement() instanceof com.poseidon.sem_classsystem.map.VehicleMarker vm) {
@@ -461,11 +481,25 @@ public abstract class MixinSemcsGuiMap extends Screen {
             clickedVeh = this.semcs$vehicleMarkerAt(rcScreen[0], rcScreen[1]);
         }
         UnitMarkerStore.setRightClickedVehicle(clickedVeh);
-        int attackId;
+
+        UnitMarker clickedUnit = null;
+        if (this.viewed != null && this.viewed.getElement() instanceof UnitMarker m) {
+            clickedUnit = m;
+        }
+        if (clickedUnit == null) {
+            clickedUnit = this.semcs$anyMarkerAt(rcScreen[0], rcScreen[1], selectedIds);
+        }
+
+        int attackId = -1;
         String attackLabel = "";
-        if (clickedHostile != null) {
-            attackId = clickedHostile.entityId();
-            attackLabel = this.semcs$markerDisplayName(clickedHostile);
+        if (clickedVeh != null && !selectedIds.isEmpty()
+                && !this.semcs$isSameSelectedVehicleOnly(clickedVeh, selectedIds)) {
+            attackId = clickedVeh.entityId();
+            attackLabel = "[" + clickedVeh.roleTag() + "] " + clickedVeh.label();
+        } else if (clickedUnit != null && !selectedIds.isEmpty()
+                && !(selectedIds.size() == 1 && selectedIds.contains(clickedUnit.entityId()))) {
+            attackId = clickedUnit.entityId();
+            attackLabel = this.semcs$markerDisplayName(clickedUnit);
         } else {
             attackId = UnitMarkerStore.selectedHostileTargetId();
             if (attackId >= 0) {
@@ -473,34 +507,62 @@ public abstract class MixinSemcsGuiMap extends Screen {
                 if (designated != null) {
                     attackLabel = this.semcs$markerDisplayName(designated);
                 }
+            } else if (!selectedIds.isEmpty()) {
+                var selVeh = UnitMarkerStore.selectedVehicle();
+                if (selVeh != null && !this.semcs$isSameSelectedVehicleOnly(selVeh, selectedIds)) {
+                    attackId = selVeh.entityId();
+                    attackLabel = "[" + selVeh.roleTag() + "] " + selVeh.label();
+                }
             }
         }
 
         options.addAll(SemcsOrderOption.allFor(
                 options.size(), (GuiMap) (Object) this,
                 this.rightClickX, this.rightClickY, this.rightClickZ, this.rightClickDim,
-                UnitMarkerStore.selectedUnitIds().size(),
+                selectedIds.size(),
                 attackId, attackLabel,
                 claimed, mine));
     }
 
     @Unique
-    private UnitMarker semcs$hostileMarkerAt(double screenX, double screenY) {
+    private boolean semcs$isSameSelectedVehicleOnly(com.poseidon.sem_classsystem.map.VehicleMarker vm,
+                                                    Set<Integer> selectedIds) {
+        int[] crew = vm.ownedCrewIds();
+        if (crew == null || crew.length == 0 || selectedIds.isEmpty()) {
+            return false;
+        }
+        for (int sid : selectedIds) {
+            boolean inThisVeh = false;
+            for (int cid : crew) {
+                if (cid == sid) {
+                    inThisVeh = true;
+                    break;
+                }
+            }
+            if (!inThisVeh) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    @Unique
+    private UnitMarker semcs$anyMarkerAt(double screenX, double screenY, Set<Integer> selectedIds) {
         UnitMarker best = null;
         double bestDist = 18.0 * 18.0;
         String dim = this.semcs$viewedDimId();
         for (UnitMarker marker : UnitMarkerStore.markers()) {
-            if (marker.mounted()
-                    || marker.allegiance() != UnitMarker.Allegiance.HOSTILE
-                    || !marker.dimension().equals(dim)) {
+            if (marker.mounted() || !marker.dimension().equals(dim)) {
                 continue;
             }
             int[] at = this.semcs$toScreenXZ(marker.x(), marker.z());
             double dx = at[0] - screenX;
             double dy = at[1] - screenY;
             double d2 = dx * dx + dy * dy;
-            if (d2 <= bestDist) {
-                bestDist = d2;
+            // Slightly prefer non-selected markers if two icons overlap
+            double score = selectedIds.contains(marker.entityId()) ? (d2 + 24.0) : d2;
+            if (d2 <= 18.0 * 18.0 && score < bestDist) {
+                bestDist = score;
                 best = marker;
             }
         }
@@ -660,6 +722,7 @@ public abstract class MixinSemcsGuiMap extends Screen {
         }
 
         this.semcs$drawDutyLines(guiGraphics);
+        this.semcs$drawAttackTargetLines(guiGraphics);
         this.semcs$drawFireMissionRings(guiGraphics);
         this.semcs$drawDepotPads(guiGraphics);
 
@@ -819,6 +882,32 @@ public abstract class MixinSemcsGuiMap extends Screen {
         }
     }
 
+    // Red dashed engagement lines from own vehicles to their active attack target.
+    @Unique
+    private void semcs$drawAttackTargetLines(GuiGraphics guiGraphics) {
+        String dim = this.semcs$viewedDimId();
+        if (dim.isEmpty()) {
+            return;
+        }
+        for (com.poseidon.sem_classsystem.map.VehicleMarker vm : UnitMarkerStore.vehicleMarkers()) {
+            if (vm.crewAllegiance() != 1
+                    || !dim.equals(vm.dimension())
+                    || Double.isNaN(vm.targetX())
+                    || Double.isNaN(vm.targetZ())) {
+                continue;
+            }
+            int color = UnitMarkerStore.hasSelectedOwnCrew(vm) ? 0xEEFF3B3B : 0x66FF4444;
+            int[] from = this.semcs$toScreenXZ(vm.x(), vm.z());
+            int[] to = this.semcs$toScreenXZ(vm.targetX(), vm.targetZ());
+            LineOrder.dashedLine(guiGraphics, from[0], from[1], to[0], to[1], color);
+            LineOrder.node(guiGraphics, to[0], to[1], color);
+            guiGraphics.fill(to[0] - 6, to[1], to[0] - 3, to[1] + 1, color);
+            guiGraphics.fill(to[0] + 4, to[1], to[0] + 7, to[1] + 1, color);
+            guiGraphics.fill(to[0], to[1] - 6, to[0] + 1, to[1] - 3, color);
+            guiGraphics.fill(to[0], to[1] + 4, to[0] + 1, to[1] + 7, color);
+        }
+    }
+
     // Dashed indirect-fire range rings (max range + min deadzone) around selected MORTAR / ARTY units.
     @Unique
     private void semcs$drawFireMissionRings(GuiGraphics guiGraphics) {
@@ -836,7 +925,8 @@ public abstract class MixinSemcsGuiMap extends Screen {
             boolean isArty = "ARTY".equals(badge);
             boolean isMortar = "MORTAR".equals(badge);
             boolean isDrone = "DRONE".equals(badge);
-            if (!isArty && !isMortar && !isDrone) continue;
+            boolean isPlane = "PLANE".equals(badge);
+            if (!isArty && !isMortar && !isDrone && !isPlane) continue;
 
             com.poseidon.sem_classsystem.map.VehicleMarker vm = UnitMarkerStore.vehicleMarkerForCrew(marker.entityId());
             if (vm != null && !drawnVehicleRings.add(vm.entityId())) {
@@ -844,13 +934,14 @@ public abstract class MixinSemcsGuiMap extends Screen {
             }
             double fallbackR = isArty
                     ? com.poseidon.sem_classsystem.config.ClassSystemConfig.sbwArtilleryMaxRange()
-                    : (isDrone ? com.poseidon.sem_classsystem.config.ClassSystemConfig.sbwDroneMaxRange()
-                            : com.poseidon.sem_classsystem.config.ClassSystemConfig.sbwMortarMaxRange());
+                    : (isPlane ? com.poseidon.sem_classsystem.config.ClassSystemConfig.sbwPlaneCasRange()
+                            : (isDrone ? com.poseidon.sem_classsystem.config.ClassSystemConfig.sbwDroneMaxRange()
+                                    : com.poseidon.sem_classsystem.config.ClassSystemConfig.sbwMortarMaxRange()));
             double maxR = (vm != null && vm.maxFireRange() > 0.0F) ? vm.maxFireRange() : fallbackR;
             double cx = vm != null ? vm.x() : marker.x();
             double cz = vm != null ? vm.z() : marker.z();
-            double minR = isArty ? 55.0D : (isDrone ? 0.0D : 28.0D);
-            int maxColor = isArty ? 0xCCFF8822 : (isDrone ? 0xCC55EEFF : 0xCCF0E442);
+            double minR = isArty ? 55.0D : (isPlane ? 45.0D : (isDrone ? 0.0D : 28.0D));
+            int maxColor = isArty ? 0xCCFF8822 : (isPlane ? 0xCCA78BFA : (isDrone ? 0xCC55EEFF : 0xCCF0E442));
 
             this.semcs$drawDashedWorldCircle(guiGraphics, cx, cz, maxR, 48, maxColor);
             if (minR > 0.0D) {
@@ -858,7 +949,8 @@ public abstract class MixinSemcsGuiMap extends Screen {
             }
 
             int[] north = this.semcs$toScreenXZ(cx, cz - maxR);
-            String tag = (isArty ? "ARTY MAX " : (isDrone ? "DRONE MAX " : "MORTAR MAX ")) + Math.round(maxR) + "m";
+            String tag = (isArty ? "ARTY MAX " : (isPlane ? "CAS MAX " : (isDrone ? "DRONE MAX " : "MORTAR MAX ")))
+                    + Math.round(maxR) + "m";
             guiGraphics.drawCenteredString(this.font, tag, north[0], north[1] - 10, maxColor);
         }
     }

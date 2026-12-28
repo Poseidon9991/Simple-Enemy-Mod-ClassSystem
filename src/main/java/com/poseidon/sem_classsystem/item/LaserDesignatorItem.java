@@ -74,10 +74,11 @@ public class LaserDesignatorItem extends Item {
             return InteractionResultHolder.fail(stack);
         }
 
-        // Sneak + Right-Click -> Recall / clear active laser designation
+        // Sneak + Right-Click -> Recall / clear active laser designation (infantry only; never hijack mounted vehicles)
         if (player.isShiftKeyDown()) {
             int idx = 0;
             for (PmcUnitEntity unit : units) {
+                if (unit.isPassenger()) continue;
                 unit.setAttackTargetId(-1);
                 unit.setTarget(null);
                 unit.releaseMovementLock();
@@ -88,7 +89,7 @@ public class LaserDesignatorItem extends Item {
             level.playSound(null, player.blockPosition(), SoundEvents.UI_BUTTON_CLICK.value(),
                     SoundSource.PLAYERS, 0.6F, 1.3F);
             player.displayClientMessage(
-                    Component.translatable("message.sem_classsystem.designator_recall", units.size())
+                    Component.translatable("message.sem_classsystem.designator_recall", idx)
                             .withStyle(ChatFormatting.AQUA),
                     true);
             player.getCooldowns().addCooldown(this, 10);

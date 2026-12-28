@@ -17,13 +17,16 @@ description='''${mod_description}'''
 # Tells Forge to apply our mixin config file at load time.
 [[mixins]]
 config="${mod_id}.mixins.json"
-# Xaero World Map soft-compat mixins - a second config gated by a mixin
-# plugin so the feature simply never applies when the map mod is absent.
+# Xaero World Map & Minimap soft-compat mixins - gated by mixin plugins
 [[mixins]]
 config="${mod_id}.xaero.mixins.json"
-# Superb Warfare & SBW Helldivers soft-compat mixins (gated by mixin plugins)
+[[mixins]]
+config="${mod_id}.xaerominimap.mixins.json"
+# Superb Warfare, Ultima Ratio & SBW Helldivers soft-compat mixins (gated by mixin plugins)
 [[mixins]]
 config="${mod_id}.superbwarfare.mixins.json"
+[[mixins]]
+config="${mod_id}.ultimaratio.mixins.json"
 [[mixins]]
 config="${mod_id}.sbwhelldivers.mixins.json"
 

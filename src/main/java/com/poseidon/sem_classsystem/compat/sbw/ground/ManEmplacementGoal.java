@@ -12,20 +12,21 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.goal.Goal;
-import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType;
 import net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity;
 
 import javax.annotation.Nullable;
 import java.util.EnumSet;
-import java.util.List;
 
 // Static emplacement crew AI (TOW, Kornet, ZiS-3, HMG, AA turrets).
 // Persistent assignment is saved via BoardVehicleGoal so crews re-man after reload.
 public class ManEmplacementGoal extends Goal {
 
     private final Mob unit;
+    @Nullable
+    private VehicleEntity activeVehicle;
+    private int activeSeat = -1;
     private int scanCooldown = 0;
     private Entity cachedAirTarget = null;
 
@@ -49,10 +50,17 @@ public class ManEmplacementGoal extends Goal {
     }
 
     @Override
+    public boolean requiresUpdateEveryTick() {
+        return true;
+    }
+
+    @Override
     public void start() {
         if (this.unit.getVehicle() instanceof VehicleEntity vehicle) {
+            this.activeVehicle = vehicle;
+            this.activeSeat = vehicle.getSeatIndex(this.unit);
             if (!BoardVehicleGoal.hasAssignedVehicle(this.unit)) {
-                BoardVehicleGoal.assignVehicle(this.unit, vehicle, vehicle.getSeatIndex(this.unit));
+                BoardVehicleGoal.assignVehicle(this.unit, vehicle, this.activeSeat);
             }
             if (!UnitCrewAdapter.isOwned(this.unit)) {
                 FcpCompat.fillCombatLoad(vehicle);
@@ -70,9 +78,15 @@ public class ManEmplacementGoal extends Goal {
 
     @Override
     public void stop() {
-        if (this.unit.getVehicle() instanceof VehicleEntity vehicle) {
-            setWeaponTargetUuid(vehicle, vehicle.getSeatIndex(this.unit), "");
+        VehicleEntity vehicle = this.unit.getVehicle() instanceof VehicleEntity v ? v : this.activeVehicle;
+        if (vehicle != null) {
+            int seat = this.unit.getVehicle() == vehicle ? vehicle.getSeatIndex(this.unit) : this.activeSeat;
+            if (seat >= 0) {
+                setWeaponTargetUuid(vehicle, seat, "");
+            }
         }
+        this.activeVehicle = null;
+        this.activeSeat = -1;
         UnitCrewAdapter.setInCombat(this.unit, false);
     }
 
@@ -81,6 +95,8 @@ public class ManEmplacementGoal extends Goal {
         if (!(this.unit.getVehicle() instanceof VehicleEntity vehicle)) return;
         int seat = vehicle.getSeatIndex(this.unit);
         if (seat < 0) return;
+        this.activeVehicle = vehicle;
+        this.activeSeat = seat;
 
         if (this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() == OrderType.CEASE_FIRE) {
             UnitCrewAdapter.setInCombat(this.unit, false);
@@ -132,10 +148,10 @@ public class ManEmplacementGoal extends Goal {
 
     @Nullable
     private Entity resolveAirTarget(VehicleEntity vehicle) {
-        if (this.scanCooldown > 0 && VehicleWeapons.isValidAirDefenseTarget(this.unit, this.cachedAirTarget)
-                && VehicleWeapons.isAirEntity(this.cachedAirTarget)) {
-            this.scanCooldown--;
-            return this.cachedAirTarget;
+        Entity des = com.poseidon.sem_classsystem.compat.sbw.VehicleCrewCoordinator.resolveDesignatedTargetEntity(vehicle, this.unit);
+        if (des != null && VehicleWeapons.isValidAirDefenseTarget(this.unit, des)) {
+            this.cachedAirTarget = des;
+            return des;
         }
         if (this.scanCooldown > 0) {
             this.scanCooldown--;
@@ -144,56 +160,19 @@ public class ManEmplacementGoal extends Goal {
         }
         this.scanCooldown = 10;
         this.cachedAirTarget = VehicleWeapons.resolveAirDefenseTarget(
-                vehicle, this.unit, ClassSystemConfig.sbwAaRange(), this.cachedAirTarget);
+                vehicle, this.unit, VehicleWeapons.computeAaEngageRange(vehicle), this.cachedAirTarget);
         return this.cachedAirTarget;
     }
 
     @Nullable
-    private LivingEntity resolveTarget(VehicleEntity vehicle) {
-        if (this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() == OrderType.ATTACK_THAT_TARGET) {
-            int designatedId = pmc.getAttackTargetId();
-            if (designatedId >= 0 && vehicle.level().getEntity(designatedId) instanceof LivingEntity des
-                    && UnitCrewAdapter.isValidTarget(this.unit, des)) {
-                this.unit.setTarget(des);
-                return des;
-            }
-        }
+    private Entity resolveTarget(VehicleEntity vehicle) {
         double range = vehicle.getVehicleType() == VehicleType.AA
                 ? ClassSystemConfig.sbwAaRange()
                 : ClassSystemConfig.sbwAtEngageRange();
-        double rangeSq = range * range;
-        LivingEntity current = this.unit.getTarget();
-        if (UnitCrewAdapter.isValidTarget(this.unit, current) && vehicle.distanceToSqr(current) <= rangeSq) {
-            return current;
-        }
-        if (current != null) {
-            this.unit.setTarget(null);
-        }
-        if (this.scanCooldown > 0) {
-            this.scanCooldown--;
-            return null;
-        }
-        this.scanCooldown = 10;
-
-        AABB box = vehicle.getBoundingBox().inflate(range, 64.0D, range);
-        List<LivingEntity> candidates = vehicle.level().getEntitiesOfClass(
-                LivingEntity.class, box, e -> UnitCrewAdapter.isAutoTargetableEnemy(this.unit, e));
-
-        LivingEntity best = null;
-        double bestDistSq = Double.MAX_VALUE;
-        for (LivingEntity cand : candidates) {
-            double dSq = vehicle.distanceToSqr(cand);
-            if (VehicleWeapons.isArmoredTarget(cand)) {
-                dSq *= 0.65D;
-            }
-            if (dSq < bestDistSq) {
-                bestDistSq = dSq;
-                best = cand;
-            }
-        }
-        if (best != null) {
-            this.unit.setTarget(best);
-        }
-        return best;
+        LivingEntity best = com.poseidon.sem_classsystem.compat.sbw.VehicleCrewCoordinator.resolvePrimaryTarget(
+                vehicle, this.unit, range, vehicle.getVehicleType() == VehicleType.AA);
+        if (best != null) return best;
+        return com.poseidon.sem_classsystem.compat.sbw.VehicleCrewCoordinator.resolveDesignatedTargetEntity(
+                vehicle, this.unit);
     }
 }

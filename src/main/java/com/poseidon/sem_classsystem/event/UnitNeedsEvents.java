@@ -43,12 +43,32 @@ public final class UnitNeedsEvents {
         if (e.level().isClientSide) {
             return;
         }
-        if (e.tickCount % 20 == 0 && e instanceof net.minecraft.world.entity.LivingEntity le
-                && le.getPersistentData().contains("semcs_rappelling_until")) {
-            long until = le.getPersistentData().getLong("semcs_rappelling_until");
-            if (le.level().getGameTime() > until || le.onGround()) {
-                le.setNoGravity(false);
-                le.getPersistentData().remove("semcs_rappelling_until");
+        if (e instanceof net.minecraft.world.entity.LivingEntity le) {
+            if (e.tickCount % 20 == 0 && le.getPersistentData().contains("semcs_rappelling_until")) {
+                long until = le.getPersistentData().getLong("semcs_rappelling_until");
+                if (le.level().getGameTime() > until || le.onGround()) {
+                    le.setNoGravity(false);
+                    le.getPersistentData().remove("semcs_rappelling_until");
+                }
+            }
+            if (le.getPersistentData().contains("semcs_parachute_until")) {
+                long until = le.getPersistentData().getLong("semcs_parachute_until");
+                if (le.onGround() || le.isInWater() || le.level().getGameTime() > until) {
+                    le.getPersistentData().remove("semcs_parachute_until");
+                    le.removeEffect(net.minecraft.world.effect.MobEffects.SLOW_FALLING);
+                    le.fallDistance = 0.0F;
+                } else {
+                    le.fallDistance = 0.0F;
+                    if (e.tickCount % 3 == 0 && le.level() instanceof ServerLevel sl) {
+                        var dm = le.getDeltaMovement();
+                        if (dm.horizontalDistanceSqr() > 0.08D) {
+                            le.setDeltaMovement(dm.x * 0.82D, dm.y, dm.z * 0.82D);
+                        }
+                        sl.sendParticles(net.minecraft.core.particles.ParticleTypes.CLOUD,
+                                le.getX(), le.getY() + le.getBbHeight() + 1.1D, le.getZ(),
+                                2, 0.35D, 0.06D, 0.35D, 0.0D);
+                    }
+                }
             }
         }
         if (!(e instanceof PmcUnitEntity unit) || e.tickCount % DRAIN_INTERVAL != 0) {

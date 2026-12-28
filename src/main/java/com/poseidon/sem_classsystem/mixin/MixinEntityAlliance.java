@@ -13,7 +13,13 @@ public abstract class MixinEntityAlliance {
 
     @Inject(method = "isAlliedTo(Lnet/minecraft/world/entity/Entity;)Z", at = @At("HEAD"), cancellable = true)
     private void semcs$pmcAlliedCheck(Entity other, CallbackInfoReturnable<Boolean> cir) {
-        if (TurretAllyCompat.isAlliedPair((Entity) (Object) this, other)) {
+        Entity self = (Entity) (Object) this;
+        if (TurretAllyCompat.isExplicitAttackTarget(self, other)
+                || TurretAllyCompat.isExplicitAttackTarget(other, self)) {
+            cir.setReturnValue(false);
+            return;
+        }
+        if (TurretAllyCompat.isAlliedPair(self, other)) {
             cir.setReturnValue(true);
         }
     }

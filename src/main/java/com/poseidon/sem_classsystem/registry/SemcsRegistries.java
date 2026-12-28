@@ -543,10 +543,44 @@ public final class SemcsRegistries {
             () -> new BlockItem(VEHICLE_DEPOT.get(), new Item.Properties())
     );
 
+    // ---- Airfield Runway Pad (Fixed-Wing Aircraft) --------------------------
+    public static final RegistryObject<Block> AIRFIELD_RUNWAY = BLOCKS.register(
+            "airfield_runway",
+            () -> new com.poseidon.sem_classsystem.block.RunwayBlock(
+                    BlockBehaviour.Properties.of()
+                            .mapColor(MapColor.COLOR_GRAY)
+                            .strength(4.0F, 9.0F)
+                            .sound(SoundType.METAL)
+                            .noOcclusion()
+            )
+    );
+
+    public static final RegistryObject<Item> AIRFIELD_RUNWAY_ITEM = ITEMS.register(
+            "airfield_runway",
+            () -> new BlockItem(AIRFIELD_RUNWAY.get(), new Item.Properties())
+    );
+
+    // ---- Naval Pier Pad (Surface Ships & Submarines) ------------------------
+    public static final RegistryObject<Block> NAVAL_PIER = BLOCKS.register(
+            "naval_pier",
+            () -> new com.poseidon.sem_classsystem.block.NavalPierBlock(
+                    BlockBehaviour.Properties.of()
+                            .mapColor(MapColor.WOOD)
+                            .strength(3.5F, 8.0F)
+                            .sound(SoundType.WOOD)
+                            .noOcclusion()
+            )
+    );
+
+    public static final RegistryObject<Item> NAVAL_PIER_ITEM = ITEMS.register(
+            "naval_pier",
+            () -> new BlockItem(NAVAL_PIER.get(), new Item.Properties())
+    );
+
     public static final RegistryObject<BlockEntityType<VehicleDepotBlockEntity>> VEHICLE_DEPOT_BE =
             BLOCK_ENTITIES.register("vehicle_depot",
                     () -> BlockEntityType.Builder.of(VehicleDepotBlockEntity::new,
-                            VEHICLE_DEPOT.get()).build(null));
+                            VEHICLE_DEPOT.get(), AIRFIELD_RUNWAY.get(), NAVAL_PIER.get()).build(null));
 
     // ---- Field Tablet -------------------------------------------------------
     // Squad command PDA - right-click boots the SEM-OS desktop (Squad roster
@@ -903,6 +937,8 @@ public final class SemcsRegistries {
                         output.accept(COMMS_RADAR_ITEM.get());
                         output.accept(FIELD_COT_ITEM.get());
                         output.accept(VEHICLE_DEPOT_ITEM.get());
+                        output.accept(AIRFIELD_RUNWAY_ITEM.get());
+                        output.accept(NAVAL_PIER_ITEM.get());
                         output.accept(BHQ_CAP.get());
                         output.accept(BHQ_HELMET.get());
                         output.accept(BHQ_VEST.get());
@@ -1083,6 +1119,8 @@ public final class SemcsRegistries {
                 event.accept(COMMS_RADAR_ITEM.get());
                 event.accept(FIELD_COT_ITEM.get());
                 event.accept(VEHICLE_DEPOT_ITEM.get());
+                event.accept(AIRFIELD_RUNWAY_ITEM.get());
+                event.accept(NAVAL_PIER_ITEM.get());
             }
             if (event.getTabKey() == CreativeModeTabs.TOOLS_AND_UTILITIES) {
                 event.accept(SQUAD_WHISTLE.get());

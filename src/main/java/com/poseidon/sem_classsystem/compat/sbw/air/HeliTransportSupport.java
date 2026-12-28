@@ -7,12 +7,13 @@ import com.poseidon.sem_classsystem.compat.sbw.ground.BoardVehicleGoal;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
-import net.minecraft.world.phys.Vec3;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
@@ -51,16 +52,6 @@ public final class HeliTransportSupport {
             }
         }
         return false;
-    }
-
-    public static int countAllCargoOrAll(VehicleEntity heli, Mob pilot) {
-        int count = 0;
-        for (Entity p : heli.getPassengers()) {
-            if (p != pilot && p instanceof Mob mob && mob.isAlive() && UnitCrewAdapter.isCrewCapable(mob)) {
-                if (!VehicleWeapons.controlsVehicleWeapon(mob)) count++;
-            }
-        }
-        return count;
     }
 
     // Disembarks all unarmed cargo troops (leaves door gunners inside unless forceAll is true)
@@ -152,7 +143,12 @@ public final class HeliTransportSupport {
         for (RopeSlide rs : active) {
             if (rs.rider.isAlive()) {
                 rs.rider.setNoGravity(false);
-                rs.rider.getPersistentData().remove("semcs_rappelling_until");
+                if (rs.rider.onGround()) {
+                    rs.rider.getPersistentData().remove("semcs_rappelling_until");
+                } else {
+                    rs.rider.getPersistentData().putLong("semcs_rappelling_until",
+                            rs.rider.level().getGameTime() + 60L);
+                }
                 rs.rider.fallDistance = 0.0F;
             }
         }
@@ -162,8 +158,18 @@ public final class HeliTransportSupport {
     private static double resolveFloorY(Level level, double x, double z, double fallbackMaxY) {
         int bx = Mth.floor(x);
         int bz = Mth.floor(z);
-        if (!level.hasChunkAt(new BlockPos(bx, 0, bz))) {
+        if (!level.hasChunk(bx >> 4, bz >> 4)) {
             return fallbackMaxY - 10.0D;
+        }
+        int startY = Math.min(Mth.floor(fallbackMaxY) - 1, level.getMaxBuildHeight() - 1);
+        int minY = Math.max(level.getMinBuildHeight(), startY - 48);
+        BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
+        for (int y = startY; y >= minY; y--) {
+            p.set(bx, y, bz);
+            BlockState s = level.getBlockState(p);
+            if (!s.is(BlockTags.LEAVES) && !s.getCollisionShape(level, p).isEmpty()) {
+                return y + 1.0D;
+            }
         }
         int motionY = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, bx, bz);
         return Math.min(fallbackMaxY, Math.max(level.getMinBuildHeight() + 1, motionY));

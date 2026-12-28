@@ -32,7 +32,8 @@ public final class VdfFriendlyFireEvents {
             return;
         }
         if (attacker instanceof net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity
-                && hurt instanceof VdfUnitEntity) {
+                && hurt instanceof VdfUnitEntity
+                && !com.poseidon.sem_classsystem.compat.TurretAllyCompat.isExplicitAttackTarget(attacker, hurt)) {
             event.setCanceled(true);                       // PMC/BHQ bullets never harm VDF militia in crossfire
         }
     }

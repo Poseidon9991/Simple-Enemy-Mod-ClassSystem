@@ -3,14 +3,13 @@ package com.poseidon.sem_classsystem.client.xaero;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.poseidon.sem_classsystem.client.UnitMarkerStore;
+import com.poseidon.sem_classsystem.client.VehicleMarkerStyle;
 import com.poseidon.sem_classsystem.map.VehicleMarker;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.MultiBufferSource.BufferSource;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceKey;
-import net.minecraft.world.level.Level;
 import xaero.map.element.render.ElementReader;
 import xaero.map.element.render.ElementRenderInfo;
 import xaero.map.element.render.ElementRenderLocation;
@@ -33,38 +32,14 @@ public final class VehicleMarkerElements {
 
     private VehicleMarkerElements() {}
 
-    static int roleColor(VehicleMarker vm) {
-        return switch (vm.roleTag()) {
-            case "TANK" -> 0xFFE69F00;
-            case "IFV" -> 0xFF56B4E9;
-            case "SPAA" -> 0xFF009E73;
-            case "ARTY" -> 0xFFD55E00;
-            case "MORTAR" -> 0xFFF0E442;
-            case "TOW" -> 0xFFCC79A7;
-            case "DRONE" -> 0xFF55EEFF;
-            case "HELI" -> 0xFF38BDF8;
-            default -> 0xFFAAAAAA;
-        };
+    public static final class Ctx {
+        String mapDimId = "";
     }
 
-    static String shortGlyph(VehicleMarker vm) {
-        return switch (vm.roleTag()) {
-            case "TANK" -> "TK";
-            case "IFV" -> "IF";
-            case "SPAA" -> "AA";
-            case "ARTY" -> "AR";
-            case "MORTAR" -> "MT";
-            case "TOW" -> "AT";
-            case "DRONE" -> "DR";
-            case "HELI" -> "HL";
-            default -> "VH";
-        };
-    }
-
-    public static final class Renderer extends ElementRenderer<VehicleMarker, Void, Renderer> {
+    public static final class Renderer extends ElementRenderer<VehicleMarker, Ctx, Renderer> {
 
         private Renderer() {
-            super(null, new Provider(), new Reader());
+            super(new Ctx(), new Provider(), new Reader());
         }
 
         @Override
@@ -72,6 +47,12 @@ public final class VehicleMarkerElements {
                               MultiTextureRenderTypeRendererProvider multiTextureRenderTypeRenderers,
                               boolean shadow) {
             RenderSystem.enableBlend();
+            if (renderInfo.mapDimension != null) {
+                this.context.mapDimId = renderInfo.mapDimension.location().toString();
+            } else {
+                Minecraft mc = Minecraft.getInstance();
+                this.context.mapDimId = mc.level != null ? mc.level.dimension().location().toString() : "";
+            }
         }
 
         @Override
@@ -91,7 +72,7 @@ public final class VehicleMarkerElements {
             pose.translate(partialX, partialY, optionalDepth);
             pose.scale(optionalScale, optionalScale, 1.0F);
 
-            int col = roleColor(vm);
+            int col = VehicleMarkerStyle.roleColor(vm);
             int bg = 0xE6141820;
             int allegFrame = switch (vm.crewAllegiance()) {
                 case 1 -> 0xFF3BF59C; // own crew
@@ -137,7 +118,7 @@ public final class VehicleMarkerElements {
             guiGraphics.fill(-HALF + 1, HALF - 1, HALF - 1, HALF, 0x44000000);
 
             Minecraft mc = Minecraft.getInstance();
-            String glyph = shortGlyph(vm);
+            String glyph = VehicleMarkerStyle.shortGlyph(vm);
             int gw = mc.font.width(glyph);
             guiGraphics.drawString(mc.font, glyph, -gw / 2 + 1, -2, 0xAA000000, false);
             guiGraphics.drawString(mc.font, glyph, -gw / 2, -3, 0xFFF8FAFC, false);
@@ -163,6 +144,46 @@ public final class VehicleMarkerElements {
                 pose.popPose();
             }
 
+            // Low-ammo alert pip ("!") at top-left corner for own vehicles
+            if (vm.lowAmmo() && vm.crewAllegiance() == 1) {
+                guiGraphics.fill(-HALF - 2, -HALF - 2, -HALF + 4, -HALF + 5, 0xEE180C0C);
+                guiGraphics.fill(-HALF - 1, -HALF - 1, -HALF + 3, -HALF + 4, 0xFFFF5533);
+                pose.pushPose();
+                pose.scale(0.62F, 0.62F, 1.0F);
+                int exW = mc.font.width("!");
+                guiGraphics.drawString(mc.font, "!",
+                        Math.round((-HALF + 1) / 0.62F) - exW / 2,
+                        Math.round((-HALF - 1) / 0.62F) + 1,
+                        0xFFFFF4B8, false);
+                pose.popPose();
+            }
+
+            // Compact live status pip + mini tag below HP bar for notable own vehicle states
+            String status = vm.statusTag() != null ? vm.statusTag() : "";
+            if (vm.crewAllegiance() == 1 && !status.isEmpty()) {
+                int dotCol = switch (status) {
+                    case "EVADING", "DOGFIGHT" -> 0xFFFF4444;
+                    case "RTB", "SCOOT" -> 0xFFFFB833;
+                    case "PARKED" -> 0xFF9CA3AF;
+                    default -> 0;
+                };
+                if (dotCol != 0) {
+                    int tagY = barY + 4;
+                    float s = 0.62F;
+                    int tw = Math.round(mc.font.width(status) * s);
+                    int pillHalf = Math.max(HALF, (tw + 7) / 2);
+                    guiGraphics.fill(-pillHalf - 1, tagY - 1, pillHalf + 1, tagY + 6, 0xC80D1117);
+                    guiGraphics.fill(-pillHalf + 1, tagY + 1, -pillHalf + 4, tagY + 4, dotCol);
+                    pose.pushPose();
+                    pose.scale(s, s, 1.0F);
+                    guiGraphics.drawString(mc.font, status,
+                            Math.round((-pillHalf + 6) / s),
+                            Math.round(tagY / s),
+                            dotCol, false);
+                    pose.popPose();
+                }
+            }
+
             // Hover tooltip
             if (hovered) {
                 List<Component> lines = new ArrayList<>();
@@ -174,6 +195,38 @@ public final class VehicleMarkerElements {
                 }
                 lines.add(Component.literal("HP: " + Math.round(vm.hpFrac() * 100.0F) + "%")
                         .withStyle(vm.hpFrac() > 0.5F ? ChatFormatting.GREEN : ChatFormatting.RED));
+                if (!status.isEmpty()) {
+                    ChatFormatting statusColor = switch (status) {
+                        case "EVADING", "DOGFIGHT" -> ChatFormatting.RED;
+                        case "RTB", "SCOOT", "REARM" -> ChatFormatting.GOLD;
+                        case "CAP", "PATROL", "SAILING" -> ChatFormatting.AQUA;
+                        case "PARKED", "HOVER" -> ChatFormatting.GREEN;
+                        default -> ChatFormatting.YELLOW;
+                    };
+                    lines.add(Component.literal("Status: " + status).withStyle(statusColor));
+                }
+                if ("PLANE".equals(vm.roleTag()) && vm.crewAllegiance() == 1) {
+                    String modeText = switch (vm.airMode()) {
+                        case 1 -> "Mode: CAP (Air Only)";
+                        case 2 -> "Mode: CAS (Ground Only)";
+                        default -> "Mode: Multirole";
+                    };
+                    ChatFormatting modeColor = switch (vm.airMode()) {
+                        case 1 -> ChatFormatting.AQUA;
+                        case 2 -> ChatFormatting.RED;
+                        default -> ChatFormatting.GREEN;
+                    };
+                    lines.add(Component.literal(modeText).withStyle(modeColor));
+                }
+                if (vm.fuelPct() >= 0) {
+                    ChatFormatting fuelColor = vm.fuelPct() > 40 ? ChatFormatting.GREEN
+                            : (vm.fuelPct() >= 20 ? ChatFormatting.YELLOW : ChatFormatting.RED);
+                    lines.add(Component.literal("Fuel: " + vm.fuelPct() + "%").withStyle(fuelColor));
+                }
+                if (vm.lowAmmo()) {
+                    lines.add(Component.literal("Ammo: LOW (RTB/Resupply)")
+                            .withStyle(ChatFormatting.RED));
+                }
                 if (vm.maxFireRange() > 0.0F) {
                     lines.add(Component.literal("Max Range: " + Math.round(vm.maxFireRange()) + "m")
                             .withStyle(ChatFormatting.GOLD));
@@ -186,17 +239,33 @@ public final class VehicleMarkerElements {
                             .withStyle(ChatFormatting.RED));
                 }
                 boolean isDrone = "DRONE".equals(vm.roleTag());
+                boolean hasSelection = !UnitMarkerStore.selectedUnitIds().isEmpty();
                 if (vm.ownedCrewIds() != null && vm.ownedCrewIds().length > 0 && !isDrone) {
-                    lines.add(Component.literal("Left-Click: Select Crew | Right-Click: Dismount")
-                            .withStyle(ChatFormatting.AQUA));
+                    if (crewSelected) {
+                        lines.add(Component.literal("Right-Click: Orders | Right-Click Target: Attack")
+                                .withStyle(ChatFormatting.AQUA));
+                    } else if (hasSelection) {
+                        lines.add(Component.literal("Shift+Click: Multi-Select | Right-Click: Attack / Orders")
+                                .withStyle(ChatFormatting.AQUA));
+                    } else {
+                        lines.add(Component.literal("Left/Right-Click: Select Crew | Shift+Click: Multi-Select")
+                                .withStyle(ChatFormatting.AQUA));
+                    }
                 } else if (isDrone) {
-                    lines.add(Component.literal(vm.crewAllegiance() == 2 ? "Hostile Drone" : "AI / Linked Drone")
+                    lines.add(Component.literal(vm.crewAllegiance() == 2
+                                    ? (hasSelection ? "Hostile Drone (Right-Click: Attack)" : "Hostile Drone")
+                                    : (hasSelection ? "AI Drone (Right-Click: Attack / Operate)" : "AI / Linked Drone"))
                             .withStyle(ChatFormatting.AQUA));
-                } else if (vm.crewAllegiance() != 2 && !UnitMarkerStore.selectedUnitIds().isEmpty()) {
-                    lines.add(Component.literal(vm.isMortar()
-                                    ? "Right-Click: Order Selected to Man"
-                                    : "Right-Click: Order Selected to Board")
-                            .withStyle(ChatFormatting.YELLOW));
+                } else if (hasSelection) {
+                    lines.add(Component.literal(vm.crewAllegiance() == 2
+                                    ? "Right-Click: Attack Vehicle"
+                                    : (vm.crewAllegiance() == 3
+                                    ? "Right-Click: Attack Ally Vehicle"
+                                    : (vm.isMortar()
+                                    ? "Right-Click: Man or Attack"
+                                    : "Right-Click: Board or Attack")))
+                            .withStyle(vm.crewAllegiance() == 2 || vm.crewAllegiance() == 3
+                                    ? ChatFormatting.RED : ChatFormatting.YELLOW));
                 } else if (vm.crewAllegiance() != 2) {
                     lines.add(Component.literal("Left-Click: Select Vehicle")
                             .withStyle(ChatFormatting.GRAY));
@@ -233,97 +302,90 @@ public final class VehicleMarkerElements {
         }
     }
 
-    public static final class Provider extends ElementRenderProvider<VehicleMarker, Void> {
-        private List<VehicleMarker> active = List.of();
-        private String dim = "";
-
-        private int index = 0;
+    public static final class Provider extends ElementRenderProvider<VehicleMarker, Ctx> {
+        private Iterator<VehicleMarker> iterator;
 
         @Override
-        public void begin(ElementRenderLocation location, Void context) {
-            Minecraft mc = Minecraft.getInstance();
-            this.dim = mc.level != null ? mc.level.dimension().location().toString() : "";
-            List<VehicleMarker> filtered = new ArrayList<>();
-            for (VehicleMarker vm : UnitMarkerStore.vehicleMarkers()) {
-                if (vm.dimension().equals(this.dim)) {
-                    filtered.add(vm);
-                }
-            }
-            this.active = filtered;
-            this.index = 0;
+        public void begin(ElementRenderLocation location, Ctx context) {
+            this.iterator = UnitMarkerStore.vehicleMarkers().iterator();
         }
 
         @Override
-        public boolean hasNext(ElementRenderLocation location, Void context) {
-            return this.index < this.active.size();
+        public boolean hasNext(ElementRenderLocation location, Ctx context) {
+            return this.iterator != null && this.iterator.hasNext();
         }
 
         @Override
-        public VehicleMarker getNext(ElementRenderLocation location, Void context) {
-            return this.active.get(this.index++);
+        public VehicleMarker getNext(ElementRenderLocation location, Ctx context) {
+            return this.iterator.next();
         }
 
         @Override
-        public void end(ElementRenderLocation location, Void context) {
-            this.active = List.of();
-            this.index = 0;
+        public void end(ElementRenderLocation location, Ctx context) {
+            this.iterator = null;
         }
     }
 
-    public static final class Reader extends ElementReader<VehicleMarker, Void, Renderer> {
+    public static final class Reader extends ElementReader<VehicleMarker, Ctx, Renderer> {
         @Override
-        public boolean isHidden(VehicleMarker vm, Void context) {
-            return false;
+        public boolean isHidden(VehicleMarker vm, Ctx context) {
+            return context.mapDimId != null && !context.mapDimId.isEmpty()
+                    && !context.mapDimId.equals(vm.dimension());
         }
 
         @Override
-        public double getRenderX(VehicleMarker vm, Void context, float partialTicks) {
+        public double getRenderX(VehicleMarker vm, Ctx context, float partialTicks) {
             return vm.x();
         }
 
         @Override
-        public double getRenderZ(VehicleMarker vm, Void context, float partialTicks) {
+        public double getRenderZ(VehicleMarker vm, Ctx context, float partialTicks) {
             return vm.z();
         }
 
         @Override
-        public int getInteractionBoxLeft(VehicleMarker vm, Void context, float partialTicks) {
+        public boolean isInteractable(ElementRenderLocation location, VehicleMarker vm) {
+            return true;
+        }
+
+        @Override
+        public int getInteractionBoxLeft(VehicleMarker vm, Ctx context, float partialTicks) {
             return -HIT_BOX;
         }
 
         @Override
-        public int getInteractionBoxRight(VehicleMarker vm, Void context, float partialTicks) {
+        public int getInteractionBoxRight(VehicleMarker vm, Ctx context, float partialTicks) {
             return HIT_BOX;
         }
 
         @Override
-        public int getInteractionBoxTop(VehicleMarker vm, Void context, float partialTicks) {
+        public int getInteractionBoxTop(VehicleMarker vm, Ctx context, float partialTicks) {
             return -HIT_BOX;
         }
 
         @Override
-        public int getInteractionBoxBottom(VehicleMarker vm, Void context, float partialTicks) {
+        public int getInteractionBoxBottom(VehicleMarker vm, Ctx context, float partialTicks) {
             return HIT_BOX;
         }
 
         @Override
-        public int getRenderBoxLeft(VehicleMarker vm, Void context, float partialTicks) {
+        public int getRenderBoxLeft(VehicleMarker vm, Ctx context, float partialTicks) {
             return -RENDER_BOX - 70;
         }
 
         @Override
-        public int getRenderBoxRight(VehicleMarker vm, Void context, float partialTicks) {
+        public int getRenderBoxRight(VehicleMarker vm, Ctx context, float partialTicks) {
             return RENDER_BOX + 70;
         }
 
         @Override
-        public int getRenderBoxTop(VehicleMarker vm, Void context, float partialTicks) {
-            return -RENDER_BOX - 70;
+        public int getRenderBoxTop(VehicleMarker vm, Ctx context, float partialTicks) {
+            return -RENDER_BOX - 110;
         }
 
         @Override
-        public int getRenderBoxBottom(VehicleMarker vm, Void context, float partialTicks) {
-            return RENDER_BOX + 8;
+        public int getRenderBoxBottom(VehicleMarker vm, Ctx context, float partialTicks) {
+            return RENDER_BOX + 14;
         }
 
         @Override
@@ -356,17 +418,9 @@ public final class VehicleMarkerElements {
             return true;
         }
 
-        public int getOrder() {
-            return 450;
-        }
-
         @Override
         public boolean isRightClickValid(VehicleMarker vm) {
             return false;
-        }
-
-        public ResourceKey<Level> getDimension(VehicleMarker vm) {
-            return null;
         }
     }
 }

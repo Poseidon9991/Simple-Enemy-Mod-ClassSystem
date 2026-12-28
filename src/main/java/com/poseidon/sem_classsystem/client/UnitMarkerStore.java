@@ -1,6 +1,7 @@
 // Client package - the player's picture of units + claims, as last synced
 package com.poseidon.sem_classsystem.client;
 
+import com.poseidon.sem_classsystem.map.DepotPadMarker;
 import com.poseidon.sem_classsystem.map.UnitMarker;
 import com.poseidon.sem_classsystem.map.VehicleCatalogEntry;
 import com.poseidon.sem_classsystem.map.VehicleMarker;
@@ -30,6 +31,7 @@ public final class UnitMarkerStore {
     private static List<VehicleMarker> vehicleMarkers = List.of();
     private static String depotDimension = "";
     private static List<net.minecraft.core.BlockPos> depotPads = List.of();
+    private static List<DepotPadMarker> depotPadMarkers = List.of();
     private static boolean poolCanEdit = true;
     private static Map<String, List<String>> worldSpawnPools = Map.of();
     private static Map<String, List<String>> worldRoleLists = Map.of();
@@ -80,10 +82,13 @@ public final class UnitMarkerStore {
     }
 
     public static void acceptVehicleMarkers(List<VehicleMarker> incoming, String depotDim,
-                                            List<net.minecraft.core.BlockPos> depots) {
+                                            List<DepotPadMarker> depots) {
         vehicleMarkers = List.copyOf(incoming);
         depotDimension = depotDim != null ? depotDim : "";
-        depotPads = List.copyOf(depots);
+        depotPadMarkers = List.copyOf(depots);
+        List<net.minecraft.core.BlockPos> positions = new java.util.ArrayList<>(depots.size());
+        for (DepotPadMarker d : depots) positions.add(d.pos());
+        depotPads = List.copyOf(positions);
         if (selectedVehicleId >= 0 && selectedVehicle() == null) {
             selectedVehicleId = -1;
         }
@@ -99,6 +104,10 @@ public final class UnitMarkerStore {
 
     public static List<net.minecraft.core.BlockPos> depotPads() {
         return depotPads;
+    }
+
+    public static List<DepotPadMarker> depotPadMarkers() {
+        return depotPadMarkers;
     }
 
     public static void acceptVehiclePools(boolean canEdit,
@@ -193,14 +202,21 @@ public final class UnitMarkerStore {
     // ---- casualty board ------------------------------------------------------
 
     private static List<String> casualtyLines = List.of();
+    private static List<String> alertLines = List.of();
 
-    public static void acceptCasualties(List<String> lines) {
+    public static void acceptCasualties(List<String> lines, List<String> alerts) {
         casualtyLines = List.copyOf(lines);
+        alertLines = List.copyOf(alerts);
     }
 
     // Newest-last KIA lines for the tablet INTEL app.
     public static List<String> casualties() {
         return casualtyLines;
+    }
+
+    // Newest-last tactical alerts for Tablet INTEL & Artillery Radio status strip.
+    public static List<String> alerts() {
+        return alertLines;
     }
 
     @Nullable
@@ -214,12 +230,19 @@ public final class UnitMarkerStore {
         return SELECTED.contains(marker.entityId());
     }
 
-    // OWN toggles as a commandable pick; HOSTILE toggles as an attack
-    // designate; FRIENDLY clicks do nothing. Returns whether the click was
-    // meaningful so the caller can swallow it.
+    // OWN toggles as a commandable pick; HOSTILE and FRIENDLY toggle as a single
+    // attack-target designate (selecting a new target replaces the prior one).
     public static boolean toggleSelected(UnitMarker marker) {
-        if (marker.allegiance() == UnitMarker.Allegiance.FRIENDLY) {
-            return false;
+        if (marker.allegiance() != UnitMarker.Allegiance.OWN) {
+            boolean wasSelected = SELECTED.remove(marker.entityId());
+            if (!wasSelected) {
+                SELECTED.removeIf(id -> {
+                    UnitMarker other = BY_ID.get(id);
+                    return other != null && other.allegiance() != UnitMarker.Allegiance.OWN;
+                });
+                SELECTED.add(marker.entityId());
+            }
+            return true;
         }
         if (!SELECTED.remove(marker.entityId())) {
             SELECTED.add(marker.entityId());
@@ -288,13 +311,13 @@ public final class UnitMarkerStore {
         return ids;
     }
 
-    // Entity id of the designated HOSTILE when exactly one is selected, -1 else.
+    // Entity id of the designated non-OWN target (HOSTILE or FRIENDLY/ally) when one is selected, -1 else.
     public static int selectedHostileTargetId() {
         int id = -1;
         int count = 0;
         for (int sel : SELECTED) {
             UnitMarker m = BY_ID.get(sel);
-            if (m == null || m.allegiance() != UnitMarker.Allegiance.HOSTILE) {
+            if (m == null || m.allegiance() == UnitMarker.Allegiance.OWN) {
                 continue;
             }
             count++;
@@ -396,6 +419,7 @@ public final class UnitMarkerStore {
         vehicleMarkers = List.of();
         depotDimension = "";
         depotPads = List.of();
+        depotPadMarkers = List.of();
         worldSpawnPools = Map.of();
         worldRoleLists = Map.of();
         vehicleCatalog = List.of();
@@ -407,5 +431,6 @@ public final class UnitMarkerStore {
         airdropDimension = "";
         airdropExpiry = -1;
         casualtyLines = List.of();
+        alertLines = List.of();
     }
 }

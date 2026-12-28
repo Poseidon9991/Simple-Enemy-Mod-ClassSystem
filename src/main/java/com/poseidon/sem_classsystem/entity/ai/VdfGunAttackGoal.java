@@ -669,22 +669,55 @@ public class VdfGunAttackGoal extends Goal {
         if ((this.unit.tickCount + this.unit.getId()) % 16 != 4) {
             return;
         }
+        int curTier = UnitTargetPriority.tierOf(current);
         LivingEntity hurtBy = this.unit.getLastHurtByMob();
         if (hurtBy != null && hurtBy.isAlive() && hurtBy != current && this.unit.canAttack(hurtBy)) {
             int hurtAge = this.unit.tickCount - this.unit.getLastHurtByMobTimestamp();
-            if (hurtAge <= 40 && (!currentVisible || this.unit.distanceToSqr(hurtBy) < currentDistSqr * 0.65D)
+            boolean higherThreat = UnitTargetPriority.tierOf(hurtBy) > curTier;
+            if (hurtAge <= 80 && (!currentVisible || higherThreat || this.unit.distanceToSqr(hurtBy) < currentDistSqr * 0.65D)
                     && this.unit.getSensing().hasLineOfSight(hurtBy)) {
                 this.unit.setTarget(hurtBy);
                 current = hurtBy;
+                curTier = UnitTargetPriority.tierOf(current);
             }
         }
+        if (UnitTargetPriority.isLowPriorityMob(current) && currentDistSqr > 25.0D) {
+            final LivingEntity curSnap = current;
+            final int minTier = curTier;
+            var high = this.unit.level().getEntitiesOfClass(
+                    LivingEntity.class,
+                    this.unit.getBoundingBox().inflate(48.0D, 20.0D, 48.0D),
+                    e -> e != this.unit && e != curSnap && e.isAlive()
+                            && !VdfUnitEntity.isProtectedAlly(e)
+                            && !this.unit.isAlliedTo(e)
+                            && this.unit.canAttack(e)
+                            && UnitTargetPriority.tierOf(e) > minTier
+                            && this.unit.getSensing().hasLineOfSight(e));
+            LivingEntity best = null;
+            double bestScore = Double.MAX_VALUE;
+            for (LivingEntity cand : high) {
+                double s = UnitTargetPriority.weightedScoreSq(this.unit, cand, this.unit.distanceToSqr(cand), null);
+                if (s < bestScore) {
+                    bestScore = s;
+                    best = cand;
+                }
+            }
+            if (best != null) {
+                this.unit.setTarget(best);
+                current = best;
+            }
+        }
+        final LivingEntity alertTarget = current;
+        final int alertTier = UnitTargetPriority.tierOf(alertTarget);
         var allies = this.unit.level().getEntitiesOfClass(
                 VdfUnitEntity.class,
                 this.unit.getBoundingBox().inflate(28.0D, 12.0D, 28.0D),
-                other -> other != this.unit && other.isAlive() && other.getTarget() == null);
+                other -> other != this.unit && other.isAlive()
+                        && (other.getTarget() == null
+                                || alertTier > UnitTargetPriority.tierOf(other.getTarget())));
         for (VdfUnitEntity ally : allies) {
-            if (ally.canAttack(current)) {
-                ally.setTarget(current);
+            if (ally.canAttack(alertTarget)) {
+                ally.setTarget(alertTarget);
             }
         }
     }

@@ -43,6 +43,7 @@ public final class SemcsXaeroCompat {
         }
         WorldMap.mapElementRenderHandler.add(UnitMarkerElements.INSTANCE);
         WorldMap.mapElementRenderHandler.add(VehicleMarkerElements.INSTANCE);
+        WorldMap.mapElementRenderHandler.add(DepotMarkerElements.INSTANCE);
         hungOn = WorldMap.mapElementRenderHandler;
     }
 

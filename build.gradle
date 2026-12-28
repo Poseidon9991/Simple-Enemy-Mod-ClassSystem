@@ -35,8 +35,9 @@ mixin {
     // never queue them
     config "${mod_id}.xaero.mixins.json"
     config "${mod_id}.xaerominimap.mixins.json"
-    // Superb Warfare & SBW Helldivers auto-turret soft-compat mixins
+    // Superb Warfare, Ultima Ratio & SBW Helldivers soft-compat mixins
     config "${mod_id}.superbwarfare.mixins.json"
+    config "${mod_id}.ultimaratio.mixins.json"
     config "${mod_id}.sbwhelldivers.mixins.json"
 }
 
@@ -209,7 +210,7 @@ tasks.named('jar', Jar).configure {
                 'Implementation-Vendor'   : mod_authors,
                 'Implementation-Timestamp': new Date().format("yyyy-MM-dd'T'HH:mm:ssZ"),
                 // Extra safety net: some loaders read mixin config from the manifest too
-                'MixinConfigs'            : "${mod_id}.mixins.json,${mod_id}.xaero.mixins.json,${mod_id}.xaerominimap.mixins.json,${mod_id}.superbwarfare.mixins.json,${mod_id}.sbwhelldivers.mixins.json"
+                'MixinConfigs'            : "${mod_id}.mixins.json,${mod_id}.xaero.mixins.json,${mod_id}.xaerominimap.mixins.json,${mod_id}.superbwarfare.mixins.json,${mod_id}.ultimaratio.mixins.json,${mod_id}.sbwhelldivers.mixins.json"
         ])
     }
 

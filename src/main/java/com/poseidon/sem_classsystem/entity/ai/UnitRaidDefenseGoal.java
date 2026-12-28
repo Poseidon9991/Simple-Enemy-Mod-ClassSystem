@@ -99,11 +99,13 @@ public class UnitRaidDefenseGoal extends Goal {
 
     @Override
     public boolean canUse() {
-        if (this.unit.level().isClientSide || !this.unit.isAlive()) {
+        if (this.unit.level().isClientSide || !this.unit.isAlive() || this.unit.isPassenger()) {
             return false;
         }
         UUID ownerId = this.unit.getOwnerUUID();
-        if (ownerId == null || this.unit.getOrder() == OrderType.CEASE_FIRE) {
+        OrderType ord = this.unit.getOrder();
+        if (ownerId == null || ord == OrderType.CEASE_FIRE
+                || ord == OrderType.HOLD_POSITION || ord == OrderType.MOVE_TO_POSITION) {
             return false;
         }
         // Let UnitWoundedGoal / medics handle critically wounded units.
@@ -148,7 +150,9 @@ public class UnitRaidDefenseGoal extends Goal {
 
     @Override
     public boolean canContinueToUse() {
-        if (!this.unit.isAlive() || this.unit.getOrder() == OrderType.CEASE_FIRE) {
+        OrderType ord = this.unit.getOrder();
+        if (!this.unit.isAlive() || this.unit.isPassenger() || ord == OrderType.CEASE_FIRE
+                || ord == OrderType.HOLD_POSITION || ord == OrderType.MOVE_TO_POSITION) {
             return false;
         }
         if (this.unit.getHealth() < this.unit.getMaxHealth() * 0.30F) {

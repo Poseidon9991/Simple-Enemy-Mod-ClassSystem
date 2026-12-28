@@ -140,14 +140,16 @@ public abstract class MixinUnitModelCrouch {
         if (living == null || animState == null) {
             return;
         }
-        if (entity instanceof AbstractUnit unitEntity
-                && (unitEntity.deathAnimationState.isStarted() || unitEntity.hurtAnimationState.isStarted())) {
+        if (entity instanceof AbstractUnit unitEntity && unitEntity.deathAnimationState.isStarted()) {
             return;
         }
 
         if (UnitCrewPresentation.isMountedInVehicle(living)) {
             UnitProceduralPoses.applyVehicleSeatPose(this.unit, this.head, this.body,
                     this.rightArm, this.leftArm, this.rightLeg, this.leftLeg, ageInTicks);
+            return;
+        }
+        if (entity instanceof AbstractUnit unitEntity && unitEntity.hurtAnimationState.isStarted()) {
             return;
         }
         if (UnitCrewPresentation.isManningOrLoadingMortar(living)) {

@@ -3,6 +3,7 @@ package com.poseidon.sem_classsystem.compat.sbw.ground;
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
 import com.poseidon.sem_classsystem.compat.sbw.HullClassifier;
 import com.poseidon.sem_classsystem.compat.sbw.MortarSupport;
+import com.poseidon.sem_classsystem.compat.sbw.UltimaRatioCompat;
 import com.poseidon.sem_classsystem.compat.sbw.UnitCrewAdapter;
 import com.poseidon.sem_classsystem.compat.sbw.VehicleWeapons;
 import com.poseidon.sem_classsystem.config.ClassSystemConfig;
@@ -17,12 +18,14 @@ import net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity;
 
 import javax.annotation.Nullable;
 import java.util.EnumSet;
-import java.util.List;
 
 // Non-driver gunner AI for multi-seat ground vehicles (including FCP 2.0+ separate turrets).
 public class TurretGunnerGoal extends Goal {
 
     private final Mob unit;
+    @Nullable
+    private VehicleEntity activeVehicle;
+    private int activeSeat = -1;
     private int scanCooldown = 0;
     private Entity cachedAirTarget = null;
     private int driverlessTicks = 0;
@@ -37,9 +40,12 @@ public class TurretGunnerGoal extends Goal {
         if (!(this.unit.getVehicle() instanceof VehicleEntity vehicle)) return false;
         if (!UnitCrewAdapter.canCrewVehicle(this.unit, vehicle)) return false;
         if (vehicle.isWreck()) return false;
-        if (!HullClassifier.isDrivableGroundHull(vehicle) && !HullClassifier.isHelicopterHull(vehicle)) return false;
+        if (!HullClassifier.isDrivableGroundHull(vehicle)
+                && !HullClassifier.isHelicopterHull(vehicle)
+                && !HullClassifier.isAirplaneHull(vehicle)
+                && !HullClassifier.isShipHull(vehicle)) return false;
         int seat = vehicle.getSeatIndex(this.unit);
-        return seat > 0 && VehicleWeapons.controlsVehicleWeapon(this.unit);
+        return seat > 0 && (VehicleWeapons.controlsVehicleWeapon(this.unit) || HullClassifier.isSodayoRocket(vehicle));
     }
 
     @Override
@@ -48,23 +54,53 @@ public class TurretGunnerGoal extends Goal {
     }
 
     @Override
+    public boolean requiresUpdateEveryTick() {
+        return true;
+    }
+
+    @Override
     public void start() {
-        if (this.unit.getVehicle() instanceof VehicleEntity vehicle
-                && !BoardVehicleGoal.hasAssignedVehicle(this.unit)) {
-            BoardVehicleGoal.assignVehicle(this.unit, vehicle, vehicle.getSeatIndex(this.unit));
+        if (this.unit.getVehicle() instanceof VehicleEntity vehicle) {
+            this.activeVehicle = vehicle;
+            this.activeSeat = vehicle.getSeatIndex(this.unit);
+            if (!BoardVehicleGoal.hasAssignedVehicle(this.unit)) {
+                BoardVehicleGoal.assignVehicle(this.unit, vehicle, this.activeSeat);
+            }
         }
+    }
+
+    private void clearWeaponTarget(VehicleEntity vehicle, int seat) {
+        if (seat == vehicle.getTurretControllerIndex()) {
+            vehicle.setAiTurretTargetUUID("");
+        } else if (!hasOtherActivePassengerGunner(vehicle)) {
+            vehicle.getEntityData().set(VehicleEntity.AI_PASSENGER_WEAPON_TARGET_UUID, "");
+        }
+    }
+
+    private boolean hasOtherActivePassengerGunner(VehicleEntity vehicle) {
+        int turretSeat = vehicle.getTurretControllerIndex();
+        for (Entity p : vehicle.getPassengers()) {
+            if (p == this.unit || !(p instanceof Mob other) || !other.isAlive()) continue;
+            int oSeat = vehicle.getSeatIndex(other);
+            if (oSeat <= 0 || oSeat == turretSeat) continue;
+            if (VehicleWeapons.controlsVehicleWeapon(other) && other.getTarget() != null && other.getTarget().isAlive()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
     public void stop() {
-        if (this.unit.getVehicle() instanceof VehicleEntity vehicle) {
-            int seat = vehicle.getSeatIndex(this.unit);
-            if (seat == vehicle.getTurretControllerIndex()) {
-                vehicle.setAiTurretTargetUUID("");
-            } else {
-                vehicle.getEntityData().set(VehicleEntity.AI_PASSENGER_WEAPON_TARGET_UUID, "");
+        VehicleEntity vehicle = this.unit.getVehicle() instanceof VehicleEntity v ? v : this.activeVehicle;
+        if (vehicle != null) {
+            int seat = this.unit.getVehicle() == vehicle ? vehicle.getSeatIndex(this.unit) : this.activeSeat;
+            if (seat >= 0) {
+                clearWeaponTarget(vehicle, seat);
             }
         }
+        this.activeVehicle = null;
+        this.activeSeat = -1;
         UnitCrewAdapter.setInCombat(this.unit, false);
     }
 
@@ -73,48 +109,53 @@ public class TurretGunnerGoal extends Goal {
         if (!(this.unit.getVehicle() instanceof VehicleEntity vehicle)) return;
         int seat = vehicle.getSeatIndex(this.unit);
         if (seat <= 0) return;
+        this.activeVehicle = vehicle;
+        this.activeSeat = seat;
 
-        // Driver takeover: only step up to seat 0 if seat 0 is empty AND either this is a
-        // helicopter, seat 0 also has weapons, or we are NOT occupying the dedicated cannon seat.
+        // Driver takeover: only step up to seat 0 if seat 0 is empty AND either this is an
+        // aircraft, seat 0 also has weapons, or we are NOT occupying the dedicated cannon seat.
         boolean seat0Empty = !VehicleWeapons.isSeatOccupied(vehicle, 0);
-        boolean shouldStayOnCannon = !HullClassifier.isHelicopterHull(vehicle)
+        boolean shouldStayOnCannon = !HullClassifier.isAirHull(vehicle)
                 && VehicleWeapons.isCannonSeat(vehicle, seat)
                 && !VehicleWeapons.seatHasWeapon(vehicle, 0);
-        if (seat0Empty && !shouldStayOnCannon && !isDriverOnNeedsBreak(vehicle)) {
-            boolean canDrive = HullClassifier.isHelicopterHull(vehicle)
-                    ? UnitCrewAdapter.canFlyHelicopters(this.unit)
-                    : UnitCrewAdapter.canUseVehicles(this.unit);
+        if (seat0Empty && !shouldStayOnCannon) {
+            boolean canDrive = HullClassifier.isAirplaneHull(vehicle)
+                    ? UnitCrewAdapter.canFlyAirplanes(this.unit)
+                    : (HullClassifier.isHelicopterHull(vehicle)
+                            ? UnitCrewAdapter.canFlyHelicopters(this.unit)
+                            : UnitCrewAdapter.canUseVehicles(this.unit));
             if (!canDrive) {
                 this.driverlessTicks = 0;
             } else {
                 this.driverlessTicks++;
                 if (this.driverlessTicks >= 20) {
                     this.driverlessTicks = 0;
+                    if (isDriverOnNeedsBreak(vehicle)) {
+                        return;
+                    }
                     if (vehicle.changeSeat(this.unit, 0)) {
                         BoardVehicleGoal.assignVehicle(this.unit, vehicle, 0);
-                    } else {
-                        this.unit.stopRiding();
-                        BoardVehicleGoal.assignVehicle(this.unit, vehicle, 0);
+                        return;
                     }
-                    return;
                 }
             }
         } else {
             this.driverlessTicks = 0;
         }
 
-        if (this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() == OrderType.CEASE_FIRE) {
+        boolean driverCeaseFire = vehicle.getFirstPassenger() instanceof PmcUnitEntity drv
+                && drv.getOrder() == OrderType.CEASE_FIRE;
+        if ((this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() == OrderType.CEASE_FIRE) || driverCeaseFire) {
             UnitCrewAdapter.setInCombat(this.unit, false);
-            if (seat == vehicle.getTurretControllerIndex()) {
-                vehicle.setAiTurretTargetUUID("");
-            } else {
-                vehicle.getEntityData().set(VehicleEntity.AI_PASSENGER_WEAPON_TARGET_UUID, "");
-            }
+            clearWeaponTarget(vehicle, seat);
             return;
         }
 
         HullClassifier.Role role = HullClassifier.roleOf(vehicle);
-        if (role == HullClassifier.Role.ARTILLERY) {
+        if (UltimaRatioCompat.isVlsSam(vehicle)) {
+            UltimaRatioCompat.syncVlsOwner(vehicle, this.unit);
+        }
+        if (role == HullClassifier.Role.ARTILLERY || UltimaRatioCompat.isTriomphant(vehicle)) {
             if (this.unit.getTarget() != null) {
                 this.unit.setTarget(null);
             }
@@ -124,6 +165,7 @@ public class TurretGunnerGoal extends Goal {
             Vec3 missionPos = MortarSupport.getActiveFireMission(this.unit);
             if (missionPos == null) {
                 UnitCrewAdapter.setInCombat(this.unit, false);
+                alignGunnerWithCaesarBarrel(vehicle, this.unit);
                 return;
             }
             double minArtyRange = VehicleWeapons.computeArtilleryMinRange(vehicle);
@@ -132,10 +174,38 @@ public class TurretGunnerGoal extends Goal {
             if (missionDistSq < minArtyRange * minArtyRange
                     || missionDistSq > maxArtyRange * maxArtyRange) {
                 UnitCrewAdapter.setInCombat(this.unit, false);
+                alignGunnerWithCaesarBarrel(vehicle, this.unit);
+                return;
+            }
+            if (UltimaRatioCompat.isCaesar(vehicle)
+                    && (UltimaRatioCompat.isCaesarPacking(vehicle)
+                    || VehicleWeapons.needsHullFacingForArtillery(vehicle, missionPos))) {
+                UnitCrewAdapter.setInCombat(this.unit, true);
+                alignGunnerWithCaesarBarrel(vehicle, this.unit);
                 return;
             }
             UnitCrewAdapter.setInCombat(this.unit, true);
             VehicleWeapons.aimAndFireArtilleryMission(vehicle, this.unit, missionPos);
+            return;
+        }
+
+        if (role == HullClassifier.Role.PLANE_GUNSHIP) {
+            Entity gunTarget = resolveTarget(vehicle);
+            Vec3 missionPos = MortarSupport.snapMissionAutoYIfLoaded(this.unit);
+            if (gunTarget == null && missionPos == null) {
+                UnitCrewAdapter.setInCombat(this.unit, false);
+                return;
+            }
+            UnitCrewAdapter.setInCombat(this.unit, true);
+            if (gunTarget != null) {
+                Entity aimTarget = gunTarget.getVehicle() != null ? gunTarget.getVehicle() : gunTarget;
+                VehicleWeapons.tryAiFireAc130Gunner(vehicle, this.unit,
+                        aimTarget.getBoundingBox().getCenter(), aimTarget.getDeltaMovement(), aimTarget.getUUID());
+            } else {
+                if (VehicleWeapons.tryAiFireAc130Gunner(vehicle, this.unit, missionPos, Vec3.ZERO, null)) {
+                    MortarSupport.consumeFireMissionRound(this.unit);
+                }
+            }
             return;
         }
 
@@ -144,36 +214,34 @@ public class TurretGunnerGoal extends Goal {
                 : resolveTarget(vehicle);
         if (target == null) {
             UnitCrewAdapter.setInCombat(this.unit, false);
-            if (seat == vehicle.getTurretControllerIndex()) {
-                vehicle.setAiTurretTargetUUID("");
-            } else {
-                vehicle.getEntityData().set(VehicleEntity.AI_PASSENGER_WEAPON_TARGET_UUID, "");
-            }
+            clearWeaponTarget(vehicle, seat);
             return;
         }
 
         UnitCrewAdapter.setInCombat(this.unit, true);
         Entity aimTarget = target.getVehicle() != null ? target.getVehicle() : target;
-        if (seat == vehicle.getTurretControllerIndex()) {
-            vehicle.setAiTurretTargetUUID(aimTarget.getStringUUID());
-        } else {
-            vehicle.getEntityData().set(VehicleEntity.AI_PASSENGER_WEAPON_TARGET_UUID, aimTarget.getStringUUID());
+        if (!UltimaRatioCompat.isVlsSam(vehicle)) {
+            if (seat == vehicle.getTurretControllerIndex()) {
+                vehicle.setAiTurretTargetUUID(aimTarget.getStringUUID());
+            } else {
+                vehicle.getEntityData().set(VehicleEntity.AI_PASSENGER_WEAPON_TARGET_UUID, aimTarget.getStringUUID());
+            }
         }
         this.unit.getLookControl().setLookAt(aimTarget, 30.0F, 30.0F);
 
         int slotRole = VehicleWeapons.selectWeaponForEntity(vehicle, seat, target, this.unit);
         if (slotRole == VehicleWeapons.UNCLASSIFIED) return;
 
-        double coneDeg = slotRole == VehicleWeapons.WEAPON_SPECIAL ? 12.0D : 9.0D;
+        double coneDeg = slotRole == VehicleWeapons.WEAPON_SPECIAL ? 16.0D : 9.0D;
         VehicleWeapons.tryAiFireAtEntity(vehicle, this.unit, target, coneDeg);
     }
 
     @Nullable
     private Entity resolveAirTarget(VehicleEntity vehicle) {
-        if (this.scanCooldown > 0 && VehicleWeapons.isValidAirDefenseTarget(this.unit, this.cachedAirTarget)
-                && VehicleWeapons.isAirEntity(this.cachedAirTarget)) {
-            this.scanCooldown--;
-            return this.cachedAirTarget;
+        Entity des = com.poseidon.sem_classsystem.compat.sbw.VehicleCrewCoordinator.resolveDesignatedTargetEntity(vehicle, this.unit);
+        if (des != null && VehicleWeapons.isValidAirDefenseTarget(this.unit, des)) {
+            this.cachedAirTarget = des;
+            return des;
         }
         if (this.scanCooldown > 0) {
             this.scanCooldown--;
@@ -182,7 +250,7 @@ public class TurretGunnerGoal extends Goal {
         }
         this.scanCooldown = 10;
         this.cachedAirTarget = VehicleWeapons.resolveAirDefenseTarget(
-                vehicle, this.unit, ClassSystemConfig.sbwAaRange(), this.cachedAirTarget);
+                vehicle, this.unit, VehicleWeapons.computeAaEngageRange(vehicle), this.cachedAirTarget);
         return this.cachedAirTarget;
     }
 
@@ -200,54 +268,36 @@ public class TurretGunnerGoal extends Goal {
     }
 
     @Nullable
-    private LivingEntity resolveTarget(VehicleEntity vehicle) {
-        if (this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() == OrderType.ATTACK_THAT_TARGET) {
-            int designatedId = pmc.getAttackTargetId();
-            if (designatedId >= 0 && vehicle.level().getEntity(designatedId) instanceof LivingEntity des
-                    && UnitCrewAdapter.isValidTarget(this.unit, des)) {
-                this.unit.setTarget(des);
-                return des;
-            }
-        }
-        HullClassifier.Role role = HullClassifier.roleOf(vehicle);
-        double range = switch (role) {
-            case SPAA -> ClassSystemConfig.sbwAaRange();
-            case ARTILLERY -> VehicleWeapons.computeArtilleryMaxRange(vehicle);
-            default -> ClassSystemConfig.sbwAtEngageRange();
-        };
-        double rangeSq = range * range;
-        LivingEntity current = this.unit.getTarget();
-        if (UnitCrewAdapter.isValidTarget(this.unit, current) && vehicle.distanceToSqr(current) <= rangeSq) {
-            return current;
-        }
-        if (current != null) {
-            this.unit.setTarget(null);
-        }
-        if (this.scanCooldown > 0) {
-            this.scanCooldown--;
-            return null;
-        }
-        this.scanCooldown = 10;
-
-        AABB box = vehicle.getBoundingBox().inflate(range, 64.0D, range);
-        List<LivingEntity> candidates = vehicle.level().getEntitiesOfClass(
-                LivingEntity.class, box, e -> UnitCrewAdapter.isAutoTargetableEnemy(this.unit, e));
-
-        LivingEntity best = null;
-        double bestDistSq = Double.MAX_VALUE;
-        for (LivingEntity cand : candidates) {
-            double dSq = vehicle.distanceToSqr(cand);
-            if (VehicleWeapons.isArmoredTarget(cand)) {
-                dSq *= 0.70D;
-            }
-            if (dSq < bestDistSq) {
-                bestDistSq = dSq;
-                best = cand;
-            }
-        }
+    private Entity resolveTarget(VehicleEntity vehicle) {
+        double range = HullClassifier.isAirplaneHull(vehicle)
+                ? ClassSystemConfig.sbwPlaneEngageRange()
+                : (HullClassifier.isHelicopterHull(vehicle)
+                        ? ClassSystemConfig.sbwHeliEngageRange()
+                        : ClassSystemConfig.sbwAtEngageRange());
+        int seat = vehicle.getSeatIndex(this.unit);
+        LivingEntity best = com.poseidon.sem_classsystem.compat.sbw.VehicleCrewCoordinator.resolveGunnerTarget(
+                vehicle, this.unit, seat, range, false);
         if (best != null) {
-            this.unit.setTarget(best);
+            if (this.unit.getTarget() != best) {
+                this.unit.setTarget(best);
+            }
+            return best;
         }
-        return best;
+        return com.poseidon.sem_classsystem.compat.sbw.VehicleCrewCoordinator.resolveDesignatedTargetEntity(
+                vehicle, this.unit);
+    }
+
+    // Prevents CaesarEntity.gunnerWantsToAim() (>2 deg view delta from barrel) from re-triggering
+    // stabilization while the truck is idle, packing, driving, or rotating its hull toward a target.
+    private static void alignGunnerWithCaesarBarrel(VehicleEntity vehicle, Mob gunner) {
+        if (!UltimaRatioCompat.isCaesar(vehicle)) return;
+        Vec3 dir = vehicle.getShootVec("Main", 1.0F);
+        if (dir == null || dir.lengthSqr() < 1.0E-6D) return;
+        Vec3 n = dir.normalize();
+        float yaw = (float) (net.minecraft.util.Mth.atan2(-n.x, n.z) * (180.0D / Math.PI));
+        float pitch = (float) -(net.minecraft.util.Mth.atan2(n.y, Math.hypot(n.x, n.z)) * (180.0D / Math.PI));
+        gunner.setYRot(yaw);
+        gunner.setYHeadRot(yaw);
+        gunner.setXRot(pitch);
     }
 }

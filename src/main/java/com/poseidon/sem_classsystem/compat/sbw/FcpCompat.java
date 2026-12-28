@@ -106,9 +106,16 @@ public final class FcpCompat {
 
     @Nullable
     public static SimpleContainer getHold(@Nullable Entity hull) {
-        if (!hasHold(hull) || mhGetVehicleInv == null) return null;
+        if (!isFcp(hull)) return null;
+        resolve();
+        if (vehicleInventoryClass == null || !vehicleInventoryClass.isInstance(hull)
+                || mhHasVehicleInv == null || mhGetVehicleInv == null) {
+            return null;
+        }
         try {
-            return (SimpleContainer) mhGetVehicleInv.invoke(hull);
+            return (boolean) mhHasVehicleInv.invoke(hull)
+                    ? (SimpleContainer) mhGetVehicleInv.invoke(hull)
+                    : null;
         } catch (Throwable ignored) {
             return null;
         }
@@ -128,34 +135,41 @@ public final class FcpCompat {
         if (handlesResolved) return;
         synchronized (FcpCompat.class) {
             if (handlesResolved) return;
+            MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+            Class<?> sbwVeh = null;
             try {
-                MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-                Class<?> sbwVeh = Class.forName("com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity");
-                Class<?> engCtrl = Class.forName("frontline.combat.fcp.entity.vehicle.engine.EngineControl");
-                engineControlledClass = Class.forName("frontline.combat.fcp.entity.vehicle.engine.EngineControlled");
-                vehicleInventoryClass = Class.forName("frontline.combat.fcp.entity.vehicle.VehicleInventory");
-                Class<?> rearm = Class.forName("frontline.combat.fcp.balance.VehicleRearm");
-
-                try {
-                    engineRunningState = engCtrl.getField("RUNNING").getInt(null);
-                } catch (Throwable ignored) {
-                    engineRunningState = 2;
-                }
-                mhBlocksInput = lookup.findStatic(engCtrl, "blocksInput",
-                        MethodType.methodType(boolean.class, sbwVeh));
-                mhHoldStart = lookup.findStatic(engCtrl, "holdStart",
-                        MethodType.methodType(void.class, sbwVeh));
-                mhAppliesTo = lookup.findStatic(engCtrl, "appliesTo",
-                        MethodType.methodType(boolean.class, sbwVeh));
-                mhSetEngineState = lookup.findVirtual(engineControlledClass, "fcp$setEngineState",
-                        MethodType.methodType(void.class, int.class));
-                mhHasVehicleInv = lookup.findVirtual(vehicleInventoryClass, "hasVehicleInventory",
-                        MethodType.methodType(boolean.class));
-                mhGetVehicleInv = lookup.findVirtual(vehicleInventoryClass, "getVehicleInventory",
-                        MethodType.methodType(SimpleContainer.class));
-                mhFillCombatLoad = lookup.findStatic(rearm, "fillCombatLoad",
-                        MethodType.methodType(void.class, sbwVeh));
+                sbwVeh = Class.forName("com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity");
             } catch (Throwable ignored) {
+            }
+            if (sbwVeh != null) {
+                try {
+                    Class<?> engCtrl = Class.forName("frontline.combat.fcp.entity.vehicle.engine.EngineControl");
+                    try { engineRunningState = engCtrl.getField("RUNNING").getInt(null); } catch (Throwable ignored) { engineRunningState = 2; }
+                    try { mhBlocksInput = lookup.findStatic(engCtrl, "blocksInput", MethodType.methodType(boolean.class, sbwVeh)); } catch (Throwable ignored) {}
+                    try { mhHoldStart = lookup.findStatic(engCtrl, "holdStart", MethodType.methodType(void.class, sbwVeh)); } catch (Throwable ignored) {}
+                    try { mhAppliesTo = lookup.findStatic(engCtrl, "appliesTo", MethodType.methodType(boolean.class, sbwVeh)); } catch (Throwable ignored) {}
+                } catch (Throwable ignored) {
+                }
+                try {
+                    engineControlledClass = Class.forName("frontline.combat.fcp.entity.vehicle.engine.EngineControlled");
+                    mhSetEngineState = lookup.findVirtual(engineControlledClass, "fcp$setEngineState",
+                            MethodType.methodType(void.class, int.class));
+                } catch (Throwable ignored) {
+                }
+                try {
+                    vehicleInventoryClass = Class.forName("frontline.combat.fcp.entity.vehicle.VehicleInventory");
+                    mhHasVehicleInv = lookup.findVirtual(vehicleInventoryClass, "hasVehicleInventory",
+                            MethodType.methodType(boolean.class));
+                    mhGetVehicleInv = lookup.findVirtual(vehicleInventoryClass, "getVehicleInventory",
+                            MethodType.methodType(SimpleContainer.class));
+                } catch (Throwable ignored) {
+                }
+                try {
+                    Class<?> rearm = Class.forName("frontline.combat.fcp.balance.VehicleRearm");
+                    mhFillCombatLoad = lookup.findStatic(rearm, "fillCombatLoad",
+                            MethodType.methodType(void.class, sbwVeh));
+                } catch (Throwable ignored) {
+                }
             }
             handlesResolved = true;
         }

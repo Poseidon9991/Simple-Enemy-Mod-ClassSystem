@@ -126,15 +126,16 @@ public class VdfUnitModel extends HierarchicalModel<VdfUnitEntity> {
         }
 
         // Tail pass - the same polish MixinUnitModelCrouch + MixinUnitMeleeWeaponPose
-        // layer on the SEM models. Skipped while the hurt/death clips own the rig.
-        if (!entity.isAlive()
-                || entity.hurtAnimationState.isStarted()
-                || entity.deathAnimationState.isStarted()) {
+        // layer on the SEM models. Mounted units always keep their seated pose even on hit.
+        if (!entity.isAlive() || entity.deathAnimationState.isStarted()) {
             return;
         }
         if (UnitCrewPresentation.isMountedInVehicle(entity)) {
             UnitProceduralPoses.applyVehicleSeatPose(this.unit, this.head, this.body,
                     this.rightArm, this.leftArm, this.rightLeg, this.leftLeg, ageInTicks);
+            return;
+        }
+        if (entity.hurtAnimationState.isStarted()) {
             return;
         }
         if (UnitCrewPresentation.isManningOrLoadingMortar(entity)) {

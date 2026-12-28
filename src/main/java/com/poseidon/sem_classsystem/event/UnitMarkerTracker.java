@@ -30,8 +30,12 @@ import net.minecraft.world.item.PotionItem;
 import net.minecraft.world.item.alchemy.PotionUtils;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraftforge.common.capabilities.ForgeCapabilities;
+import net.minecraftforge.event.OnDatapackSyncEvent;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.server.ServerStartedEvent;
+import net.minecraftforge.event.server.ServerStoppingEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.items.IItemHandler;
@@ -98,8 +102,8 @@ public final class UnitMarkerTracker {
             if (com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()) {
                 List<com.poseidon.sem_classsystem.map.VehicleMarker> vMarkers = com.poseidon.sem_classsystem.compat.sbw.SbwCompat
                         .collectVehicleMarkers(level, player, radars, reconDrones);
-                List<net.minecraft.core.BlockPos> depots = com.poseidon.sem_classsystem.world.DepotSavedData
-                        .get(level).allAccessibleIn(level, player.getUUID());
+                List<com.poseidon.sem_classsystem.map.DepotPadMarker> depots = com.poseidon.sem_classsystem.compat.sbw.SbwCompat
+                        .collectDepotPadMarkers(level, player);
                 int vehHash = 31 * (31 * vMarkers.hashCode() + depots.hashCode()) + dim.hashCode();
                 Integer prevVehHash = LAST_VEHICLES_HASH.put(player.getUUID(), vehHash);
                 if (prevVehHash == null || prevVehHash != vehHash) {
@@ -125,17 +129,18 @@ public final class UnitMarkerTracker {
                         new PacketSyncClaims(dim, entries));
             }
 
-            // Casualty board for the tablet INTEL app - newest 12 lines.
+            // Casualty board + live tactical alerts for Tablet INTEL & Radio.
             List<String> kas = UnitEventLog.get(event.getServer().overworld())
                     .casualties(player.getUUID());
-            if (!kas.isEmpty()) {
-                List<String> tail = kas.subList(Math.max(0, kas.size() - 12), kas.size());
-                int intelHash = tail.hashCode();
+            List<String> tail = kas.isEmpty() ? List.of() : kas.subList(Math.max(0, kas.size() - 12), kas.size());
+            List<String> alerts = com.poseidon.sem_classsystem.world.AlertFeed.snapshot(player.getUUID());
+            if (!tail.isEmpty() || !alerts.isEmpty()) {
+                int intelHash = 31 * tail.hashCode() + alerts.hashCode();
                 Integer prevIntelHash = LAST_INTEL_HASH.put(player.getUUID(), intelHash);
                 if (prevIntelHash == null || prevIntelHash != intelHash) {
                     SemcsNetwork.CHANNEL.send(
                             PacketDistributor.PLAYER.with(() -> player),
-                            new com.poseidon.sem_classsystem.network.PacketSyncIntel(tail));
+                            new com.poseidon.sem_classsystem.network.PacketSyncIntel(tail, alerts));
                 }
             }
         }
@@ -156,6 +161,30 @@ public final class UnitMarkerTracker {
         LAST_CLAIMS_HASH.remove(event.getEntity().getUUID());
         LAST_INTEL_HASH.remove(event.getEntity().getUUID());
         LAST_VEHICLES_HASH.remove(event.getEntity().getUUID());
+        com.poseidon.sem_classsystem.world.AlertFeed.removePlayer(event.getEntity().getUUID());
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGH)
+    public static void onDatapackSync(OnDatapackSyncEvent event) {
+        if (com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()) {
+            com.poseidon.sem_classsystem.compat.sbw.SbwCompat.patchVehicleData();
+        }
+    }
+
+    @SubscribeEvent
+    public static void onServerStarted(ServerStartedEvent event) {
+        if (com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()) {
+            com.poseidon.sem_classsystem.compat.sbw.SbwCompat.patchVehicleData();
+        }
+    }
+
+    @SubscribeEvent
+    public static void onServerStopping(ServerStoppingEvent event) {
+        LAST_CLAIMS_HASH.clear();
+        LAST_INTEL_HASH.clear();
+        LAST_VEHICLES_HASH.clear();
+        com.poseidon.sem_classsystem.world.AlertFeed.clearAll();
+        com.poseidon.sem_classsystem.compat.sbw.SbwCompat.onServerStopping();
     }
 
     // Every classifiable unit (plus VDF militia) in the level - the shared,

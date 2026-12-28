@@ -4,6 +4,7 @@ import com.atsuishio.superbwarfare.data.gun.Ammo;
 import com.atsuishio.superbwarfare.data.gun.AmmoConsumer;
 import com.atsuishio.superbwarfare.data.gun.GunData;
 import com.atsuishio.superbwarfare.data.gun.GunProp;
+import com.atsuishio.superbwarfare.data.vehicle.subdata.VehicleType;
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
 import com.atsuishio.superbwarfare.item.gun.GunItem;
 import com.atsuishio.superbwarfare.item.gun.launcher.IglaItem;
@@ -22,11 +23,14 @@ import net.minecraft.world.entity.Mob;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.items.IItemHandler;
+import net.minecraftforge.items.IItemHandlerModifiable;
 import net.minecraftforge.registries.ForgeRegistries;
 
 import javax.annotation.Nullable;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 // Superb Warfare handheld weapon classification, smart AT/AA swap, real inventory
 // ammo check, and explosive splash safety for SEM + VDF units.
@@ -42,16 +46,20 @@ public final class SbwWeaponSupport {
 
     private static final double MIN_AT_SAFE_DIST_SQ = 7.0D * 7.0D;
     private static final double ALLY_SPLASH_RADIUS = 5.0D;
+    private static final Map<Item, Boolean> USABLE_ITEM_CACHE = new ConcurrentHashMap<>();
 
     private SbwWeaponSupport() {}
 
     public static boolean isUsableSbwGun(@Nullable Item item) {
-        if (!(item instanceof GunItem)) return false;
-        if (item instanceof RepairToolItem || item instanceof BocekItem || item instanceof TaserItem) {
-            return false;
-        }
-        ResourceLocation id = ForgeRegistries.ITEMS.getKey(item);
-        return id != null && !EXCLUDED_IDS.contains(id.toString());
+        if (item == null) return false;
+        return USABLE_ITEM_CACHE.computeIfAbsent(item, it -> {
+            if (!(it instanceof GunItem)) return false;
+            if (it instanceof RepairToolItem || it instanceof BocekItem || it instanceof TaserItem) {
+                return false;
+            }
+            ResourceLocation id = ForgeRegistries.ITEMS.getKey(it);
+            return id != null && !EXCLUDED_IDS.contains(id.toString());
+        });
     }
 
     @Nullable
@@ -94,8 +102,14 @@ public final class SbwWeaponSupport {
 
     public static boolean isAirTarget(LivingEntity target) {
         Entity root = target.getVehicle() != null ? target.getVehicle() : target;
-        if (root instanceof VehicleEntity veh && !HullClassifier.isGroundHull(veh)) {
-            return true;
+        if (root instanceof VehicleEntity veh) {
+            VehicleType vt = veh.getVehicleType();
+            if (HullClassifier.isHelicopterHull(veh)
+                    || vt == VehicleType.AIRPLANE
+                    || vt == VehicleType.DRONE) {
+                return true;
+            }
+            return false;
         }
         if (TanyaFlightEvents.isFlying(target)) {
             return true;
@@ -156,7 +170,9 @@ public final class SbwWeaponSupport {
         if (!wantAa && !wantAt && (heldCls == null || (heldCls != SbwClass.AT && heldCls != SbwClass.AA))) return;
 
         int desiredSlot = -1;
-        for (int i = 0; i < inv.getSlots(); i++) {
+        // Skip slot 0 (mainhand), slot 1 (offhand), and slots 2..5 (armor) on 18-slot PMC inventories.
+        int startSlot = inv.getSlots() >= 18 ? 6 : 1;
+        for (int i = startSlot; i < inv.getSlots(); i++) {
             ItemStack s = inv.getStackInSlot(i);
             if (s.isEmpty()) continue;
             GunData gd = usableGun(s);
@@ -180,15 +196,31 @@ public final class SbwWeaponSupport {
             }
         }
 
-        if (desiredSlot > 0) {
-            ItemStack picked = inv.extractItem(desiredSlot, 1, false);
-            if (!picked.isEmpty()) {
-                ItemStack prev = inv.extractItem(0, 1, false);
-                inv.insertItem(0, picked, false);
-                if (!prev.isEmpty()) {
-                    inv.insertItem(desiredSlot, prev, false);
+        if (desiredSlot >= startSlot) {
+            if (inv instanceof IItemHandlerModifiable mod) {
+                ItemStack picked = mod.getStackInSlot(desiredSlot).copy();
+                ItemStack prev = mod.getStackInSlot(0).copy();
+                mod.setStackInSlot(0, picked);
+                mod.setStackInSlot(desiredSlot, prev);
+                unit.setItemInHand(InteractionHand.MAIN_HAND, mod.getStackInSlot(0));
+            } else {
+                ItemStack picked = inv.extractItem(desiredSlot, 1, false);
+                if (!picked.isEmpty()) {
+                    ItemStack prev = inv.extractItem(0, 1, false);
+                    ItemStack rem0 = inv.insertItem(0, picked, false);
+                    if (!rem0.isEmpty()) {
+                        inv.insertItem(desiredSlot, rem0, false);
+                        if (!prev.isEmpty()) inv.insertItem(0, prev, false);
+                        return;
+                    }
+                    if (!prev.isEmpty()) {
+                        ItemStack remPrev = inv.insertItem(desiredSlot, prev, false);
+                        if (!remPrev.isEmpty()) {
+                            unit.spawnAtLocation(remPrev);
+                        }
+                    }
+                    unit.setItemInHand(InteractionHand.MAIN_HAND, inv.getStackInSlot(0));
                 }
-                unit.setItemInHand(InteractionHand.MAIN_HAND, inv.getStackInSlot(0));
             }
         }
     }

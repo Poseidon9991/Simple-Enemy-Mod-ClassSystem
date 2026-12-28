@@ -5,6 +5,7 @@ import com.atsuishio.superbwarfare.data.vehicle.VehicleData;
 import com.atsuishio.superbwarfare.data.vehicle.subdata.EngineType;
 import com.atsuishio.superbwarfare.data.vehicle.subdata.VehicleType;
 import com.atsuishio.superbwarfare.entity.vehicle.MortarEntity;
+import com.atsuishio.superbwarfare.entity.vehicle.SodayoPickUpRocketEntity;
 import com.atsuishio.superbwarfare.entity.vehicle.Type63Entity;
 import com.atsuishio.superbwarfare.entity.vehicle.base.ArtilleryEntity;
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
@@ -28,6 +29,7 @@ public final class HullClassifier {
     private static final Map<EntityType<?>, Boolean> ARTY_KEY_CACHE = new ConcurrentHashMap<>();
     private static final Map<EntityType<?>, Boolean> AA_KEY_CACHE = new ConcurrentHashMap<>();
     private static final Map<EntityType<?>, Boolean> TRANSPORT_HELI_CACHE = new ConcurrentHashMap<>();
+    private static final Map<EntityType<?>, Role> OVERRIDE_BY_TYPE = new ConcurrentHashMap<>();
     private static volatile Map<String, Role> WORLD_ROLE_OVERRIDES = Map.of();
     @Nullable
     private static volatile List<VehicleCatalogEntry> CATALOG_CACHE;
@@ -41,6 +43,11 @@ public final class HullClassifier {
         EMPLACEMENT,
         ATTACK_HELI,
         TRANSPORT_HELI,
+        PLANE_ATTACK,
+        PLANE_FIGHTER,
+        PLANE_GUNSHIP,
+        PLANE_TRANSPORT,
+        SHIP,
         NON_GROUND
     }
 
@@ -52,6 +59,24 @@ public final class HullClassifier {
 
     public static boolean isType63(@Nullable Entity entity) {
         return entity instanceof Type63Entity;
+    }
+
+    public static boolean isSodayoRocket(@Nullable Entity entity) {
+        return entity instanceof SodayoPickUpRocketEntity;
+    }
+
+    public static boolean isMlrs(@Nullable Entity entity) {
+        if (!(entity instanceof VehicleEntity vehicle)) return false;
+        if (entity instanceof SodayoPickUpRocketEntity || entity instanceof Type63Entity) return true;
+        ResourceLocation key = ForgeRegistries.ENTITY_TYPES.getKey(vehicle.getType());
+        if (key == null) return false;
+        String path = key.getPath().toLowerCase(Locale.ROOT);
+        return path.contains("grad") || path.contains("bm21") || path.contains("bm_21")
+                || path.contains("bm30") || path.contains("bm_30") || path.contains("mlrs")
+                || path.contains("himars") || path.contains("m270") || path.contains("katyusha")
+                || path.contains("tos1") || path.contains("tos_1") || path.contains("smerch")
+                || path.contains("uragan") || path.contains("pick_up_rocket")
+                || path.contains("type63") || path.contains("type_63");
     }
 
     private static EngineType engineType(VehicleEntity vehicle) {
@@ -90,8 +115,77 @@ public final class HullClassifier {
                 && vehicle.getVehicleType() == VehicleType.HELICOPTER;
     }
 
+    public static boolean isAirplaneHull(@Nullable Entity entity) {
+        if (!(entity instanceof VehicleEntity vehicle) || isMortar(entity) || isType63(entity)) return false;
+        EngineType eng = engineType(vehicle);
+        if (eng == EngineType.AIRCRAFT || eng == EngineType.TOM6) return true;
+        return eng != EngineType.HELICOPTER && eng != EngineType.SHIP
+                && vehicle.getVehicleType() == VehicleType.AIRPLANE;
+    }
+
+    public static boolean isShipHull(@Nullable Entity entity) {
+        if (!(entity instanceof VehicleEntity vehicle) || isMortar(entity) || isType63(entity)) return false;
+        EngineType eng = engineType(vehicle);
+        if (eng == EngineType.SHIP) return true;
+        return eng != EngineType.AIRCRAFT && eng != EngineType.HELICOPTER && eng != EngineType.TOM6
+                && vehicle.getVehicleType() == VehicleType.BOAT;
+    }
+
+    public static boolean isAirHull(@Nullable Entity entity) {
+        return isHelicopterHull(entity) || isAirplaneHull(entity);
+    }
+
     public static boolean isBoardableVehicle(@Nullable Entity entity) {
-        return isGroundHull(entity) || isHelicopterHull(entity);
+        return isGroundHull(entity) || isHelicopterHull(entity) || isAirplaneHull(entity) || isShipHull(entity);
+    }
+
+    public static boolean isPlaneRole(Role role) {
+        return role == Role.PLANE_ATTACK || role == Role.PLANE_FIGHTER
+                || role == Role.PLANE_GUNSHIP || role == Role.PLANE_TRANSPORT;
+    }
+
+    private static Role classifyPlanePath(String path, @Nullable VehicleEntity vehicle) {
+        if (path.contains("ac130") || path.contains("ac_130") || path.contains("gunship") || path.contains("spooky")) {
+            return Role.PLANE_GUNSHIP;
+        }
+        if (path.contains("a400") || path.contains("c130") || path.contains("c_130")
+                || path.contains("c17") || path.contains("il76") || path.contains("an12")
+                || path.contains("y20") || path.contains("transport") || path.contains("cargo")) {
+            return Role.PLANE_TRANSPORT;
+        }
+        if (vehicle != null) {
+            int armedPassengerSeats = 0;
+            int maxP = vehicle.getMaxPassengers();
+            for (int s = 1; s < maxP; s++) {
+                if (VehicleWeapons.seatHasWeapon(vehicle, s)) armedPassengerSeats++;
+            }
+            if (armedPassengerSeats >= 2 && !VehicleWeapons.seatHasWeapon(vehicle, 0)) {
+                return Role.PLANE_GUNSHIP;
+            }
+            if (!VehicleWeapons.seatHasWeapon(vehicle, 0) && armedPassengerSeats == 0 && maxP >= 3) {
+                return Role.PLANE_TRANSPORT;
+            }
+        }
+        if (path.contains("j16") || path.contains("j_16") || path.contains("j20") || path.contains("j_20")
+                || path.contains("j10") || path.contains("j_10") || path.contains("j11") || path.contains("j_11")
+                || path.contains("jf17") || path.contains("jf_17")
+                || path.contains("f14") || path.contains("f_14") || path.contains("f15") || path.contains("f_15")
+                || path.contains("f16") || path.contains("f_16") || path.contains("f18") || path.contains("f_18")
+                || path.contains("f22") || path.contains("f_22") || path.contains("f35") || path.contains("f_35")
+                || path.contains("f_4") || path.contains("phantom") || path.contains("hornet")
+                || path.contains("viper") || path.contains("raptor") || path.contains("flanker")
+                || path.contains("fulcrum") || path.contains("su27") || path.contains("su_27")
+                || path.contains("su30") || path.contains("su_30") || path.contains("su35") || path.contains("su_35")
+                || path.contains("su57") || path.contains("su_57") || path.contains("mig")
+                || path.contains("mirage") || path.contains("rafale") || path.contains("eurofighter")
+                || path.contains("typhoon") || path.contains("gripen") || path.contains("tornado")
+                || path.contains("draken") || path.contains("viggen") || path.contains("spitfire")
+                || path.contains("bf109") || path.contains("bf_109") || path.contains("fw190") || path.contains("fw_190")
+                || path.contains("p51") || path.contains("p_51") || path.contains("a6m")
+                || path.contains("fighter")) {
+            return Role.PLANE_FIGHTER;
+        }
+        return Role.PLANE_ATTACK;
     }
 
     public static boolean isTransportHelicopter(VehicleEntity vehicle) {
@@ -116,13 +210,27 @@ public final class HullClassifier {
 
     public static void setWorldRoleOverrides(Map<String, Role> overrides) {
         WORLD_ROLE_OVERRIDES = overrides == null || overrides.isEmpty() ? Map.of() : Map.copyOf(overrides);
+        OVERRIDE_BY_TYPE.clear();
+        CATALOG_CACHE = null;
+    }
+
+    public static void clearWorldState() {
+        WORLD_ROLE_OVERRIDES = Map.of();
+        OVERRIDE_BY_TYPE.clear();
+        CATALOG_CACHE = null;
     }
 
     @Nullable
     public static Role overrideOf(Entity vehicle) {
-        if (WORLD_ROLE_OVERRIDES.isEmpty()) return null;
-        ResourceLocation key = ForgeRegistries.ENTITY_TYPES.getKey(vehicle.getType());
-        return key != null ? WORLD_ROLE_OVERRIDES.get(key.toString()) : null;
+        Map<String, Role> map = WORLD_ROLE_OVERRIDES;
+        if (map.isEmpty()) return null;
+        EntityType<?> type = vehicle.getType();
+        Role cached = OVERRIDE_BY_TYPE.get(type);
+        if (cached != null) return cached == Role.NON_GROUND ? null : cached;
+        ResourceLocation key = ForgeRegistries.ENTITY_TYPES.getKey(type);
+        Role found = key != null ? map.get(key.toString()) : null;
+        OVERRIDE_BY_TYPE.put(type, found != null ? found : Role.NON_GROUND);
+        return found;
     }
 
     public static boolean isTracked(VehicleEntity vehicle) {
@@ -145,7 +253,10 @@ public final class HullClassifier {
     public static boolean isAirDefense(VehicleEntity vehicle) {
         Role ov = overrideOf(vehicle);
         if (ov != null) return ov == Role.SPAA;
-        return vehicle.getVehicleType() == VehicleType.AA || looksLikeAirDefenseKey(vehicle);
+        return vehicle.getVehicleType() == VehicleType.AA
+                || UltimaRatioCompat.isVlsSam(vehicle)
+                || UltimaRatioCompat.isRadarVehicle(vehicle)
+                || looksLikeAirDefenseKey(vehicle);
     }
 
     public static Role roleOf(VehicleEntity vehicle) {
@@ -154,28 +265,36 @@ public final class HullClassifier {
             if (ov == Role.TRANSPORT_HELI || ov == Role.ATTACK_HELI) return ov;
             return isTransportHelicopter(vehicle) ? Role.TRANSPORT_HELI : Role.ATTACK_HELI;
         }
+        if (isAirplaneHull(vehicle)) {
+            if (ov != null && isPlaneRole(ov)) return ov;
+            ResourceLocation key = ForgeRegistries.ENTITY_TYPES.getKey(vehicle.getType());
+            String path = key != null ? key.getPath().toLowerCase(Locale.ROOT) : "";
+            return classifyPlanePath(path, vehicle);
+        }
+        if (isShipHull(vehicle)) {
+            return Role.SHIP;
+        }
         if (!isGroundHull(vehicle)) return Role.NON_GROUND;
         if (ov == Role.TANK || ov == Role.IFV_APC || ov == Role.SPAA
                 || ov == Role.CAR || ov == Role.ARTILLERY) {
             return ov;
         }
-        if (isType63(vehicle) || vehicle instanceof ArtilleryEntity || looksLikeArtilleryKey(vehicle)) {
-            return Role.ARTILLERY;
-        }
         VehicleType vt = vehicle.getVehicleType();
-        if (vt == VehicleType.ARTILLERY) {
-            return Role.ARTILLERY;
-        }
-        if (vt == VehicleType.AA || (!isEmplacement(vehicle) && looksLikeAirDefenseKey(vehicle))) {
+        // Check air-defense BEFORE ArtilleryEntity because UR Mamba / VL MICA extend SpArtilleryEntity.
+        if (vt == VehicleType.AA
+                || UltimaRatioCompat.isVlsSam(vehicle)
+                || UltimaRatioCompat.isRadarVehicle(vehicle)
+                || (!isEmplacement(vehicle) && looksLikeAirDefenseKey(vehicle))) {
             return Role.SPAA;
+        }
+        if (vehicle instanceof ArtilleryEntity || looksLikeArtilleryKey(vehicle) || vt == VehicleType.ARTILLERY) {
+            return Role.ARTILLERY;
         }
         if (isEmplacement(vehicle)) return Role.EMPLACEMENT;
         return switch (vt) {
             case TANK -> Role.TANK;
             case APC -> Role.IFV_APC;
-            case AA -> Role.SPAA;
             case CAR -> Role.CAR;
-            case DEFENSE -> Role.EMPLACEMENT;
             default -> isTracked(vehicle) ? Role.TANK : Role.CAR;
         };
     }
@@ -194,7 +313,11 @@ public final class HullClassifier {
                 || path.contains("igla") || path.contains("vulcan") || path.contains("roland")
                 || path.contains("crotale") || path.contains("antiair") || path.contains("anti_air")
                 || path.contains("phalanx") || path.contains("adats") || path.contains("zu23")
-                || path.contains("zu_23") || path.contains("bofors") || path.contains("aa_gun");
+                || path.contains("zu_23") || path.contains("bofors") || path.contains("aa_gun")
+                || path.contains("m6a2") || path.contains("linebacker") || path.contains("asrad")
+                || path.contains("serval_dsa") || path.contains("serval_lad")
+                || path.contains("vl_mica") || path.contains("mamba") || path.contains("samp_t")
+                || path.contains("lav_ad") || path.contains("hpj_11") || path.contains("hpj11");
     }
 
     private static boolean looksLikeArtilleryKey(VehicleEntity vehicle) {
@@ -217,7 +340,8 @@ public final class HullClassifier {
                 || path.contains("smerch") || path.contains("uragan") || path.contains("caesar")
                 || path.contains("archer") || path.contains("m777") || path.contains("d30")
                 || path.contains("d_30") || path.contains("thundart") || path.contains("hades")
-                || path.contains("mepac");
+                || path.contains("mepac") || path.contains("sodayo_pick_up_rocket")
+                || path.contains("pick_up_rocket");
     }
 
     public static List<VehicleCatalogEntry> scanCatalog() {
@@ -256,17 +380,27 @@ public final class HullClassifier {
             } else if (eng == EngineType.HELICOPTER || vt == VehicleType.HELICOPTER) {
                 cat = "HELI";
                 role = isTransportHeliPath(path) ? "TRANSPORT_HELI" : "ATTACK_HELI";
+            } else if (eng == EngineType.AIRCRAFT || eng == EngineType.TOM6 || vt == VehicleType.AIRPLANE) {
+                cat = "PLANE";
+                role = classifyPlanePath(path, null).name();
             } else if (drivable) {
                 cat = "GROUND";
-                if (isArtilleryPath(path) || path.contains("mortar") || vt == VehicleType.ARTILLERY) role = "ARTILLERY";
-                else if (isAirDefensePath(path) || vt == VehicleType.AA) role = "SPAA";
+                if (isAirDefensePath(path) || vt == VehicleType.AA) role = "SPAA";
+                else if (isArtilleryPath(path) || path.contains("mortar") || vt == VehicleType.ARTILLERY) role = "ARTILLERY";
                 else if (vt == VehicleType.APC) role = "IFV_APC";
                 else if (vt == VehicleType.TANK || eng == EngineType.TRACK) role = "TANK";
                 else role = "CAR";
+            } else if (eng == EngineType.SHIP || vt == VehicleType.BOAT) {
+                cat = "SHIP";
+                role = "SHIP";
+            } else if (vt == VehicleType.DRONE) {
+                cat = "OTHER";
+                role = vt.name();
             } else if (vt == VehicleType.DEFENSE || eng == EngineType.FIXED || eng == EngineType.EMPTY) {
                 cat = "EMPL";
-                if (isArtilleryPath(path) || vt == VehicleType.ARTILLERY) role = "ARTILLERY";
-                else role = isAirDefensePath(path) || vt == VehicleType.AA ? "SPAA" : "EMPLACEMENT";
+                if (isAirDefensePath(path) || vt == VehicleType.AA) role = "SPAA";
+                else if (isArtilleryPath(path) || vt == VehicleType.ARTILLERY) role = "ARTILLERY";
+                else role = "EMPLACEMENT";
             } else {
                 cat = "OTHER";
                 role = vt.name();

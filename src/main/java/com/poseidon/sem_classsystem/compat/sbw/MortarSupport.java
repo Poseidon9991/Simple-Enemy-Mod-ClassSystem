@@ -1,13 +1,19 @@
 package com.poseidon.sem_classsystem.compat.sbw;
 
+import com.atsuishio.superbwarfare.entity.projectile.MediumRocketEntity;
 import com.atsuishio.superbwarfare.entity.vehicle.MortarEntity;
 import com.atsuishio.superbwarfare.entity.vehicle.Type63Entity;
+import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
 import com.atsuishio.superbwarfare.entity.vehicle.utils.VehicleVecUtils;
 import com.atsuishio.superbwarfare.init.ModItems;
 import com.atsuishio.superbwarfare.item.projectile.MediumRocketItem;
 import com.atsuishio.superbwarfare.item.projectile.MortarShellItem;
 import com.atsuishio.superbwarfare.tools.TrajectoryCalculator;
+import com.poseidon.sem_classsystem.block.VehicleDepotBlockEntity;
 import com.poseidon.sem_classsystem.config.ClassSystemConfig;
+import com.poseidon.sem_classsystem.item.ArtilleryRadioItem;
+import com.poseidon.sem_classsystem.world.DepotSavedData;
+import com.poseidon.sem_classsystem.world.PlayerChunkClaims;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
@@ -45,7 +51,10 @@ public final class MortarSupport {
     private static final String NBT_MISSION_SHELL = "semcs_mortar_m_shell";
     private static final String NBT_MISSION_ARC = "semcs_mortar_m_arc";
     private static final String NBT_MISSION_PATTERN = "semcs_mortar_m_pat";
+    private static final String NBT_MISSION_AIR_WPN = "semcs_mortar_m_airwpn";
     private static final String NBT_MISSION_AUTO_Y = "semcs_mortar_m_autoy";
+    private static final String NBT_MISSION_TARGET_ID = "semcs_mortar_m_tid";
+    private static final String NBT_MISSION_TARGET_UUID = "semcs_mortar_m_tuuid";
     private static final String NBT_SHOT_X = "semcs_arty_shot_x";
     private static final String NBT_SHOT_Y = "semcs_arty_shot_y";
     private static final String NBT_SHOT_Z = "semcs_arty_shot_z";
@@ -92,15 +101,17 @@ public final class MortarSupport {
     }
 
     public static void setFireMission(Mob mob, Vec3 pos, long untilGameTime) {
-        setFireMission(mob, pos, untilGameTime, 0, 0, 0, 0, false);
-    }
-
-    public static void setFireMission(Mob mob, Vec3 pos, long untilGameTime, int salvoRounds) {
-        setFireMission(mob, pos, untilGameTime, salvoRounds, 0, 0, 0, false);
+        setFireMission(mob, pos, untilGameTime, 0, 0, 0, 0, 0, false);
     }
 
     public static void setFireMission(Mob mob, Vec3 pos, long untilGameTime, int salvoRounds,
                                       int shellMode, int arcMode, int patternMode, boolean autoY) {
+        setFireMission(mob, pos, untilGameTime, salvoRounds, shellMode, arcMode, patternMode, 0, autoY);
+    }
+
+    public static void setFireMission(Mob mob, Vec3 pos, long untilGameTime, int salvoRounds,
+                                      int shellMode, int arcMode, int patternMode,
+                                      int airWeaponMode, boolean autoY) {
         CompoundTag tag = UnitCrewAdapter.data(mob);
         tag.putDouble(NBT_MISSION_X, pos.x);
         tag.putDouble(NBT_MISSION_Y, pos.y);
@@ -114,12 +125,24 @@ public final class MortarSupport {
         tag.putInt(NBT_MISSION_SHELL, shellMode);
         tag.putInt(NBT_MISSION_ARC, arcMode);
         tag.putInt(NBT_MISSION_PATTERN, patternMode);
+        tag.putInt(NBT_MISSION_AIR_WPN, airWeaponMode);
         if (autoY) {
             tag.putBoolean(NBT_MISSION_AUTO_Y, true);
         } else {
             tag.remove(NBT_MISSION_AUTO_Y);
         }
+        tag.remove(NBT_MISSION_TARGET_ID);
+        tag.remove(NBT_MISSION_TARGET_UUID);
         clearCachedShotTarget(mob);
+    }
+
+    public static void setEntityFireMission(Mob mob, Entity target, long untilGameTime, int salvoRounds,
+                                            int shellMode, int arcMode, int patternMode, int airWeaponMode) {
+        setFireMission(mob, target.getBoundingBox().getCenter(), untilGameTime, salvoRounds,
+                shellMode, arcMode, patternMode, airWeaponMode, false);
+        CompoundTag tag = UnitCrewAdapter.data(mob);
+        tag.putInt(NBT_MISSION_TARGET_ID, target.getId());
+        tag.putUUID(NBT_MISSION_TARGET_UUID, target.getUUID());
     }
 
     public static void clearFireMission(Mob mob) {
@@ -132,7 +155,10 @@ public final class MortarSupport {
         tag.remove(NBT_MISSION_SHELL);
         tag.remove(NBT_MISSION_ARC);
         tag.remove(NBT_MISSION_PATTERN);
+        tag.remove(NBT_MISSION_AIR_WPN);
         tag.remove(NBT_MISSION_AUTO_Y);
+        tag.remove(NBT_MISSION_TARGET_ID);
+        tag.remove(NBT_MISSION_TARGET_UUID);
         clearCachedShotTarget(mob);
     }
 
@@ -146,6 +172,10 @@ public final class MortarSupport {
 
     public static int getMissionPatternMode(Mob mob) {
         return UnitCrewAdapter.data(mob).getInt(NBT_MISSION_PATTERN);
+    }
+
+    public static int getMissionAirWeaponMode(Mob mob) {
+        return UnitCrewAdapter.data(mob).getInt(NBT_MISSION_AIR_WPN);
     }
 
     public static boolean isMissionAutoY(Mob mob) {
@@ -212,7 +242,8 @@ public final class MortarSupport {
         } else {
             out = pointScatter > 0.0D ? scatter(center, rng, pointScatter) : center;
         }
-        if (mob.level() instanceof ServerLevel sl) {
+        if ((patternMode != ArtilleryRadioItem.PATTERN_POINT || isMissionAutoY(mob))
+                && mob.level() instanceof ServerLevel sl) {
             int bx = Mth.floor(out.x);
             int bz = Mth.floor(out.z);
             if (sl.hasChunkAt(new BlockPos(bx, 0, bz))) {
@@ -225,7 +256,7 @@ public final class MortarSupport {
 
     public static Vec3 getOrRollMissionShotTarget(Mob mob, Vec3 basePos) {
         int pat = getMissionPatternMode(mob);
-        if (pat == com.poseidon.sem_classsystem.item.ArtilleryRadioItem.PATTERN_POINT) {
+        if (pat == ArtilleryRadioItem.PATTERN_POINT) {
             return basePos;
         }
         CompoundTag tag = UnitCrewAdapter.data(mob);
@@ -237,11 +268,6 @@ public final class MortarSupport {
         tag.putDouble(NBT_SHOT_Y, rolled.y);
         tag.putDouble(NBT_SHOT_Z, rolled.z);
         return rolled;
-    }
-
-    public static int getFireMissionRoundsRemaining(Mob mob) {
-        CompoundTag tag = UnitCrewAdapter.data(mob);
-        return tag.contains(NBT_MISSION_ROUNDS) ? tag.getInt(NBT_MISSION_ROUNDS) : 0;
     }
 
     // Decrements salvo counter after a shot; clears the fire mission once the requested count is fired.
@@ -269,12 +295,53 @@ public final class MortarSupport {
     }
 
     @Nullable
+    public static Entity getMissionTargetEntity(Mob mob) {
+        CompoundTag tag = UnitCrewAdapter.data(mob);
+        if (!tag.contains(NBT_MISSION_UNTIL)) return null;
+        if (mob.level().getGameTime() > tag.getLong(NBT_MISSION_UNTIL)) {
+            clearFireMission(mob);
+            return null;
+        }
+        if (!tag.hasUUID(NBT_MISSION_TARGET_UUID) && !tag.contains(NBT_MISSION_TARGET_ID)) {
+            return null;
+        }
+        Entity resolved = null;
+        if (tag.hasUUID(NBT_MISSION_TARGET_UUID) && mob.level() instanceof ServerLevel sl) {
+            resolved = sl.getEntity(tag.getUUID(NBT_MISSION_TARGET_UUID));
+        }
+        if (resolved == null && tag.contains(NBT_MISSION_TARGET_ID)) {
+            resolved = mob.level().getEntity(tag.getInt(NBT_MISSION_TARGET_ID));
+        }
+        if (resolved == null || !resolved.isAlive()
+                || (resolved instanceof VehicleEntity v && v.isWreck())) {
+            clearFireMission(mob);
+            return null;
+        }
+        return resolved;
+    }
+
+    public static boolean hasEntityFireMission(Mob mob) {
+        CompoundTag tag = UnitCrewAdapter.data(mob);
+        return tag.contains(NBT_MISSION_UNTIL)
+                && (tag.hasUUID(NBT_MISSION_TARGET_UUID) || tag.contains(NBT_MISSION_TARGET_ID));
+    }
+
+    @Nullable
     public static Vec3 getActiveFireMission(Mob mob) {
         CompoundTag tag = UnitCrewAdapter.data(mob);
         if (!tag.contains(NBT_MISSION_UNTIL)) return null;
         if (mob.level().getGameTime() > tag.getLong(NBT_MISSION_UNTIL)) {
             clearFireMission(mob);
             return null;
+        }
+        if (tag.hasUUID(NBT_MISSION_TARGET_UUID) || tag.contains(NBT_MISSION_TARGET_ID)) {
+            Entity target = getMissionTargetEntity(mob);
+            if (target == null) return null;
+            Vec3 livePos = target.getBoundingBox().getCenter();
+            tag.putDouble(NBT_MISSION_X, livePos.x);
+            tag.putDouble(NBT_MISSION_Y, livePos.y);
+            tag.putDouble(NBT_MISSION_Z, livePos.z);
+            return livePos;
         }
         return new Vec3(tag.getDouble(NBT_MISSION_X), tag.getDouble(NBT_MISSION_Y), tag.getDouble(NBT_MISSION_Z));
     }
@@ -288,10 +355,9 @@ public final class MortarSupport {
             if (e instanceof MortarEntity m) return m;
             if (e != null && !e.isAlive()) {
                 releaseClaim(mob);
-                return null;
             }
+            return null;
         }
-        // Fallback local scan near last known pos in case entity loaded late
         BlockPos pos = getClaimPos(mob);
         BlockPos center = pos != null ? pos : mob.blockPosition();
         for (MortarEntity m : mob.level().getEntitiesOfClass(
@@ -312,8 +378,8 @@ public final class MortarSupport {
             if (e instanceof Type63Entity t) return t;
             if (e != null && !e.isAlive()) {
                 releaseClaim(mob);
-                return null;
             }
+            return null;
         }
         BlockPos pos = getClaimPos(mob);
         BlockPos center = pos != null ? pos : mob.blockPosition();
@@ -369,15 +435,18 @@ public final class MortarSupport {
     }
 
     @Nullable
-    public static float[] solveAim(MortarEntity mortar, Vec3 aimPos) {
-        return solveAim(mortar, aimPos, true);
-    }
-
-    @Nullable
     public static float[] solveAim(MortarEntity mortar, Vec3 aimPos, boolean preferHighArc) {
-        List<Vec3> solutions = TrajectoryCalculator.INSTANCE.calculateShootVectors(
-                mortar.getEyePosition(), aimPos.add(0.0D, -1.0D, 0.0D),
-                mortar.getProjectileVelocity(WEAPON), mortar.getProjectileGravity(WEAPON));
+        double vel = mortar.getProjectileVelocity(WEAPON);
+        double grav = mortar.getProjectileGravity(WEAPON);
+        if (vel <= 1.0E-4D || grav <= 1.0E-6D) return null;
+        List<Vec3> solutions;
+        try {
+            solutions = TrajectoryCalculator.INSTANCE.calculateShootVectors(
+                    mortar.getEyePosition(), aimPos.add(0.0D, -1.0D, 0.0D), vel, grav);
+        } catch (Throwable ignored) {
+            return null;
+        }
+        if (solutions == null || solutions.isEmpty()) return null;
         float bestPitch = 0.0F;
         double bestElev = preferHighArc ? -Double.MAX_VALUE : Double.MAX_VALUE;
         boolean found = false;
@@ -439,14 +508,65 @@ public final class MortarSupport {
         return false;
     }
 
+    public static net.minecraft.world.item.Item rocketItemForShellMode(int shellMode) {
+        return switch (shellMode) {
+            case ArtilleryRadioItem.SHELL_AP -> ModItems.MEDIUM_ROCKET_AP.get();
+            case ArtilleryRadioItem.SHELL_CM -> ModItems.MEDIUM_ROCKET_CM.get();
+            default -> ModItems.MEDIUM_ROCKET_HE.get();
+        };
+    }
+
+    public static boolean matchesRocketShellMode(ItemStack stack, int shellMode) {
+        if (!(stack.getItem() instanceof MediumRocketItem rocket)) return false;
+        return switch (shellMode) {
+            case ArtilleryRadioItem.SHELL_HE, ArtilleryRadioItem.SHELL_AUTO ->
+                    rocket.type == MediumRocketEntity.Type.HE;
+            case ArtilleryRadioItem.SHELL_AP -> rocket.type == MediumRocketEntity.Type.AP;
+            case ArtilleryRadioItem.SHELL_CM -> rocket.type == MediumRocketEntity.Type.CM;
+            default -> false;
+        };
+    }
+
+    public static net.minecraft.world.item.Item mortarShellItemForMode(int shellMode) {
+        return shellMode == ArtilleryRadioItem.SHELL_WP
+                ? ModItems.MORTAR_SHELL_WP.get()
+                : ModItems.MORTAR_SHELL.get();
+    }
+
+    public static boolean matchesMortarShellMode(ItemStack stack, int shellMode) {
+        if (!(stack.getItem() instanceof MortarShellItem)) return false;
+        return switch (shellMode) {
+            case ArtilleryRadioItem.SHELL_WP -> stack.is(ModItems.MORTAR_SHELL_WP.get());
+            case ArtilleryRadioItem.SHELL_HE -> stack.is(ModItems.MORTAR_SHELL.get());
+            default -> true;
+        };
+    }
+
     public static boolean hasShell(Mob crew, MortarEntity mortar) {
-        return !findIndirectAmmo(crew, mortar, s -> s.getItem() instanceof MortarShellItem, false,
-                ModItems.MORTAR_SHELL.get()).isEmpty();
+        return hasShell(crew, mortar, ArtilleryRadioItem.SHELL_AUTO);
+    }
+
+    public static boolean hasShell(Mob crew, MortarEntity mortar, int shellMode) {
+        net.minecraft.world.item.Item fallback = mortarShellItemForMode(shellMode);
+        if (!findIndirectAmmo(crew, mortar, s -> matchesMortarShellMode(s, shellMode), false, fallback).isEmpty()) {
+            return true;
+        }
+        return !findIndirectAmmo(crew, mortar, s -> s.getItem() instanceof MortarShellItem, false, fallback).isEmpty();
     }
 
     public static boolean hasMediumRocket(Mob crew, Entity originEntity) {
         return !findIndirectAmmo(crew, originEntity, s -> s.getItem() instanceof MediumRocketItem, false,
                 ModItems.MEDIUM_ROCKET_HE.get()).isEmpty();
+    }
+
+    public static boolean hasMatchingMediumRocket(Mob crew, Entity originEntity, int shellMode) {
+        if (shellMode != ArtilleryRadioItem.SHELL_HE
+                && shellMode != ArtilleryRadioItem.SHELL_AP
+                && shellMode != ArtilleryRadioItem.SHELL_CM) {
+            return hasMediumRocket(crew, originEntity);
+        }
+        return !findIndirectAmmo(crew, originEntity, s -> matchesRocketShellMode(s, shellMode), false,
+                rocketItemForShellMode(shellMode)).isEmpty();
     }
 
     public static int countShells(Mob crew, MortarEntity mortar) {
@@ -455,6 +575,65 @@ public final class MortarSupport {
 
     public static int countMediumRockets(Mob crew, Entity originEntity) {
         return countIndirectAmmo(crew, originEntity, s -> s.getItem() instanceof MediumRocketItem);
+    }
+
+    public static int countMediumRocketsInCrewInventories(VehicleEntity vehicle) {
+        int total = 0;
+        for (Entity p : vehicle.getPassengers()) {
+            if (!(p instanceof Mob m) || !m.isAlive() || !UnitCrewAdapter.isCrewCapable(m)) continue;
+            if (!UnitCrewAdapter.isOwned(m)) {
+                return -1;
+            }
+            IItemHandler inv = UnitCrewAdapter.getInventory(m);
+            if (inv != null) {
+                total += countInHandler(inv, s -> s.getItem() instanceof MediumRocketItem);
+            }
+        }
+        return total;
+    }
+
+    private static boolean canAccessContainer(ServerLevel sl, BlockPos p, @Nullable BlockEntity be, @Nullable UUID actor) {
+        if (be == null || actor == null) return false;
+        if (be instanceof VehicleDepotBlockEntity depot) {
+            UUID dOwner = depot.ownerUuid();
+            return dOwner == null || DepotSavedData.canAccess(sl, actor, dOwner);
+        }
+        UUID chunkOwner = PlayerChunkClaims.get(sl.getServer().overworld())
+                .ownerOf(sl.dimension().location().toString(), p);
+        return chunkOwner == null || DepotSavedData.canAccess(sl, actor, chunkOwner);
+    }
+
+    public static int countVehicleMediumRockets(VehicleEntity vehicle) {
+        int loaded = 0;
+        for (ItemStack s : vehicle.getItems()) {
+            if (!s.isEmpty() && s.getItem() instanceof MediumRocketItem) {
+                loaded += s.getCount();
+            }
+        }
+        int crewReserve = countMediumRocketsInCrewInventories(vehicle);
+        if (crewReserve < 0) {
+            return -1;
+        }
+        UUID actor = null;
+        for (Entity p : vehicle.getPassengers()) {
+            if (p instanceof Mob m && m.isAlive() && UnitCrewAdapter.isOwned(m)) {
+                actor = UnitCrewAdapter.getOwnerUuid(m);
+                if (actor != null) break;
+            }
+        }
+        int containerReserve = 0;
+        if (vehicle.level() instanceof ServerLevel sl && actor != null) {
+            BlockPos origin = vehicle.blockPosition();
+            for (BlockPos p : BlockPos.betweenClosed(origin.offset(-3, -1, -3), origin.offset(3, 2, 3))) {
+                BlockEntity be = sl.getBlockEntity(p);
+                if (!canAccessContainer(sl, p, be, actor)) continue;
+                IItemHandler handler = be.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve().orElse(null);
+                if (handler != null) {
+                    containerReserve += countInHandler(handler, s -> s.getItem() instanceof MediumRocketItem);
+                }
+            }
+        }
+        return loaded + crewReserve + containerReserve;
     }
 
     private static int countIndirectAmmo(Mob crew, Entity originEntity,
@@ -467,13 +646,27 @@ public final class MortarSupport {
         if (inv != null) {
             total += countInHandler(inv, match);
         }
-        BlockPos origin = originEntity.blockPosition();
-        for (BlockPos p : BlockPos.betweenClosed(origin.offset(-3, -1, -3), origin.offset(3, 2, 3))) {
-            BlockEntity be = crew.level().getBlockEntity(p);
-            if (be == null) continue;
-            IItemHandler handler = be.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve().orElse(null);
-            if (handler != null) {
-                total += countInHandler(handler, match);
+        if (originEntity instanceof VehicleEntity veh) {
+            for (Entity p : veh.getPassengers()) {
+                if (p instanceof Mob m && m != crew && m.isAlive()
+                        && UnitCrewAdapter.isOwned(m) && UnitCrewAdapter.isAllied(crew, m)) {
+                    IItemHandler pInv = UnitCrewAdapter.getInventory(m);
+                    if (pInv != null) {
+                        total += countInHandler(pInv, match);
+                    }
+                }
+            }
+        }
+        if (crew.level() instanceof ServerLevel sl) {
+            UUID actor = UnitCrewAdapter.getOwnerUuid(crew);
+            BlockPos origin = originEntity.blockPosition();
+            for (BlockPos p : BlockPos.betweenClosed(origin.offset(-3, -1, -3), origin.offset(3, 2, 3))) {
+                BlockEntity be = sl.getBlockEntity(p);
+                if (!canAccessContainer(sl, p, be, actor)) continue;
+                IItemHandler handler = be.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve().orElse(null);
+                if (handler != null) {
+                    total += countInHandler(handler, match);
+                }
             }
         }
         return total;
@@ -491,15 +684,37 @@ public final class MortarSupport {
     }
 
     // Owned crews pull real MortarShellItem from unit inventory or adjacent chest/crate (<= 4 blocks).
-    // Hostile crews (when enabled) issue standard mortar shells.
+    // Honors ArtilleryRadioItem.SHELL_WP / SHELL_HE when matching shells exist, falling back to any mortar shell.
+    // Hostile crews (when enabled) issue the requested shell type (WP or HE).
     public static ItemStack takeShell(Mob crew, MortarEntity mortar) {
-        return findIndirectAmmo(crew, mortar, s -> s.getItem() instanceof MortarShellItem, true,
-                ModItems.MORTAR_SHELL.get());
+        return takeShell(crew, mortar, ArtilleryRadioItem.SHELL_AUTO);
     }
 
-    public static ItemStack takeMediumRocket(Mob crew, Entity originEntity) {
-        return findIndirectAmmo(crew, originEntity, s -> s.getItem() instanceof MediumRocketItem, true,
-                ModItems.MEDIUM_ROCKET_HE.get());
+    public static ItemStack takeShell(Mob crew, MortarEntity mortar, int shellMode) {
+        net.minecraft.world.item.Item fallback = mortarShellItemForMode(shellMode);
+        if (!UnitCrewAdapter.isOwned(crew)) {
+            return new ItemStack(fallback);
+        }
+        if (shellMode == ArtilleryRadioItem.SHELL_WP || shellMode == ArtilleryRadioItem.SHELL_HE) {
+            ItemStack preferred = findIndirectAmmo(crew, mortar,
+                    s -> matchesMortarShellMode(s, shellMode), true, fallback);
+            if (!preferred.isEmpty()) {
+                return preferred;
+            }
+        }
+        return findIndirectAmmo(crew, mortar, s -> s.getItem() instanceof MortarShellItem, true, fallback);
+    }
+
+    public static ItemStack takeMediumRocket(Mob crew, Entity originEntity, int shellMode) {
+        net.minecraft.world.item.Item fallback = rocketItemForShellMode(shellMode);
+        if (!UnitCrewAdapter.isOwned(crew)) {
+            return new ItemStack(fallback);
+        }
+        ItemStack preferred = findIndirectAmmo(crew, originEntity, s -> matchesRocketShellMode(s, shellMode), true, fallback);
+        if (!preferred.isEmpty()) {
+            return preferred;
+        }
+        return findIndirectAmmo(crew, originEntity, s -> s.getItem() instanceof MediumRocketItem, true, fallback);
     }
 
     private static ItemStack findIndirectAmmo(Mob crew, Entity originEntity,
@@ -513,14 +728,29 @@ public final class MortarSupport {
             ItemStack found = scanHandlerForAmmo(inv, match, extract);
             if (!found.isEmpty()) return found;
         }
-        BlockPos origin = originEntity.blockPosition();
-        for (BlockPos p : BlockPos.betweenClosed(origin.offset(-3, -1, -3), origin.offset(3, 2, 3))) {
-            BlockEntity be = crew.level().getBlockEntity(p);
-            if (be == null) continue;
-            IItemHandler handler = be.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve().orElse(null);
-            if (handler == null) continue;
-            ItemStack found = scanHandlerForAmmo(handler, match, extract);
-            if (!found.isEmpty()) return found;
+        if (originEntity instanceof VehicleEntity veh) {
+            for (Entity p : veh.getPassengers()) {
+                if (p instanceof Mob m && m != crew && m.isAlive()
+                        && UnitCrewAdapter.isOwned(m) && UnitCrewAdapter.isAllied(crew, m)) {
+                    IItemHandler pInv = UnitCrewAdapter.getInventory(m);
+                    if (pInv != null) {
+                        ItemStack found = scanHandlerForAmmo(pInv, match, extract);
+                        if (!found.isEmpty()) return found;
+                    }
+                }
+            }
+        }
+        if (crew.level() instanceof ServerLevel sl) {
+            UUID actor = UnitCrewAdapter.getOwnerUuid(crew);
+            BlockPos origin = originEntity.blockPosition();
+            for (BlockPos p : BlockPos.betweenClosed(origin.offset(-3, -1, -3), origin.offset(3, 2, 3))) {
+                BlockEntity be = sl.getBlockEntity(p);
+                if (!canAccessContainer(sl, p, be, actor)) continue;
+                IItemHandler handler = be.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve().orElse(null);
+                if (handler == null) continue;
+                ItemStack found = scanHandlerForAmmo(handler, match, extract);
+                if (!found.isEmpty()) return found;
+            }
         }
         return ItemStack.EMPTY;
     }

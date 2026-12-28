@@ -144,6 +144,9 @@ public class ManMortarGoal extends Goal {
 
     @Override
     public void stop() {
+        if (this.mortar == null && this.unresolvedTicks >= 400) {
+            MortarSupport.releaseClaim(this.unit);
+        }
         this.mortar = null;
         this.pendingPos = null;
         this.laidAimPos = null;
@@ -197,13 +200,25 @@ public class ManMortarGoal extends Goal {
                 this.pendingFirePos = null;
                 UnitCrewPresentation.setCrewActivity(this.unit, UnitCrewPresentation.ACTIVITY_MANNING_MORTAR);
                 if (fireTarget != null && this.mortar.getEntityData().get(MortarEntity.FIRE_TIME) == 0) {
+                    if (MortarSupport.getActiveFireMission(this.unit) == null
+                            && MortarSupport.isFriendlyNearImpact(this.unit, fireTarget)) {
+                        return;
+                    }
                     IItemHandler tubeInv = this.mortar.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve().orElse(null);
                     if (tubeInv == null) return;
+                    int shellMode = MortarSupport.getActiveFireMission(this.unit) != null
+                            ? MortarSupport.getMissionShellMode(this.unit)
+                            : com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_AUTO;
                     ItemStack inTube = tubeInv.getStackInSlot(MortarSupport.TUBE_SLOT);
                     if (inTube.isEmpty() || !(inTube.getItem() instanceof MortarShellItem)) {
-                        ItemStack shell = MortarSupport.takeShell(this.unit, this.mortar);
+                        if (!inTube.isEmpty()) return; // tube blocked by non-shell item; don't consume & void a shell
+                        ItemStack shell = MortarSupport.takeShell(this.unit, this.mortar, shellMode);
                         if (shell.isEmpty()) return;
-                        tubeInv.insertItem(MortarSupport.TUBE_SLOT, shell, false);
+                        ItemStack rem = tubeInv.insertItem(MortarSupport.TUBE_SLOT, shell, false);
+                        if (!rem.isEmpty()) {
+                            this.unit.spawnAtLocation(rem);
+                            return;
+                        }
                     }
                     shootMortar(this.mortar, this.unit, MortarSupport.WEAPON, fireTarget);
                     if (MortarSupport.getActiveFireMission(this.unit) != null) {
@@ -260,14 +275,17 @@ public class ManMortarGoal extends Goal {
         IItemHandler tubeInv = this.mortar.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve().orElse(null);
         if (tubeInv == null) return;
 
+        int shellMode = hasMission
+                ? MortarSupport.getMissionShellMode(this.unit)
+                : com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_AUTO;
         ItemStack inTube = tubeInv.getStackInSlot(MortarSupport.TUBE_SLOT);
         if ((inTube.isEmpty() || !(inTube.getItem() instanceof MortarShellItem))
-                && !MortarSupport.hasShell(this.unit, this.mortar)) {
+                && !MortarSupport.hasShell(this.unit, this.mortar, shellMode)) {
             return;
         }
         ItemStack displayShell = (!inTube.isEmpty() && inTube.getItem() instanceof MortarShellItem)
                 ? inTube.copyWithCount(1)
-                : new ItemStack(ModItems.MORTAR_SHELL.get());
+                : new ItemStack(MortarSupport.mortarShellItemForMode(shellMode));
         this.pendingFirePos = targetPos;
         this.loadAnimTicks = UnitCrewPresentation.MORTAR_LOAD_TICKS;
         UnitCrewPresentation.setCrewOrdnance(this.unit, displayShell, this.unit.tickCount);
@@ -284,26 +302,16 @@ public class ManMortarGoal extends Goal {
                 && this.unit.distanceToSqr(live) >= OVERRUN_DIST_SQ) {
             return live.position();
         }
-        // Forward-observer spotter link: throttled to every 15 ticks to avoid per-tick entity scans
+        // Forward-observer & recon-drone spotter link (throttled to every 15 ticks)
         if (this.spotCooldown > 0) {
             this.spotCooldown--;
             return this.cachedSpotPos;
         }
         this.spotCooldown = 15;
-        this.cachedSpotPos = null;
-        List<Mob> allies = this.unit.level().getEntitiesOfClass(
-                Mob.class, this.unit.getBoundingBox().inflate(48.0D),
-                m -> m != this.unit && m.isAlive() && UnitCrewAdapter.isCrewCapable(m)
-                        && UnitCrewAdapter.isAllied(this.unit, m));
-        for (Mob ally : allies) {
-            LivingEntity spotted = ally.getTarget();
-            if (UnitCrewAdapter.isValidTarget(this.unit, spotted)
-                    && this.unit.distanceToSqr(spotted) >= OVERRUN_DIST_SQ
-                    && ally.getSensing().hasLineOfSight(spotted)) {
-                this.cachedSpotPos = spotted.position();
-                return this.cachedSpotPos;
-            }
-        }
-        return null;
+        double maxRange = com.poseidon.sem_classsystem.config.ClassSystemConfig.sbwMortarMaxRange();
+        Vec3 origin = this.mortar != null ? this.mortar.position() : this.unit.position();
+        LivingEntity spotted = MortarSupport.findSpotterTarget(this.unit, origin, maxRange);
+        this.cachedSpotPos = spotted != null ? spotted.position() : null;
+        return this.cachedSpotPos;
     }
 }

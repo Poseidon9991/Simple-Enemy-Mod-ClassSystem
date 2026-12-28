@@ -29,6 +29,7 @@
         "MixinRecruitTable",
         "MixinTacticalManagerGoal",
         "MixinUnitAmmoReserve",
+        "MixinUnitFactionTags",
         "MixinUnitInventoryHandler",
         "MixinUnitProneDimensions",
         "MixinWeaponEquippers",

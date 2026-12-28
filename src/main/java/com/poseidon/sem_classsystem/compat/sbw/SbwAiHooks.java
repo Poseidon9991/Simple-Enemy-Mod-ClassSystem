@@ -3,18 +3,30 @@ package com.poseidon.sem_classsystem.compat.sbw;
 import com.atsuishio.superbwarfare.data.vehicle.subdata.SeatInfo;
 import com.atsuishio.superbwarfare.entity.vehicle.DroneEntity;
 import com.atsuishio.superbwarfare.entity.vehicle.MortarEntity;
+import com.atsuishio.superbwarfare.entity.vehicle.SodayoPickUpRocketEntity;
 import com.atsuishio.superbwarfare.entity.vehicle.Type63Entity;
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
+import com.atsuishio.superbwarfare.init.ModSounds;
+import com.atsuishio.superbwarfare.item.projectile.MediumRocketItem;
 import com.atsuishio.superbwarfare.tools.EntityFindUtil;
 import com.poseidon.sem_classsystem.block.VehicleDepotBlockEntity;
+import com.poseidon.sem_classsystem.compat.sbw.air.AirDropSupport;
+import com.poseidon.sem_classsystem.compat.sbw.air.DriveAirplaneGoal;
 import com.poseidon.sem_classsystem.compat.sbw.air.DriveHelicopterGoal;
+import com.poseidon.sem_classsystem.compat.sbw.air.OperateUcavGoal;
+import com.poseidon.sem_classsystem.compat.sbw.air.PlaneFlightController;
+import com.poseidon.sem_classsystem.compat.sbw.air.UcavSupport;
 import com.poseidon.sem_classsystem.compat.sbw.ground.BailOutVehicleGoal;
 import com.poseidon.sem_classsystem.compat.sbw.ground.BoardVehicleGoal;
+import com.poseidon.sem_classsystem.compat.sbw.ground.DriveShipGoal;
 import com.poseidon.sem_classsystem.compat.sbw.ground.DriveVehicleGoal;
+import com.poseidon.sem_classsystem.compat.sbw.ground.LogisticsTruckGoal;
 import com.poseidon.sem_classsystem.compat.sbw.ground.ManEmplacementGoal;
 import com.poseidon.sem_classsystem.compat.sbw.ground.ManType63Goal;
 import com.poseidon.sem_classsystem.compat.sbw.ground.SeekAbandonedVehicleGoal;
 import com.poseidon.sem_classsystem.compat.sbw.ground.TurretGunnerGoal;
+import com.poseidon.sem_classsystem.compat.sbw.naval.NavalNodeEvaluator;
+import com.poseidon.sem_classsystem.compat.sbw.naval.ShipMotionController;
 import com.poseidon.sem_classsystem.config.ClassSystemConfig;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
@@ -22,6 +34,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.Mob;
@@ -40,6 +53,8 @@ import net.minecraftforge.registries.ForgeRegistries;
 
 import com.poseidon.sem_classsystem.world.DepotSavedData;
 import javax.annotation.Nullable;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -58,13 +73,100 @@ public final class SbwAiHooks {
     }
 
     private static final Map<String, PoolBag> POOL_BAGS = new ConcurrentHashMap<>();
+    private static final ThreadLocal<Boolean> SYNCING_CREW_ORDER = ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    private static volatile boolean type63CooldownResolved = false;
+    private static volatile Method mType63GetCooldown;
+    private static volatile Field fType63Cooldown;
+
+    public static int getType63Cooldown(Type63Entity t63) {
+        if (!type63CooldownResolved) {
+            synchronized (SbwAiHooks.class) {
+                if (!type63CooldownResolved) {
+                    try {
+                        mType63GetCooldown = Type63Entity.class.getMethod("getCooldown");
+                    } catch (NoSuchMethodException ignored) {
+                        try {
+                            fType63Cooldown = Type63Entity.class.getField("cooldown");
+                        } catch (NoSuchFieldException ignored2) {
+                        }
+                    }
+                    type63CooldownResolved = true;
+                }
+            }
+        }
+        try {
+            if (mType63GetCooldown != null) return ((Number) mType63GetCooldown.invoke(t63)).intValue();
+            if (fType63Cooldown != null) return fType63Cooldown.getInt(t63);
+        } catch (ReflectiveOperationException ignored) {
+        }
+        return 0;
+    }
 
     private SbwAiHooks() {}
+
+    public static void onUnitOrderChanged(Mob mob, int orderOrdinal) {
+        net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType[] vals =
+                net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.values();
+        if (orderOrdinal < 0 || orderOrdinal >= vals.length) return;
+        var order = vals[orderOrdinal];
+        boolean clearMission = order == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.HOLD_POSITION
+                || order == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.MOVE_TO_POSITION
+                || order == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FOLLOW_COMMANDER
+                || order == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FORM_WEDGE
+                || order == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FORM_COLUMN
+                || order == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.CEASE_FIRE;
+        if (clearMission) {
+            MortarSupport.clearFireMission(mob);
+            if (mob.level() instanceof ServerLevel sl) {
+                ArtillerySupportTracker.untrackActive(sl, mob.getUUID());
+            }
+        }
+        if (mob.getVehicle() instanceof VehicleEntity veh) {
+            if (clearMission) {
+                VehicleCrewCoordinator.clearCombatState(veh);
+                if (veh.getFirstPassenger() == mob) {
+                    for (Entity p : veh.getPassengers()) {
+                        if (p instanceof Mob m && m != mob && UnitCrewAdapter.isCrewCapable(m)) {
+                            MortarSupport.clearFireMission(m);
+                        }
+                    }
+                }
+            }
+            if (!SYNCING_CREW_ORDER.get()
+                    && veh.getSeatIndex(mob) > 0
+                    && veh.getFirstPassenger() instanceof PmcUnitEntity driver
+                    && driver != mob
+                    && mob instanceof PmcUnitEntity srcPmc
+                    && srcPmc.getOwnerUUID() != null
+                    && srcPmc.getOwnerUUID().equals(driver.getOwnerUUID())
+                    && (order == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.HOLD_POSITION
+                    || order == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.MOVE_TO_POSITION
+                    || order == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.CEASE_FIRE)) {
+                SYNCING_CREW_ORDER.set(Boolean.TRUE);
+                try {
+                    if (order == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.MOVE_TO_POSITION) {
+                        Vec3 dest = srcPmc.getMoveToTarget();
+                        if (dest != null && dest.lengthSqr() > 1.0E-4D) {
+                            driver.setMoveToTarget(dest);
+                        }
+                    } else {
+                        driver.setOrder(order);
+                    }
+                } finally {
+                    SYNCING_CREW_ORDER.set(Boolean.FALSE);
+                }
+            }
+        }
+    }
 
     public static void registerGoals(Mob mob) {
         if (!UnitCrewAdapter.isCrewCapable(mob)) return;
         mob.goalSelector.addGoal(0, new BailOutVehicleGoal(mob));
+        mob.goalSelector.addGoal(1, new DriveAirplaneGoal(mob));
         mob.goalSelector.addGoal(1, new DriveHelicopterGoal(mob));
+        mob.goalSelector.addGoal(1, new LogisticsTruckGoal(mob));
+        mob.goalSelector.addGoal(1, new DriveShipGoal(mob));
         mob.goalSelector.addGoal(1, new DriveVehicleGoal(mob));
         mob.goalSelector.addGoal(1, new TurretGunnerGoal(mob));
         mob.goalSelector.addGoal(1, new ManEmplacementGoal(mob));
@@ -73,6 +175,7 @@ public final class SbwAiHooks {
         mob.goalSelector.addGoal(2, new ManMortarGoal(mob));
         mob.goalSelector.addGoal(2, new ManType63Goal(mob));
         mob.goalSelector.addGoal(2, new OperateDroneGoal(mob));
+        mob.goalSelector.addGoal(2, new OperateUcavGoal(mob));
         mob.goalSelector.addGoal(3, new SbwHandheldWeaponGoal(mob));
     }
 
@@ -93,13 +196,15 @@ public final class SbwAiHooks {
     }
 
     public static boolean isInHelicopter(@Nullable Entity entity) {
-        return entity != null && HullClassifier.isHelicopterHull(entity.getVehicle());
+        return entity != null && HullClassifier.isAirHull(entity.getVehicle());
     }
 
     @Nullable
     public static String getUnitSbwBadge(Mob mob) {
         if (mob.getVehicle() instanceof VehicleEntity v) {
+            if (HullClassifier.isAirplaneHull(v)) return "PLANE";
             if (HullClassifier.isHelicopterHull(v)) return "HELI";
+            if (HullClassifier.isShipHull(v)) return UltimaRatioCompat.isTriomphant(v) ? "SSBN" : "SHIP";
             if (HullClassifier.roleOf(v) == HullClassifier.Role.ARTILLERY) return "ARTY";
             if (HullClassifier.isAirDefense(v)) return "SPAA";
             return HullClassifier.isEmplacement(v) ? "TOW/EMPL" : "CREW";
@@ -109,6 +214,9 @@ public final class SbwAiHooks {
         }
         if (DroneSupport.hasClaim(mob)) {
             return "DRONE";
+        }
+        if (UcavSupport.hasClaim(mob)) {
+            return "PLANE";
         }
         if (SbwWeaponSupport.usableGun(mob.getMainHandItem()) != null) {
             return "SBW";
@@ -136,6 +244,18 @@ public final class SbwAiHooks {
         Set<BlockPos> reservedDepots = new HashSet<>();
         Set<Integer> seenParkVehicles = new HashSet<>();
         Set<Integer> seenFireVehicles = new HashSet<>();
+        if (actionOrdinal == 16) {
+            handleAttackEntityOrder(level, sender, unitIds, targetEntityId);
+            return;
+        }
+        if (actionOrdinal == 17) {
+            handleSetAirModeOrder(level, sender, unitIds, targetEntityId);
+            return;
+        }
+        if (actionOrdinal == 18 || actionOrdinal == 19 || actionOrdinal == 20) {
+            handleNavalAndLogiOrders(level, sender, actionOrdinal, unitIds, targetPos);
+            return;
+        }
         for (int unitId : unitIds) {
             Entity e = level.getEntity(unitId);
             if (!(e instanceof Mob mob) || !mob.isAlive() || !UnitCrewAdapter.isCrewCapable(mob)) continue;
@@ -143,11 +263,14 @@ public final class SbwAiHooks {
 
             switch (actionOrdinal) {
                 case 0 -> {
-                    if (!UnitCrewAdapter.canUseVehicles(mob) && !UnitCrewAdapter.canFlyHelicopters(mob)) continue;
+                    if (!UnitCrewAdapter.canUseVehicles(mob)
+                            && !UnitCrewAdapter.canFlyHelicopters(mob)
+                            && !UnitCrewAdapter.canFlyAirplanes(mob)) continue;
                     VehicleEntity targetVeh = null;
                     if (targetEntityId >= 0 && level.getEntity(targetEntityId) instanceof VehicleEntity ve
-                            && !ve.isWreck() && HullClassifier.isBoardableVehicle(ve)
+                            && ve.isAlive() && !ve.isWreck() && HullClassifier.isBoardableVehicle(ve)
                             && !HullClassifier.isMortar(ve) && !HullClassifier.isType63(ve)
+                            && ve.getPassengers().size() < ve.getMaxPassengers()
                             && canBoardVehicle(level, mob, ve)) {
                         targetVeh = ve;
                     } else {
@@ -155,6 +278,8 @@ public final class SbwAiHooks {
                         if (lastParked != null && level.getEntity(lastParked) instanceof VehicleEntity prev
                                 && prev.isAlive() && !prev.isWreck() && HullClassifier.isBoardableVehicle(prev)
                                 && !HullClassifier.isType63(prev)
+                                && (!HullClassifier.isHelicopterHull(prev) || UnitCrewAdapter.canFlyHelicopters(mob))
+                                && (!HullClassifier.isAirplaneHull(prev) || UnitCrewAdapter.canFlyAirplanes(mob))
                                 && prev.getPassengers().size() < prev.getMaxPassengers()
                                 && canBoardVehicle(level, mob, prev)) {
                             targetVeh = prev;
@@ -168,12 +293,31 @@ public final class SbwAiHooks {
                         if (HullClassifier.isHelicopterHull(targetVeh) && !UnitCrewAdapter.canFlyHelicopters(mob)) {
                             continue;
                         }
+                        if (HullClassifier.isAirplaneHull(targetVeh) && !UnitCrewAdapter.canFlyAirplanes(mob)) {
+                            continue;
+                        }
                         DroneSupport.releaseClaim(mob);
                         MortarSupport.releaseClaim(mob);
                         BoardVehicleGoal.clearParkDepot(mob);
                         BoardVehicleGoal.clearParkFieldSpot(mob);
                         DriveHelicopterGoal.clearHeliOrders(mob);
-                        BoardVehicleGoal.assignVehicle(mob, targetVeh, -1);
+                        DriveAirplaneGoal.clearPlaneOrders(mob);
+                        if (UcavSupport.isUnmannedPlane(targetVeh)) {
+                            if (UcavSupport.isClaimedByOther(targetVeh, mob)) continue;
+                            BoardVehicleGoal.clearVehicle(mob);
+                            UcavSupport.claim(mob, targetVeh);
+                        } else {
+                            UcavSupport.releaseClaim(mob);
+                            BoardVehicleGoal.assignVehicle(mob, targetVeh, -1);
+                        }
+                        if (mob instanceof PmcUnitEntity pmc) {
+                            var curOrd = pmc.getOrder();
+                            if (curOrd == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FOLLOW_COMMANDER
+                                    || curOrd == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FORM_WEDGE
+                                    || curOrd == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FORM_COLUMN) {
+                                pmc.setOrder(net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.HOLD_POSITION);
+                            }
+                        }
                         lastLabel = targetVeh.getDisplayName().getString();
                         affected++;
                     }
@@ -183,7 +327,9 @@ public final class SbwAiHooks {
                     BoardVehicleGoal.clearParkDepot(mob);
                     BoardVehicleGoal.clearParkFieldSpot(mob);
                     DriveHelicopterGoal.clearHeliOrders(mob);
+                    DriveAirplaneGoal.clearPlaneOrders(mob);
                     DroneSupport.releaseClaim(mob);
+                    UcavSupport.releaseClaim(mob);
                     MortarSupport.releaseClaim(mob);
                     if (mob.getVehicle() instanceof VehicleEntity) {
                         mob.stopRiding();
@@ -192,14 +338,25 @@ public final class SbwAiHooks {
                 }
                 case 2 -> {
                     if (!UnitCrewAdapter.canUseMortars(mob)) continue;
-                    DroneSupport.releaseClaim(mob);
                     VehicleEntity launcher = null;
                     if (targetEntityId >= 0 && level.getEntity(targetEntityId) instanceof VehicleEntity ve
-                            && ve.isAlive() && (ve instanceof MortarEntity || ve instanceof Type63Entity)) {
+                            && ve.isAlive() && !ve.isWreck()
+                            && (ve instanceof MortarEntity || ve instanceof Type63Entity)
+                            && !MortarSupport.isClaimedByOther(ve, mob)) {
                         launcher = ve;
                     } else {
                         BlockPos anchor = targetPos != null ? targetPos : mob.blockPosition();
-                        launcher = findNearestIndirectLauncher(level, anchor, 32.0D);
+                        launcher = findNearestIndirectLauncher(level, mob, anchor, 32.0D);
+                    }
+                    if (launcher != null) {
+                        DroneSupport.releaseClaim(mob);
+                        BoardVehicleGoal.clearVehicle(mob);
+                        BoardVehicleGoal.clearParkDepot(mob);
+                        BoardVehicleGoal.clearParkFieldSpot(mob);
+                        DriveHelicopterGoal.clearHeliOrders(mob);
+                        if (mob.getVehicle() instanceof VehicleEntity) {
+                            mob.stopRiding();
+                        }
                     }
                     if (launcher instanceof MortarEntity mortar) {
                         MortarSupport.claim(mob, mortar);
@@ -215,7 +372,8 @@ public final class SbwAiHooks {
                     if (targetPos == null) continue;
                     Vec3 missionVec = Vec3.atCenterOf(targetPos);
                     if (mob.getVehicle() instanceof VehicleEntity v
-                            && HullClassifier.roleOf(v) == HullClassifier.Role.ARTILLERY
+                            && (HullClassifier.roleOf(v) == HullClassifier.Role.ARTILLERY
+                            || UltimaRatioCompat.isTriomphant(v))
                             && UnitCrewAdapter.canUseVehicles(mob)) {
                         if (!seenFireVehicles.add(v.getId())) continue;
                         double minR = VehicleWeapons.computeArtilleryMinRange(v);
@@ -233,7 +391,16 @@ public final class SbwAiHooks {
                     }
                     if (!UnitCrewAdapter.canUseMortars(mob)) continue;
                     if (!MortarSupport.hasClaim(mob)) {
-                        VehicleEntity launcher = findNearestIndirectLauncher(level, mob.blockPosition(), 24.0D);
+                        VehicleEntity launcher = findNearestIndirectLauncher(level, mob, mob.blockPosition(), 24.0D);
+                        if (launcher != null) {
+                            BoardVehicleGoal.clearVehicle(mob);
+                            BoardVehicleGoal.clearParkDepot(mob);
+                            BoardVehicleGoal.clearParkFieldSpot(mob);
+                            DriveHelicopterGoal.clearHeliOrders(mob);
+                            if (mob.getVehicle() instanceof VehicleEntity) {
+                                mob.stopRiding();
+                            }
+                        }
                         if (launcher instanceof MortarEntity mortar) {
                             MortarSupport.claim(mob, mortar);
                         } else if (launcher instanceof Type63Entity type63) {
@@ -255,7 +422,8 @@ public final class SbwAiHooks {
                 }
                 case 4 -> {
                     if (mob.getVehicle() instanceof VehicleEntity v
-                            && HullClassifier.roleOf(v) == HullClassifier.Role.ARTILLERY) {
+                            && (HullClassifier.roleOf(v) == HullClassifier.Role.ARTILLERY
+                            || UltimaRatioCompat.isTriomphant(v))) {
                         if (seenFireVehicles.add(v.getId())) {
                             clearVehicleCrewFireMission(v, sender);
                             affected++;
@@ -280,30 +448,76 @@ public final class SbwAiHooks {
                     }
                 }
                 case 5 -> {
-                    if (!(mob.getVehicle() instanceof VehicleEntity veh)
-                            || (!HullClassifier.isDrivableGroundHull(veh) && !HullClassifier.isHelicopterHull(veh))) {
+                    VehicleEntity ucavVeh = !mob.isPassenger() ? UcavSupport.resolveClaimedUcav(mob) : null;
+                    VehicleEntity veh = mob.getVehicle() instanceof VehicleEntity mv ? mv : ucavVeh;
+                    if (veh == null
+                            || (!HullClassifier.isDrivableGroundHull(veh)
+                            && !HullClassifier.isHelicopterHull(veh)
+                            && !HullClassifier.isAirplaneHull(veh)
+                            && !HullClassifier.isShipHull(veh))) {
                         continue;
                     }
-                    if (!(veh.getFirstPassenger() instanceof Mob driver)) continue;
+                    Mob driver = ucavVeh != null ? mob : (veh.getFirstPassenger() instanceof Mob d ? d : null);
+                    if (driver == null) continue;
                     if (!seenParkVehicles.add(veh.getId())) continue;
                     if (!UnitCrewAdapter.isSameOwnerOrSquad(driver, sender)) continue;
+                    boolean plane = HullClassifier.isAirplaneHull(veh);
+                    boolean ship = HullClassifier.isShipHull(veh);
+                    byte padKind = plane ? DepotSavedData.KIND_RUNWAY
+                            : (ship ? DepotSavedData.KIND_PIER : DepotSavedData.KIND_DEPOT);
+                    double searchR = (plane || ship) ? 512.0D : 256.0D;
+                    String padName = plane ? "Runway " : (ship ? "Pier " : "");
                     BlockPos anchor = targetPos != null ? targetPos : veh.blockPosition();
-                    BlockPos pad = DepotSavedData.get(level).findNearestFreeFor(
-                            level, anchor, 256.0D, sender.getUUID(),
+                    BlockPos pad = DepotSavedData.get(level).findNearestFreeForKind(
+                            level, anchor, searchR, sender.getUUID(), padKind,
                             cand -> isDepotPadFree(level, cand, veh, reservedDepots),
-                            true);
-                    if (pad == null) {
+                            false);
+                    if (pad != null) {
+                        reservedDepots.add(pad);
+                        DriveHelicopterGoal.clearHeliOrders(driver);
+                        DriveAirplaneGoal.clearPlaneOrders(driver);
+                        BoardVehicleGoal.clearParkFieldSpot(driver);
+                        BoardVehicleGoal.setParkDepot(driver, pad);
+                        lastLabel = padName + pad.getX() + ", " + pad.getZ();
+                        affected++;
+                    } else if (ClassSystemConfig.sbwDepotParkQueueWhenBusy()) {
+                        BlockPos busy = DepotSavedData.get(level).findNearestForKind(
+                                level, anchor, searchR, sender.getUUID(), padKind);
+                        if (busy != null) {
+                            DriveHelicopterGoal.clearHeliOrders(driver);
+                            DriveAirplaneGoal.clearPlaneOrders(driver);
+                            BoardVehicleGoal.clearParkFieldSpot(driver);
+                            BoardVehicleGoal.setDepotQueuePos(driver, busy, false);
+                            lastLabel = padName + busy.getX() + ", " + busy.getZ() + " (queued)";
+                            affected++;
+                        } else {
+                            outOfRange++;
+                        }
+                    } else {
                         outOfRange++;
-                        continue;
                     }
-                    reservedDepots.add(pad);
-                    DriveHelicopterGoal.clearHeliOrders(driver);
-                    BoardVehicleGoal.clearParkFieldSpot(driver);
-                    BoardVehicleGoal.setParkDepot(driver, pad);
-                    lastLabel = pad.getX() + ", " + pad.getZ();
-                    affected++;
                 }
                 case 6 -> {
+                    if (!UnitCrewAdapter.canUseDrones(mob) && !UnitCrewAdapter.canFlyAirplanes(mob)) continue;
+                    if (UnitCrewAdapter.canFlyAirplanes(mob)) {
+                        VehicleEntity targetUcav = null;
+                        if (targetEntityId >= 0 && level.getEntity(targetEntityId) instanceof VehicleEntity ve
+                                && ve.isAlive() && !ve.isWreck() && UcavSupport.isUnmannedPlane(ve)
+                                && !UcavSupport.isClaimedByOther(ve, mob)) {
+                            targetUcav = ve;
+                        } else {
+                            BlockPos anchor = targetPos != null ? targetPos : mob.blockPosition();
+                            targetUcav = findNearestUnclaimedUcav(level, mob, anchor, 32.0D);
+                        }
+                        if (targetUcav != null) {
+                            DroneSupport.releaseClaim(mob);
+                            MortarSupport.releaseClaim(mob);
+                            UcavSupport.claim(mob, targetUcav);
+                            lastLabel = targetUcav.getDisplayName().getString();
+                            affected++;
+                            continue;
+                        }
+                    }
                     if (!UnitCrewAdapter.canUseDrones(mob)) continue;
                     DroneEntity targetDrone = null;
                     if (targetEntityId >= 0 && level.getEntity(targetEntityId) instanceof DroneEntity d
@@ -327,7 +541,33 @@ public final class SbwAiHooks {
                     }
                 }
                 case 7 -> {
-                    if (targetPos == null || !UnitCrewAdapter.canUseDrones(mob)) continue;
+                    if (targetPos == null) continue;
+                    VehicleEntity claimedUcav = UcavSupport.resolveClaimedUcav(mob);
+                    if (claimedUcav != null && UnitCrewAdapter.canFlyAirplanes(mob)) {
+                        double maxR = ClassSystemConfig.sbwPlaneCasRange();
+                        int tx = targetPos.getX();
+                        int tz = targetPos.getZ();
+                        boolean autoY = targetPos.getY() <= -999;
+                        BlockPos resolvedTarget = autoY
+                                ? new BlockPos(tx,
+                                        level.hasChunkAt(new BlockPos(tx, 0, tz))
+                                                ? level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, tx, tz)
+                                                : mob.getBlockY(),
+                                        tz)
+                                : targetPos;
+                        Vec3 strikeVec = Vec3.atCenterOf(resolvedTarget);
+                        double dist = claimedUcav.position().distanceTo(strikeVec);
+                        long travelSec = Math.max(90L, (long) Math.ceil(dist / 25.0D) + 60L);
+                        long expiry = level.getGameTime() + 20L * Math.min(900L, travelSec);
+                        MortarSupport.setFireMission(mob, strikeVec, expiry, 0, 0, 0, 0, autoY);
+                        ArtillerySupportTracker.trackActive(level, mob.getUUID(), claimedUcav.blockPosition(), resolvedTarget);
+                        if (claimedUcav.onGround() || DriveAirplaneGoal.isPlaneParked(mob)) {
+                            DriveAirplaneGoal.orderTakeoff(mob);
+                        }
+                        affected++;
+                        continue;
+                    }
+                    if (!UnitCrewAdapter.canUseDrones(mob)) continue;
                     DroneEntity d = DroneSupport.resolveClaimedDrone(mob);
                     if (d == null && DroneSupport.hasDroneItem(mob)) {
                         d = DroneSupport.tryDeployFromInventory(mob);
@@ -341,11 +581,14 @@ public final class SbwAiHooks {
                     }
                     if (d != null) {
                         double maxR = ClassSystemConfig.sbwDroneMaxRange();
+                        int tx = targetPos.getX();
+                        int tz = targetPos.getZ();
                         BlockPos resolvedTarget = targetPos.getY() <= -999
-                                ? new BlockPos(targetPos.getX(),
-                                        level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING,
-                                                targetPos.getX(), targetPos.getZ()),
-                                        targetPos.getZ())
+                                ? new BlockPos(tx,
+                                        level.hasChunkAt(new BlockPos(tx, 0, tz))
+                                                ? level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, tx, tz)
+                                                : mob.getBlockY(),
+                                        tz)
                                 : targetPos;
                         Vec3 strikeVec = Vec3.atCenterOf(resolvedTarget);
                         if (mob.distanceToSqr(strikeVec) > maxR * maxR) {
@@ -357,66 +600,248 @@ public final class SbwAiHooks {
                     }
                 }
                 case 8 -> {
-                    if (!(mob.getVehicle() instanceof VehicleEntity veh) || !HullClassifier.isHelicopterHull(veh)) {
+                    VehicleEntity ucavVeh = !mob.isPassenger() ? UcavSupport.resolveClaimedUcav(mob) : null;
+                    VehicleEntity veh = mob.getVehicle() instanceof VehicleEntity mv ? mv : ucavVeh;
+                    if (veh == null
+                            || (!HullClassifier.isHelicopterHull(veh) && !HullClassifier.isAirplaneHull(veh))) {
                         continue;
                     }
-                    if (!(veh.getFirstPassenger() instanceof Mob driver)) continue;
+                    Mob driver = ucavVeh != null ? mob : (veh.getFirstPassenger() instanceof Mob d ? d : null);
+                    if (driver == null) continue;
                     if (!seenParkVehicles.add(veh.getId())) continue;
                     if (!UnitCrewAdapter.isSameOwnerOrSquad(driver, sender)) continue;
+                    boolean plane = HullClassifier.isAirplaneHull(veh);
                     BlockPos basePos = targetPos != null ? targetPos : veh.blockPosition();
-                    BlockPos landAt = parkFormationPos(basePos, parkIdx++, 11.0D);
+                    BlockPos landAt = parkFormationPos(basePos, parkIdx++, plane ? 18.0D : 11.0D);
                     BoardVehicleGoal.clearParkDepot(driver);
                     BoardVehicleGoal.clearParkFieldSpot(driver);
-                    DriveHelicopterGoal.orderLandAt(driver, landAt);
+                    if (plane) {
+                        DriveAirplaneGoal.orderLandAt(driver, landAt);
+                    } else {
+                        DriveHelicopterGoal.orderLandAt(driver, landAt);
+                    }
                     lastLabel = landAt.getX() + ", " + landAt.getZ();
                     affected++;
                 }
                 case 9 -> {
-                    if (!(mob.getVehicle() instanceof VehicleEntity veh) || !HullClassifier.isHelicopterHull(veh)) {
+                    VehicleEntity ucavVeh = !mob.isPassenger() ? UcavSupport.resolveClaimedUcav(mob) : null;
+                    VehicleEntity veh = mob.getVehicle() instanceof VehicleEntity mv ? mv : ucavVeh;
+                    if (veh == null
+                            || (!HullClassifier.isHelicopterHull(veh) && !HullClassifier.isAirplaneHull(veh))) {
                         continue;
                     }
-                    if (!(veh.getFirstPassenger() instanceof Mob driver)) continue;
+                    Mob driver = ucavVeh != null ? mob : (veh.getFirstPassenger() instanceof Mob d ? d : null);
+                    if (driver == null) continue;
                     if (!seenParkVehicles.add(veh.getId())) continue;
                     if (!UnitCrewAdapter.isSameOwnerOrSquad(driver, sender)) continue;
-                    DriveHelicopterGoal.orderTakeoff(driver);
+                    if (HullClassifier.isAirplaneHull(veh)) {
+                        DriveAirplaneGoal.orderTakeoff(driver);
+                    } else {
+                        DriveHelicopterGoal.orderTakeoff(driver);
+                    }
                     lastLabel = veh.getDisplayName().getString();
                     affected++;
                 }
                 case 10 -> {
                     if (targetPos == null) continue;
                     if (!(mob.getVehicle() instanceof VehicleEntity veh)
-                            || (!HullClassifier.isDrivableGroundHull(veh) && !HullClassifier.isHelicopterHull(veh))) {
+                            || (!HullClassifier.isDrivableGroundHull(veh)
+                            && !HullClassifier.isHelicopterHull(veh)
+                            && !HullClassifier.isAirplaneHull(veh)
+                            && !HullClassifier.isShipHull(veh))) {
                         continue;
                     }
                     if (!(veh.getFirstPassenger() instanceof Mob driver)) continue;
                     if (!seenParkVehicles.add(veh.getId())) continue;
                     if (!UnitCrewAdapter.isSameOwnerOrSquad(driver, sender)) continue;
-                    // Clicking on or adjacent to an own/team Depot pad docks into the lot cleanly
-                    BlockPos nearPad = DepotSavedData.get(level).findNearestFreeFor(
-                            level, targetPos, 4.0D, sender.getUUID(),
+                    boolean plane = HullClassifier.isAirplaneHull(veh);
+                    boolean ship = HullClassifier.isShipHull(veh);
+                    byte padKind = plane ? DepotSavedData.KIND_RUNWAY
+                            : (ship ? DepotSavedData.KIND_PIER : DepotSavedData.KIND_DEPOT);
+                    double padSnap = plane ? 6.0D : (ship ? 12.0D : 4.0D);
+                    String padName = plane ? "Runway " : (ship ? "Pier " : "Depot ");
+                    // Clicking on or adjacent to an own/team Depot, Runway, or Pier pad docks cleanly
+                    BlockPos nearPad = DepotSavedData.get(level).findNearestFreeForKind(
+                            level, targetPos, padSnap, sender.getUUID(), padKind,
                             cand -> isDepotPadFree(level, cand, veh, reservedDepots),
                             false);
                     if (nearPad != null) {
                         reservedDepots.add(nearPad);
                         DriveHelicopterGoal.clearHeliOrders(driver);
+                        DriveAirplaneGoal.clearPlaneOrders(driver);
                         BoardVehicleGoal.clearParkFieldSpot(driver);
                         BoardVehicleGoal.setParkDepot(driver, nearPad);
-                        lastLabel = "Depot " + nearPad.getX() + ", " + nearPad.getZ();
+                        lastLabel = padName + nearPad.getX() + ", " + nearPad.getZ();
                         affected++;
                         continue;
                     }
                     boolean heli = HullClassifier.isHelicopterHull(veh);
-                    BlockPos spot = parkFormationPos(targetPos, parkIdx++, heli ? 11.0D : 7.0D);
+                    double spacing = plane ? 18.0D
+                            : (ship ? (UltimaRatioCompat.isTriomphant(veh) ? 28.0D : 12.0D) : (heli ? 11.0D : 7.0D));
+                    BlockPos spot = parkFormationPos(targetPos, parkIdx++, spacing);
                     BoardVehicleGoal.clearParkDepot(driver);
-                    if (heli) {
+                    if (plane) {
+                        BoardVehicleGoal.clearParkFieldSpot(driver);
+                        DriveAirplaneGoal.orderLandAt(driver, spot);
+                    } else if (heli) {
                         BoardVehicleGoal.clearParkFieldSpot(driver);
                         DriveHelicopterGoal.orderLandAt(driver, spot);
                     } else {
                         DriveHelicopterGoal.clearHeliOrders(driver);
+                        DriveAirplaneGoal.clearPlaneOrders(driver);
                         BoardVehicleGoal.setParkFieldSpot(driver, spot);
                     }
                     lastLabel = spot.getX() + ", " + spot.getZ();
                     affected++;
+                }
+                case 12, 13, 14, 15 -> {
+                    if (!(mob.getVehicle() instanceof VehicleEntity veh)
+                            || (!HullClassifier.isDrivableGroundHull(veh)
+                            && !HullClassifier.isHelicopterHull(veh)
+                            && !HullClassifier.isAirplaneHull(veh)
+                            && !HullClassifier.isShipHull(veh)
+                            && !HullClassifier.isEmplacement(veh))) {
+                        continue;
+                    }
+                    Mob driver = veh.getFirstPassenger() instanceof Mob m ? m : mob;
+                    if (!seenParkVehicles.add(veh.getId())) continue;
+                    if (!UnitCrewAdapter.isSameOwnerOrSquad(driver, sender)) continue;
+                    boolean heli = HullClassifier.isHelicopterHull(veh);
+                    boolean plane = HullClassifier.isAirplaneHull(veh);
+                    boolean ship = HullClassifier.isShipHull(veh);
+
+                    if (actionOrdinal == 12) { // PRESET_HOLD
+                        clearCrewDutyAndMission(level, veh, driver, sender);
+                        BoardVehicleGoal.clearParkDepot(driver);
+                        BoardVehicleGoal.clearParkFieldSpot(driver);
+                        DriveHelicopterGoal.clearFlightDestPreservePark(driver);
+                        DriveAirplaneGoal.clearFlightDestPreservePark(driver);
+                        if (driver instanceof PmcUnitEntity pmc) {
+                            pmc.setOrder(net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.HOLD_POSITION);
+                        }
+                        lastLabel = veh.getDisplayName().getString();
+                        affected++;
+                    } else if (actionOrdinal == 13) { // PRESET_ESCORT
+                        clearCrewDutyAndMission(level, veh, driver, sender);
+                        BoardVehicleGoal.clearParkDepot(driver);
+                        BoardVehicleGoal.clearParkFieldSpot(driver);
+                        if (plane) {
+                            if (veh.onGround() || DriveAirplaneGoal.isPlaneParked(driver)) {
+                                DriveAirplaneGoal.orderTakeoff(driver);
+                            } else {
+                                DriveAirplaneGoal.clearPlaneOrders(driver);
+                            }
+                        } else if (heli) {
+                            if (veh.onGround() || DriveHelicopterGoal.isHeliParked(driver)) {
+                                DriveHelicopterGoal.orderTakeoff(driver);
+                            } else {
+                                DriveHelicopterGoal.clearHeliOrders(driver);
+                            }
+                        }
+                        if (driver instanceof PmcUnitEntity pmc) {
+                            pmc.setOrder(net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FOLLOW_COMMANDER);
+                        }
+                        for (Entity p : veh.getPassengers()) {
+                            if (p != driver && p instanceof PmcUnitEntity crewPmc
+                                    && UnitCrewAdapter.isSameOwnerOrSquad(crewPmc, sender)) {
+                                crewPmc.setOrder(net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FREE_FIRE);
+                            }
+                        }
+                        lastLabel = veh.getDisplayName().getString();
+                        affected++;
+                    } else if (actionOrdinal == 14) { // PRESET_PATROL
+                        clearCrewDutyAndMission(level, veh, driver, sender);
+                        BoardVehicleGoal.clearParkDepot(driver);
+                        BoardVehicleGoal.clearParkFieldSpot(driver);
+                        if (plane) {
+                            if (veh.onGround() || DriveAirplaneGoal.isPlaneParked(driver)) {
+                                DriveAirplaneGoal.orderTakeoff(driver);
+                            } else {
+                                DriveAirplaneGoal.clearPlaneOrders(driver);
+                            }
+                        } else if (heli) {
+                            if (veh.onGround() || DriveHelicopterGoal.isHeliParked(driver)) {
+                                DriveHelicopterGoal.orderTakeoff(driver);
+                            } else {
+                                DriveHelicopterGoal.clearHeliOrders(driver);
+                            }
+                        }
+                        if (driver instanceof PmcUnitEntity pmc) {
+                            BlockPos anchor = targetPos != null ? targetPos : veh.blockPosition();
+                            int cx = anchor.getX() >> 4;
+                            int cz = anchor.getZ() >> 4;
+                            String dim = level.dimension().location().toString();
+                            int step = plane ? 4 : ((heli || ship) ? 2 : 1);
+                            long[] ring = new long[]{
+                                    net.minecraft.world.level.ChunkPos.asLong(cx - step, cz - step),
+                                    net.minecraft.world.level.ChunkPos.asLong(cx + step, cz - step),
+                                    net.minecraft.world.level.ChunkPos.asLong(cx + step, cz + step),
+                                    net.minecraft.world.level.ChunkPos.asLong(cx - step, cz + step)
+                            };
+                            pmc.setOrder(net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FREE_FIRE);
+                            com.poseidon.sem_classsystem.entity.ai.UnitChunkDutyGoal.assign(
+                                    pmc, dim, cx, cz,
+                                    (heli || plane) ? com.poseidon.sem_classsystem.entity.ai.UnitChunkDutyGoal.DUTY_FLY_PATROL
+                                            : com.poseidon.sem_classsystem.entity.ai.UnitChunkDutyGoal.DUTY_PATROL,
+                                    ring);
+                            lastLabel = "[" + cx + ", " + cz + "]";
+                            affected++;
+                        }
+                    } else { // PRESET_RTB (15)
+                        clearCrewDutyAndMission(level, veh, driver, sender);
+                        BoardVehicleGoal.clearParkFieldSpot(driver);
+                        byte padKind = plane ? DepotSavedData.KIND_RUNWAY
+                                : (ship ? DepotSavedData.KIND_PIER : DepotSavedData.KIND_DEPOT);
+                        double searchR = (plane || ship) ? 512.0D : 256.0D;
+                        String padName = plane ? "Runway " : (ship ? "Pier " : "Depot ");
+                        BlockPos anchor = veh.blockPosition();
+                        BlockPos pad = DepotSavedData.get(level).findNearestFreeForKind(
+                                level, anchor, searchR, sender.getUUID(), padKind,
+                                cand -> isDepotPadFree(level, cand, veh, reservedDepots),
+                                false);
+                        if (pad != null) {
+                            reservedDepots.add(pad);
+                            DriveHelicopterGoal.clearHeliOrders(driver);
+                            DriveAirplaneGoal.clearPlaneOrders(driver);
+                            BoardVehicleGoal.setParkDepot(driver, pad);
+                            lastLabel = padName + pad.getX() + ", " + pad.getZ();
+                            affected++;
+                        } else if (ClassSystemConfig.sbwDepotParkQueueWhenBusy()) {
+                            BlockPos busy = DepotSavedData.get(level).findNearestForKind(
+                                    level, anchor, searchR, sender.getUUID(), padKind);
+                            if (busy != null) {
+                                DriveHelicopterGoal.clearHeliOrders(driver);
+                                DriveAirplaneGoal.clearPlaneOrders(driver);
+                                BoardVehicleGoal.setDepotQueuePos(driver, busy, false);
+                                lastLabel = padName + busy.getX() + ", " + busy.getZ() + " (queued)";
+                                affected++;
+                            } else if (plane) {
+                                BoardVehicleGoal.clearParkDepot(driver);
+                                DriveAirplaneGoal.orderLandAt(driver, anchor);
+                                lastLabel = "Strip " + anchor.getX() + ", " + anchor.getZ();
+                                affected++;
+                            } else if (heli) {
+                                BoardVehicleGoal.clearParkDepot(driver);
+                                DriveHelicopterGoal.orderLandAt(driver, anchor);
+                                lastLabel = "LZ " + anchor.getX() + ", " + anchor.getZ();
+                                affected++;
+                            } else {
+                                outOfRange++;
+                            }
+                        } else if (plane) {
+                            BoardVehicleGoal.clearParkDepot(driver);
+                            DriveAirplaneGoal.orderLandAt(driver, anchor);
+                            lastLabel = "Strip " + anchor.getX() + ", " + anchor.getZ();
+                            affected++;
+                        } else if (heli) {
+                            BoardVehicleGoal.clearParkDepot(driver);
+                            DriveHelicopterGoal.orderLandAt(driver, anchor);
+                            lastLabel = "LZ " + anchor.getX() + ", " + anchor.getZ();
+                            affected++;
+                        } else {
+                            outOfRange++;
+                        }
+                    }
                 }
                 default -> {}
             }
@@ -424,10 +849,215 @@ public final class SbwAiHooks {
         sendOrderFeedback(sender, actionOrdinal, affected, outOfRange, lastLabel, targetPos);
     }
 
+    private static void handleSetAirModeOrder(ServerLevel level, ServerPlayer sender,
+                                              int[] unitIds, int rawMode) {
+        int mode = net.minecraft.util.Mth.clamp(rawMode,
+                DriveAirplaneGoal.AIR_MODE_MULTIROLE, DriveAirplaneGoal.AIR_MODE_CAS);
+        int affected = 0;
+        Set<Integer> seenPlanes = new HashSet<>();
+        for (int unitId : unitIds) {
+            Entity e = level.getEntity(unitId);
+            if (!(e instanceof Mob mob) || !mob.isAlive() || !UnitCrewAdapter.isCrewCapable(mob)) continue;
+            if (!UnitCrewAdapter.isSameOwnerOrSquad(mob, sender)) continue;
+            VehicleEntity mounted = mob.getVehicle() instanceof VehicleEntity v ? v : null;
+            VehicleEntity ucav = mounted == null ? UcavSupport.resolveClaimedUcav(mob) : null;
+            VehicleEntity plane = mounted != null ? mounted : ucav;
+            if (plane == null || !HullClassifier.isAirplaneHull(plane)) continue;
+            if (!seenPlanes.add(plane.getId())) continue;
+            Mob pilot = mounted != null ? (plane.getFirstPassenger() instanceof Mob d ? d : mob) : mob;
+            if (!UnitCrewAdapter.isSameOwnerOrSquad(pilot, sender)) continue;
+            DriveAirplaneGoal.setAirMode(pilot, mode);
+            VehicleCrewCoordinator.clearCombatState(plane);
+            affected++;
+        }
+        if (affected > 0) {
+            String modeName = switch (mode) {
+                case DriveAirplaneGoal.AIR_MODE_CAP -> "CAP (Air Only)";
+                case DriveAirplaneGoal.AIR_MODE_CAS -> "CAS (Ground Only)";
+                default -> "Multirole";
+            };
+            sender.displayClientMessage(
+                    Component.literal("Air mode -> " + modeName + " (" + affected + " aircraft)")
+                            .withStyle(ChatFormatting.AQUA), true);
+        }
+    }
+
+    public static void assignCounterBatteryMission(ServerLevel level, VehicleEntity artillery,
+                                                   java.util.UUID ownerId, Vec3 targetPos,
+                                                   long expiryTick, int salvoCount) {
+        setVehicleCrewFireMission(artillery, ownerId, targetPos, expiryTick, salvoCount);
+    }
+
+    private static void handleAttackEntityOrder(ServerLevel level, ServerPlayer sender,
+                                                int[] unitIds, int targetEntityId) {
+        if (targetEntityId < 0) return;
+        Entity rawTarget = level.getEntity(targetEntityId);
+        if (rawTarget == null || !rawTarget.isAlive()) return;
+        if (rawTarget instanceof VehicleEntity tv && tv.isWreck()) return;
+
+        net.minecraft.world.entity.LivingEntity livingTarget = null;
+        int targetVehId = -1;
+        if (rawTarget instanceof net.minecraft.world.entity.LivingEntity le) {
+            livingTarget = le;
+            if (le.getVehicle() instanceof VehicleEntity tv && !tv.isWreck()) {
+                targetVehId = tv.getId();
+            }
+        } else if (rawTarget instanceof VehicleEntity tv) {
+            targetVehId = tv.getId();
+            if (tv.getFirstPassenger() instanceof net.minecraft.world.entity.LivingEntity driver && driver.isAlive()) {
+                livingTarget = driver;
+            } else {
+                for (Entity p : tv.getPassengers()) {
+                    if (p instanceof net.minecraft.world.entity.LivingEntity le && le.isAlive()) {
+                        livingTarget = le;
+                        break;
+                    }
+                }
+            }
+        }
+
+        int affected = 0;
+        Set<Integer> seenVehicles = new HashSet<>();
+        for (int unitId : unitIds) {
+            Entity e = level.getEntity(unitId);
+            if (!(e instanceof Mob mob) || !mob.isAlive() || !UnitCrewAdapter.isCrewCapable(mob)) continue;
+            if (!UnitCrewAdapter.isSameOwnerOrSquad(mob, sender)) continue;
+            if (mob == rawTarget || mob == livingTarget) continue;
+
+            VehicleEntity mounted = mob.getVehicle() instanceof VehicleEntity v ? v : null;
+            VehicleEntity ucav = mounted == null ? UcavSupport.resolveClaimedUcav(mob) : null;
+            VehicleEntity activeVeh = mounted != null ? mounted : ucav;
+            if (activeVeh != null) {
+                if (activeVeh == rawTarget || (targetVehId >= 0 && activeVeh.getId() == targetVehId)) {
+                    continue;
+                }
+                if (!seenVehicles.add(activeVeh.getId())) continue;
+                Mob driver = mounted != null
+                        ? (activeVeh.getFirstPassenger() instanceof Mob d ? d : mob)
+                        : mob;
+                clearCrewDutyAndMission(level, activeVeh, driver, sender);
+                BoardVehicleGoal.clearParkDepot(driver);
+                BoardVehicleGoal.clearParkFieldSpot(driver);
+                if (HullClassifier.isAirplaneHull(activeVeh)) {
+                    if (activeVeh.onGround() || DriveAirplaneGoal.isPlaneParked(driver)) {
+                        DriveAirplaneGoal.orderTakeoff(driver);
+                    } else {
+                        DriveAirplaneGoal.clearPlaneOrders(driver);
+                    }
+                } else if (HullClassifier.isHelicopterHull(activeVeh)) {
+                    if (activeVeh.onGround() || DriveHelicopterGoal.isHeliParked(driver)) {
+                        DriveHelicopterGoal.orderTakeoff(driver);
+                    } else {
+                        DriveHelicopterGoal.clearHeliOrders(driver);
+                    }
+                }
+                Entity lockEnt = targetVehId >= 0 && rawTarget instanceof VehicleEntity
+                        ? rawTarget
+                        : (livingTarget != null && livingTarget.getVehicle() instanceof VehicleEntity lv
+                                ? lv : rawTarget);
+                if (mounted != null) {
+                    boolean isArty = HullClassifier.roleOf(activeVeh) == HullClassifier.Role.ARTILLERY
+                            || UltimaRatioCompat.isTriomphant(activeVeh);
+                    boolean isPlane = HullClassifier.isAirplaneHull(activeVeh);
+                    for (Entity p : activeVeh.getPassengers()) {
+                        if (p instanceof PmcUnitEntity crewPmc && UnitCrewAdapter.isSameOwnerOrSquad(crewPmc, sender)) {
+                            applyDesignatedAttack(crewPmc, livingTarget, targetVehId);
+                        }
+                    }
+                    if (isArty || isPlane) {
+                        long expiry = level.getGameTime() + 20L * 180L;
+                        setVehicleCrewEntityFireMission(activeVeh, sender.getUUID(), lockEnt, expiry,
+                                0, 0, 0, 0, 0);
+                        if (isArty) {
+                            ArtillerySupportTracker.trackActive(level, driver.getUUID(),
+                                    activeVeh.blockPosition(), lockEnt.blockPosition());
+                        }
+                    }
+                } else if (driver instanceof PmcUnitEntity opPmc) {
+                    applyDesignatedAttack(opPmc, livingTarget, targetVehId);
+                    long expiry = level.getGameTime() + 20L * 180L;
+                    MortarSupport.setEntityFireMission(driver, lockEnt, expiry, 0, 0, 0, 0, 0);
+                }
+                affected++;
+                continue;
+            }
+
+            if (mob instanceof PmcUnitEntity pmc && MortarSupport.hasClaim(mob)) {
+                applyDesignatedAttack(pmc, livingTarget, targetVehId);
+                Entity lockEnt = livingTarget != null && livingTarget.getVehicle() instanceof VehicleEntity lv
+                        ? lv : rawTarget;
+                long expiry = level.getGameTime() + 20L * 180L;
+                MortarSupport.setEntityFireMission(mob, lockEnt, expiry, 0, 0, 0, 0, 0);
+                ArtillerySupportTracker.trackActive(level, mob.getUUID(),
+                        mob.blockPosition(), lockEnt.blockPosition());
+                affected++;
+                continue;
+            }
+
+            if (mob instanceof PmcUnitEntity pmc && livingTarget != null) {
+                applyDesignatedAttack(pmc, livingTarget, targetVehId);
+                affected++;
+            } else if (mob instanceof PmcUnitEntity pmc && targetVehId >= 0) {
+                pmc.getPersistentData().putInt(
+                        com.poseidon.sem_classsystem.compat.TurretAllyCompat.NBT_ATTACK_VEHICLE_ID, targetVehId);
+                affected++;
+            }
+        }
+
+        if (affected > 0) {
+            String label = rawTarget.getDisplayName().getString();
+            sender.displayClientMessage(
+                    Component.literal("Attack order -> " + label + " (" + affected + ")").withStyle(ChatFormatting.RED),
+                    true);
+        }
+    }
+
+    private static void applyDesignatedAttack(PmcUnitEntity pmc,
+                                              @Nullable net.minecraft.world.entity.LivingEntity livingTarget,
+                                              int targetVehId) {
+        if (livingTarget != null) {
+            pmc.setAttackTargetId(livingTarget.getId());
+            pmc.setOrder(net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.ATTACK_THAT_TARGET);
+            pmc.setTarget(livingTarget);
+        } else {
+            pmc.setOrder(net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FREE_FIRE);
+        }
+        if (targetVehId >= 0) {
+            pmc.getPersistentData().putInt(
+                    com.poseidon.sem_classsystem.compat.TurretAllyCompat.NBT_ATTACK_VEHICLE_ID, targetVehId);
+        } else {
+            pmc.getPersistentData().remove(
+                    com.poseidon.sem_classsystem.compat.TurretAllyCompat.NBT_ATTACK_VEHICLE_ID);
+        }
+    }
+
+    private static void clearCrewDutyAndMission(ServerLevel level, VehicleEntity veh, Mob driver, ServerPlayer sender) {
+        clearVehicleCrewFireMission(veh, sender);
+        for (Entity p : veh.getPassengers()) {
+            if (p instanceof PmcUnitEntity pmc && UnitCrewAdapter.isSameOwnerOrSquad(pmc, sender)) {
+                int duty = com.poseidon.sem_classsystem.entity.ai.UnitChunkDutyGoal.dutyOf(pmc);
+                if (duty != 0) {
+                    com.poseidon.sem_classsystem.entity.ai.UnitChunkDutyGoal.clear(pmc);
+                    com.poseidon.sem_classsystem.event.GuardPostEvents.onPostDutyCleared(pmc, duty);
+                }
+            }
+        }
+        if (driver instanceof PmcUnitEntity pmc) {
+            int duty = com.poseidon.sem_classsystem.entity.ai.UnitChunkDutyGoal.dutyOf(pmc);
+            if (duty != 0) {
+                com.poseidon.sem_classsystem.entity.ai.UnitChunkDutyGoal.clear(pmc);
+                com.poseidon.sem_classsystem.event.GuardPostEvents.onPostDutyCleared(pmc, duty);
+            }
+        }
+    }
+
     private static boolean isDepotPadFree(ServerLevel level, BlockPos pad, VehicleEntity self, Set<BlockPos> reserved) {
         if (reserved.contains(pad)) return false;
         if (level.isLoaded(pad)) {
-            AABB box = new AABB(pad).inflate(2.6D, 2.5D, 2.6D);
+            double r = HullClassifier.isShipHull(self)
+                    ? Math.max(10.0D, self.getBbWidth() * 0.55D)
+                    : (HullClassifier.isAirplaneHull(self) ? 7.5D : 2.6D);
+            AABB box = new AABB(pad).inflate(r, 3.0D, r);
             List<VehicleEntity> blockers = level.getEntitiesOfClass(VehicleEntity.class, box,
                     v -> v != self && v.isAlive() && !v.isWreck());
             if (!blockers.isEmpty()) return false;
@@ -452,21 +1082,25 @@ public final class SbwAiHooks {
                 case 3 -> "Fire mission locked on [" + (pos != null ? pos.getX() + ", " + pos.getZ() : "?")
                         + "] (" + affected + " unit(s))";
                 case 4 -> "Fire mission cancelled (" + affected + " unit(s))";
-                case 5 -> "Parking & resupplying at Depot [" + label + "]";
+                case 5 -> "Parking & resupplying at [" + label + "]";
                 case 6 -> affected + " unit(s) operating " + (label.isEmpty() ? "drone" : label);
                 case 7 -> "Drone strike/recon locked on [" + (pos != null ? pos.getX() + ", " + pos.getZ() : "?")
                         + "] (" + affected + " drone(s))";
-                case 8 -> "Landing helicopter at [" + label + "]";
-                case 9 -> "Helicopter launching / holding hover";
+                case 8 -> "Landing aircraft at [" + label + "]";
+                case 9 -> "Aircraft launching / holding station";
                 case 10 -> "Parking " + affected + " vehicle(s) at [" + label + "]";
+                case 12 -> "Preset HOLD -> " + affected + " vehicle(s)";
+                case 13 -> "Preset ESCORT -> " + affected + " vehicle(s) following commander";
+                case 14 -> "Preset PATROL -> " + affected + " vehicle(s) around " + label;
+                case 15 -> "Preset RTB -> " + affected + " vehicle(s) returning to " + label;
                 default -> "";
             };
             if (!msg.isEmpty()) {
                 sender.displayClientMessage(Component.literal(msg).withStyle(ChatFormatting.GREEN), true);
             }
         } else if (outOfRange > 0) {
-            String err = actionOrdinal == 5
-                    ? "No Vehicle Depot Pad found within 256 blocks."
+            String err = (actionOrdinal == 5 || actionOrdinal == 15)
+                    ? "No free Vehicle Depot / Runway / Pier Pad found within range."
                     : "Target out of range! Increase range in config or move closer.";
             sender.displayClientMessage(
                     Component.literal(err).withStyle(ChatFormatting.RED), true);
@@ -483,6 +1117,23 @@ public final class SbwAiHooks {
                     Component.literal("No Drone in unit inventory or within 32 blocks.")
                             .withStyle(ChatFormatting.YELLOW), true);
         }
+    }
+
+    @Nullable
+    private static VehicleEntity findNearestUnclaimedUcav(ServerLevel level, Mob requester, BlockPos center, double radius) {
+        AABB box = new AABB(center).inflate(radius, 16.0D, radius);
+        VehicleEntity best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (VehicleEntity v : level.getEntitiesOfClass(VehicleEntity.class, box,
+                e -> e.isAlive() && !e.isWreck() && UcavSupport.isUnmannedPlane(e)
+                        && !UcavSupport.isClaimedByOther(e, requester))) {
+            double dSq = v.distanceToSqr(center.getX() + 0.5D, center.getY(), center.getZ() + 0.5D);
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                best = v;
+            }
+        }
+        return best;
     }
 
     @Nullable
@@ -515,9 +1166,6 @@ public final class SbwAiHooks {
     }
 
     private static boolean canBoardVehicle(ServerLevel level, Mob requester, VehicleEntity vehicle) {
-        if (HullClassifier.isMortar(vehicle) || HullClassifier.isType63(vehicle)) {
-            return true;
-        }
         java.util.UUID reqOwner = UnitCrewAdapter.getOwnerUuid(requester);
         for (Entity p : vehicle.getPassengers()) {
             if (p instanceof Player pl) {
@@ -541,6 +1189,7 @@ public final class SbwAiHooks {
     private static VehicleEntity findNearestBoardableVehicle(ServerLevel level, Mob requester,
                                                              BlockPos center, double radius) {
         boolean canHeli = UnitCrewAdapter.canFlyHelicopters(requester);
+        boolean canPlane = UnitCrewAdapter.canFlyAirplanes(requester);
         boolean canGround = UnitCrewAdapter.canUseVehicles(requester);
         AABB box = new AABB(center).inflate(radius, 12.0D, radius);
         VehicleEntity best = null;
@@ -549,9 +1198,12 @@ public final class SbwAiHooks {
                 v -> !v.isWreck() && !HullClassifier.isMortar(v) && !HullClassifier.isType63(v)
                         && v.getPassengers().size() < v.getMaxPassengers()
                         && canBoardVehicle(level, requester, v))) {
+            boolean isPlane = HullClassifier.isAirplaneHull(v);
             boolean isHeli = HullClassifier.isHelicopterHull(v);
             boolean isGround = HullClassifier.isGroundHull(v);
-            if ((isHeli && !canHeli) || (isGround && !canGround) || (!isHeli && !isGround)) continue;
+            boolean isShip = HullClassifier.isShipHull(v);
+            if ((isPlane && !canPlane) || (isHeli && !canHeli) || ((isGround || isShip) && !canGround)
+                    || (!isPlane && !isHeli && !isGround && !isShip)) continue;
             double dSq = v.distanceToSqr(center.getX() + 0.5D, center.getY(), center.getZ() + 0.5D);
             if (dSq < bestDistSq) {
                 bestDistSq = dSq;
@@ -562,12 +1214,15 @@ public final class SbwAiHooks {
     }
 
     @Nullable
-    private static VehicleEntity findNearestIndirectLauncher(ServerLevel level, BlockPos center, double radius) {
+    private static VehicleEntity findNearestIndirectLauncher(ServerLevel level, Mob requester,
+                                                             BlockPos center, double radius) {
         AABB box = new AABB(center).inflate(radius, 12.0D, radius);
         VehicleEntity best = null;
         double bestDistSq = Double.MAX_VALUE;
         for (VehicleEntity v : level.getEntitiesOfClass(VehicleEntity.class, box,
-                e -> e.isAlive() && (e instanceof MortarEntity || e instanceof Type63Entity))) {
+                e -> e.isAlive() && !e.isWreck()
+                        && (e instanceof MortarEntity || e instanceof Type63Entity)
+                        && !MortarSupport.isClaimedByOther(e, requester))) {
             double dSq = v.distanceToSqr(center.getX() + 0.5D, center.getY(), center.getZ() + 0.5D);
             if (dSq < bestDistSq) {
                 bestDistSq = dSq;
@@ -596,29 +1251,26 @@ public final class SbwAiHooks {
     // Per-tick shared entity snapshot so map marker sync, drone intel, and artillery battery
     // tracking share ONE sweep of level.getAllEntities() instead of 4-5 redundant full sweeps.
     private static final class LevelEntitySnapshot {
-        final String dim;
         final long gameTime;
         final List<DroneEntity> drones = new ArrayList<>();
         final List<VehicleEntity> vehicles = new ArrayList<>();
         final List<Mob> crewMobs = new ArrayList<>();
         final Map<java.util.UUID, List<Mob>> mortarClaims = new java.util.HashMap<>();
 
-        LevelEntitySnapshot(String dim, long gameTime) {
-            this.dim = dim;
+        LevelEntitySnapshot(long gameTime) {
             this.gameTime = gameTime;
         }
     }
 
-    private static LevelEntitySnapshot cachedSnapshot = null;
+    private static final Map<ServerLevel, LevelEntitySnapshot> SNAPSHOT_CACHE = new java.util.IdentityHashMap<>();
 
     private static LevelEntitySnapshot snapshotOf(ServerLevel level) {
-        String dim = level.dimension().location().toString();
         long now = level.getGameTime();
-        LevelEntitySnapshot cur = cachedSnapshot;
-        if (cur != null && cur.gameTime == now && cur.dim.equals(dim)) {
+        LevelEntitySnapshot cur = SNAPSHOT_CACHE.get(level);
+        if (cur != null && cur.gameTime == now) {
             return cur;
         }
-        LevelEntitySnapshot snap = new LevelEntitySnapshot(dim, now);
+        LevelEntitySnapshot snap = new LevelEntitySnapshot(now);
         for (Entity e : level.getAllEntities()) {
             if (!e.isAlive()) continue;
             if (e instanceof DroneEntity d) {
@@ -635,7 +1287,7 @@ public final class SbwAiHooks {
                 }
             }
         }
-        cachedSnapshot = snap;
+        SNAPSHOT_CACHE.put(level, snap);
         return snap;
     }
 
@@ -675,18 +1327,33 @@ public final class SbwAiHooks {
                     ? "FPV Drone"
                     : (ammo > 0 ? "Bomber Drone (" + ammo + ")" : "Scout Drone");
             float hp = d.getMaxHealth() > 0.0F ? d.getHealth() / d.getMaxHealth() : 1.0F;
+            int droneFuel = (d.hasEnergyStorage() && d.getMaxEnergy() > 0)
+                    ? net.minecraft.util.Mth.clamp((int) Math.round(100.0D * d.getEnergy() / d.getMaxEnergy()), 0, 100)
+                    : -1;
+            double dTargetX = Double.NaN;
+            double dTargetZ = Double.NaN;
+            if (alleg == 1 && pilot != null) {
+                Vec3 dMission = DroneSupport.getActiveMission(pilot);
+                if (dMission != null) {
+                    dTargetX = dMission.x;
+                    dTargetZ = dMission.z;
+                }
+            }
             out.add(new com.poseidon.sem_classsystem.map.VehicleMarker(
                     d.getId(), d.getX(), d.getY(), d.getZ(), dim,
                     "DRONE", droneLabel,
                     (pilot != null || ctrlPlayer != null) ? 1 : 0, 1,
                     false, hp, alleg, crewIds,
-                    (float) ClassSystemConfig.sbwDroneMaxRange()));
+                    (float) ClassSystemConfig.sbwDroneMaxRange(),
+                    droneFuel, false, "", 0, dTargetX, dTargetZ));
         }
         for (VehicleEntity v : snap.vehicles) {
             if (!v.isAlive() || v.isWreck()) continue;
             boolean isMortar = HullClassifier.isMortar(v) || HullClassifier.isType63(v);
             boolean isHeli = HullClassifier.isHelicopterHull(v);
-            if (!isMortar && !isHeli && !HullClassifier.isGroundHull(v)) continue;
+            boolean isPlane = HullClassifier.isAirplaneHull(v);
+            boolean isShip = HullClassifier.isShipHull(v);
+            if (!isMortar && !isHeli && !isPlane && !isShip && !HullClassifier.isGroundHull(v)) continue;
             HullClassifier.Role role = HullClassifier.roleOf(v);
             String roleTag = isMortar ? "MORTAR" : switch (role) {
                 case TANK -> "TANK";
@@ -695,6 +1362,8 @@ public final class SbwAiHooks {
                 case ARTILLERY -> "ARTY";
                 case EMPLACEMENT -> "TOW";
                 case ATTACK_HELI, TRANSPORT_HELI -> "HELI";
+                case PLANE_ATTACK, PLANE_FIGHTER, PLANE_GUNSHIP, PLANE_TRANSPORT -> "PLANE";
+                case SHIP -> UltimaRatioCompat.isTriomphant(v) ? "SSBN" : "SHIP";
                 default -> "CAR";
             };
             String label = v.getDisplayName().getString();
@@ -714,11 +1383,26 @@ public final class SbwAiHooks {
                         || DepotSavedData.canAccess(level, viewerId, pl.getUUID())))
                         || (p instanceof Mob m && UnitCrewAdapter.isOwned(m)
                         && DepotSavedData.canAccess(level, viewerId, UnitCrewAdapter.getOwnerUuid(m)))
-                        || p instanceof com.poseidon.sem_classsystem.entity.VdfUnitEntity) {
+                        || UnitCrewAdapter.isFriendlyNpcFaction(p)) {
                     hasFriendly = true;
                 } else if (p instanceof Player || (p instanceof Mob m
                         && (UnitCrewAdapter.isHostileFaction(m) || UnitCrewAdapter.isOwned(m)))) {
                     hasHostile = true;
+                }
+            }
+            if (isPlane && UcavSupport.isUnmannedPlane(v)) {
+                Mob ucavOp = UcavSupport.getAiOperator(v);
+                if (ucavOp != null) {
+                    crewCount = Math.max(crewCount, 1);
+                    if (UnitCrewAdapter.isSameOwnerOrSquad(ucavOp, viewer)) {
+                        hasOwn = true;
+                        ownedCrew.add(ucavOp.getId());
+                    } else if (UnitCrewAdapter.isOwned(ucavOp)
+                            && DepotSavedData.canAccess(level, viewerId, UnitCrewAdapter.getOwnerUuid(ucavOp))) {
+                        hasFriendly = true;
+                    } else if (UnitCrewAdapter.isHostileFaction(ucavOp) || UnitCrewAdapter.isOwned(ucavOp)) {
+                        hasHostile = true;
+                    }
                 }
             }
             if (isMortar) {
@@ -749,8 +1433,52 @@ public final class SbwAiHooks {
                 maxFireRange = (float) ClassSystemConfig.sbwMortarMaxRange();
             } else if (role == HullClassifier.Role.ARTILLERY) {
                 maxFireRange = (float) VehicleWeapons.computeArtilleryMaxRange(v);
+            } else if (isPlane) {
+                maxFireRange = (float) ClassSystemConfig.sbwPlaneCasRange();
             }
             int[] ownedCrewIds = ownedCrew.stream().mapToInt(Integer::intValue).toArray();
+            int fuelPct = (crewAlleg == 1 && v.hasEnergyStorage() && v.getMaxEnergy() > 0)
+                    ? net.minecraft.util.Mth.clamp((int) Math.round(100.0D * v.getEnergy() / v.getMaxEnergy()), 0, 100)
+                    : -1;
+            boolean lowAmmo = crewAlleg == 1 && !isMortar
+                    && (isPlane ? (VehicleWeapons.isAircraftWinchester(v) || VehicleWeapons.isVehicleLowAmmo(v))
+                            : VehicleWeapons.isVehicleLowAmmo(v));
+            String statusTag = (crewAlleg == 1 || crewAlleg == 3)
+                    ? VehicleCrewCoordinator.getVehicleStatus(v) : "";
+            Mob leadCrew = v.getFirstPassenger() instanceof Mob m ? m
+                    : (isPlane && UcavSupport.isUnmannedPlane(v) ? UcavSupport.getAiOperator(v) : null);
+            int airMode = (isPlane && crewAlleg == 1 && leadCrew != null)
+                    ? DriveAirplaneGoal.getAirMode(leadCrew) : 0;
+            double targetX = Double.NaN;
+            double targetZ = Double.NaN;
+            if (crewAlleg == 1 && leadCrew != null) {
+                Entity des = VehicleCrewCoordinator.resolveDesignatedTargetEntity(v, leadCrew);
+                if (des == null && leadCrew.getTarget() != null && leadCrew.getTarget().isAlive()) {
+                    des = leadCrew.getTarget();
+                }
+                if (des != null && des.isAlive() && des.level() == level) {
+                    targetX = des.getX();
+                    targetZ = des.getZ();
+                } else {
+                    Vec3 fm = MortarSupport.getActiveFireMission(leadCrew);
+                    if (fm != null) {
+                        targetX = fm.x;
+                        targetZ = fm.z;
+                    }
+                }
+            }
+            if (crewAlleg == 1 && leadCrew != null) {
+                if (lowAmmo) {
+                    com.poseidon.sem_classsystem.world.AlertFeed.push(
+                            level, viewerId, "low_ammo_" + v.getUUID(), 1200L,
+                            "[LOGI] Low ammo / Winchester: " + label);
+                }
+                if (fuelPct >= 0 && fuelPct <= 15) {
+                    com.poseidon.sem_classsystem.world.AlertFeed.push(
+                            level, viewerId, "low_fuel_" + v.getUUID(), 1200L,
+                            "[LOGI] Low fuel (" + fuelPct + "%): " + label);
+                }
+            }
             out.add(new com.poseidon.sem_classsystem.map.VehicleMarker(
                     v.getId(),
                     v.getX(), v.getY(), v.getZ(),
@@ -761,7 +1489,13 @@ public final class SbwAiHooks {
                     hpFrac,
                     crewAlleg,
                     ownedCrewIds,
-                    maxFireRange));
+                    maxFireRange,
+                    fuelPct,
+                    lowAmmo,
+                    statusTag,
+                    airMode,
+                    targetX,
+                    targetZ));
         }
         return out;
     }
@@ -798,19 +1532,35 @@ public final class SbwAiHooks {
                 ? depot.ownerUuid()
                 : DepotSavedData.get(level).ownerOf(level, pos);
         if (depotOwner != null && !DepotSavedData.PUBLIC_OWNER.equals(depotOwner)) {
-            for (Entity p : v.getPassengers()) {
-                if (p instanceof Player pl && !DepotSavedData.canAccess(level, pl.getUUID(), depotOwner)) {
-                    return;
+            if (v.getPassengers().isEmpty()) {
+                String lastDriver = v.getLastDriverUUID();
+                if (lastDriver != null && !lastDriver.isEmpty()) {
+                    try {
+                        java.util.UUID lastId = java.util.UUID.fromString(lastDriver);
+                        if (!DepotSavedData.canAccess(level, lastId, depotOwner)) {
+                            return;
+                        }
+                    } catch (IllegalArgumentException ignored) {
+                    }
                 }
-                if (p instanceof Mob m) {
-                    if (UnitCrewAdapter.isHostileFaction(m)) return;
-                    java.util.UUID mobOwner = UnitCrewAdapter.getOwnerUuid(m);
-                    if (mobOwner != null && !DepotSavedData.canAccess(level, mobOwner, depotOwner)) {
+            } else {
+                for (Entity p : v.getPassengers()) {
+                    if (p instanceof Player pl && !DepotSavedData.canAccess(level, pl.getUUID(), depotOwner)) {
                         return;
+                    }
+                    if (p instanceof Mob m) {
+                        if (UnitCrewAdapter.isHostileFaction(m)) return;
+                        java.util.UUID mobOwner = UnitCrewAdapter.getOwnerUuid(m);
+                        if (mobOwner != null && !DepotSavedData.canAccess(level, mobOwner, depotOwner)) {
+                            return;
+                        }
                     }
                 }
             }
         }
+
+        // Collect pad + 2-block adjacent container handlers ONCE per service tick (avoids 3-7x 50-block scans)
+        List<IItemHandler> depotSources = collectDepotSupplyHandlers(level, pos, depot);
 
         // 1. Real FE Power transfer
         if (v.hasEnergyStorage() && depot.energyStored() > 0) {
@@ -832,7 +1582,7 @@ public final class SbwAiHooks {
                 || v.getMainEngineHealth() < v.getEngineMaxHealth()
                 || v.getSubEngineHealth() < v.getEngineMaxHealth();
         if (needsRepair) {
-            if (depot.repairReserve() < 1.0F && consumeRepairItem(level, pos, depot)) {
+            if (depot.repairReserve() < 1.0F && consumeRepairItem(depotSources)) {
                 depot.setRepairReserve(depot.repairReserve() + 25.0F);
             }
             if (depot.repairReserve() >= 1.0F) {
@@ -867,33 +1617,56 @@ public final class SbwAiHooks {
             }
         }
 
-        // 3. Real ammo resupply from pad + 2-block adjacent chests into vehicle ITEM_HANDLER (or FCP hold)
-        IItemHandler vehInv = v.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve().orElse(null);
-        if (vehInv == null && FcpCompat.hasHold(v)) {
-            var hold = FcpCompat.getHold(v);
-            if (hold != null) {
-                vehInv = new net.minecraftforge.items.wrapper.InvWrapper(hold);
+        // 3. Real ammo resupply from pad + 2-block adjacent chests into vehicle ITEM_HANDLER (or FCP hold / Tom-6 melon)
+        if (VehicleWeapons.isTom6(v)) {
+            if (!VehicleWeapons.tom6HasMelon(v)) {
+                for (IItemHandler src : depotSources) {
+                    if (consumeMelonBlockFrom(src)) {
+                        VehicleWeapons.tryReloadTom6Melon(v);
+                        break;
+                    }
+                }
             }
-        }
-        if (vehInv != null) {
-            transferSupplyBatch(depot.itemHandler(), vehInv);
-            for (BlockPos p : BlockPos.betweenClosed(pos.offset(-2, 0, -2), pos.offset(2, 1, 2))) {
-                if (p.equals(pos)) continue;
-                BlockEntity be = level.getBlockEntity(p);
-                if (be == null || be instanceof VehicleDepotBlockEntity) continue;
-                IItemHandler adj = be.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve().orElse(null);
-                if (adj != null) {
-                    transferSupplyBatch(adj, vehInv);
+        } else if (v instanceof SodayoPickUpRocketEntity || v instanceof Type63Entity) {
+            loadRocketBarrelsFromDepot(level, depotSources, v);
+        } else {
+            IItemHandler vehInv = v.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve().orElse(null);
+            if (vehInv == null && FcpCompat.hasHold(v)) {
+                var hold = FcpCompat.getHold(v);
+                if (hold != null) {
+                    vehInv = new net.minecraftforge.items.wrapper.InvWrapper(hold);
+                }
+            }
+            if (vehInv != null) {
+                for (IItemHandler src : depotSources) {
+                    if (transferSupplyBatch(src, vehInv)) {
+                        break;
+                    }
                 }
             }
         }
 
         // 4. Vehicle Depot crew rest & rations for mounted owned units
-        serviceDepotCrew(level, pos, depot, v);
+        serviceDepotCrew(depotSources, v);
     }
 
-    private static void serviceDepotCrew(ServerLevel level, BlockPos pos,
-                                         VehicleDepotBlockEntity depot, VehicleEntity v) {
+    private static List<IItemHandler> collectDepotSupplyHandlers(ServerLevel level, BlockPos pos,
+                                                                 VehicleDepotBlockEntity depot) {
+        List<IItemHandler> out = new ArrayList<>();
+        out.add(depot.itemHandler());
+        for (BlockPos p : BlockPos.betweenClosed(pos.offset(-2, 0, -2), pos.offset(2, 1, 2))) {
+            if (p.equals(pos)) continue;
+            BlockEntity be = level.getBlockEntity(p);
+            if (be == null || be instanceof VehicleDepotBlockEntity) continue;
+            IItemHandler adj = be.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve().orElse(null);
+            if (adj != null) {
+                out.add(adj);
+            }
+        }
+        return out;
+    }
+
+    private static void serviceDepotCrew(List<IItemHandler> depotSources, VehicleEntity v) {
         if (!com.poseidon.sem_classsystem.config.ClassSystemConfig.needsEnabled()) return;
         for (Entity p : v.getPassengers()) {
             if (!(p instanceof PmcUnitEntity pmc)
@@ -904,7 +1677,7 @@ public final class SbwAiHooks {
                     pmc, VehicleDepotBlockEntity.SERVICE_INTERVAL);
             if (com.poseidon.sem_classsystem.needs.UnitNeeds.hunger(pmc) <= 14
                     && (pmc.getTarget() == null || !pmc.getTarget().isAlive())) {
-                ItemStack ration = takeDepotFood(level, pos, depot, pmc);
+                ItemStack ration = takeDepotFood(depotSources, pmc);
                 if (!ration.isEmpty()) {
                     com.poseidon.sem_classsystem.needs.UnitNeeds.feed(pmc, ration);
                 }
@@ -912,19 +1685,10 @@ public final class SbwAiHooks {
         }
     }
 
-    private static ItemStack takeDepotFood(ServerLevel level, BlockPos pos,
-                                           VehicleDepotBlockEntity depot, PmcUnitEntity unit) {
-        ItemStack fromDepot = extractSafeFoodFromHandler(depot.itemHandler(), unit);
-        if (!fromDepot.isEmpty()) return fromDepot;
-        for (BlockPos p : BlockPos.betweenClosed(pos.offset(-2, 0, -2), pos.offset(2, 1, 2))) {
-            if (p.equals(pos)) continue;
-            BlockEntity be = level.getBlockEntity(p);
-            if (be == null || be instanceof VehicleDepotBlockEntity) continue;
-            IItemHandler adj = be.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve().orElse(null);
-            if (adj != null) {
-                ItemStack fromAdj = extractSafeFoodFromHandler(adj, unit);
-                if (!fromAdj.isEmpty()) return fromAdj;
-            }
+    private static ItemStack takeDepotFood(List<IItemHandler> depotSources, PmcUnitEntity unit) {
+        for (IItemHandler src : depotSources) {
+            ItemStack found = extractSafeFoodFromHandler(src, unit);
+            if (!found.isEmpty()) return found;
         }
         // Fallback to unit's own storage / carried food if depot has none
         var selfCap = unit.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve();
@@ -956,14 +1720,19 @@ public final class SbwAiHooks {
         return bestSlot >= 0 ? handler.extractItem(bestSlot, 1, false) : ItemStack.EMPTY;
     }
 
-    private static boolean consumeRepairItem(ServerLevel level, BlockPos pos, VehicleDepotBlockEntity depot) {
-        if (extractRepairFrom(depot.itemHandler())) return true;
-        for (BlockPos p : BlockPos.betweenClosed(pos.offset(-2, 0, -2), pos.offset(2, 1, 2))) {
-            if (p.equals(pos)) continue;
-            BlockEntity be = level.getBlockEntity(p);
-            if (be == null || be instanceof VehicleDepotBlockEntity) continue;
-            IItemHandler adj = be.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve().orElse(null);
-            if (adj != null && extractRepairFrom(adj)) return true;
+    private static boolean consumeMelonBlockFrom(IItemHandler handler) {
+        for (int i = 0; i < handler.getSlots(); i++) {
+            ItemStack s = handler.getStackInSlot(i);
+            if (!s.isEmpty() && s.is(Items.MELON)) {
+                return !handler.extractItem(i, 1, false).isEmpty();
+            }
+        }
+        return false;
+    }
+
+    private static boolean consumeRepairItem(List<IItemHandler> depotSources) {
+        for (IItemHandler src : depotSources) {
+            if (extractRepairFrom(src)) return true;
         }
         return false;
     }
@@ -986,7 +1755,42 @@ public final class SbwAiHooks {
         return p.contains("repair") || p.contains("steel_ingot");
     }
 
-    private static void transferSupplyBatch(IItemHandler source, IItemHandler target) {
+    private static void loadRocketBarrelsFromDepot(ServerLevel level, List<IItemHandler> depotSources,
+                                                   VehicleEntity v) {
+        var items = v.getItems();
+        int cap = Math.min(12, items.size());
+        int loaded = 0;
+        for (int b = 0; b < cap && loaded < 4; b++) {
+            if (!items.get(b).isEmpty()) continue;
+            ItemStack rocket = ItemStack.EMPTY;
+            for (IItemHandler src : depotSources) {
+                rocket = extractMediumRocketFrom(src);
+                if (!rocket.isEmpty()) break;
+            }
+            if (rocket.isEmpty()) break;
+            items.set(b, rocket.copyWithCount(1));
+            loaded++;
+        }
+        if (loaded > 0) {
+            v.setChanged();
+            level.playSound(null, v.getX(), v.getY(), v.getZ(),
+                    ModSounds.TYPE_63_RELOAD.get(), SoundSource.BLOCKS, 0.85F,
+                    0.95F + v.getRandom().nextFloat() * 0.1F);
+        }
+    }
+
+    private static ItemStack extractMediumRocketFrom(IItemHandler handler) {
+        for (int i = 0; i < handler.getSlots(); i++) {
+            ItemStack s = handler.getStackInSlot(i);
+            if (!s.isEmpty() && s.getItem() instanceof MediumRocketItem) {
+                ItemStack extracted = handler.extractItem(i, 1, false);
+                if (!extracted.isEmpty()) return extracted;
+            }
+        }
+        return ItemStack.EMPTY;
+    }
+
+    private static boolean transferSupplyBatch(IItemHandler source, IItemHandler target) {
         for (int i = 0; i < source.getSlots(); i++) {
             ItemStack slot = source.getStackInSlot(i);
             if (slot.isEmpty() || isRepairMaterial(slot) || !isVehicleAmmoOrFuel(slot)) continue;
@@ -996,31 +1800,63 @@ public final class SbwAiHooks {
             int fit = pull.getCount() - rem.getCount();
             if (fit > 0) {
                 ItemStack actual = source.extractItem(i, fit, false);
-                ItemHandlerHelper.insertItemStacked(target, actual, false);
-                return; // 1 batch per 10-tick cycle for smooth, low-CPU loading
+                ItemStack leftover = ItemHandlerHelper.insertItemStacked(target, actual, false);
+                if (!leftover.isEmpty()) {
+                    ItemHandlerHelper.insertItemStacked(source, leftover, false);
+                }
+                return true; // 1 batch per 10-tick cycle for smooth, low-CPU loading
+            }
+        }
+        return false;
+    }
+
+    private static boolean isVehicleAmmoOrFuel(ItemStack stack) {
+        if (stack.getItem() instanceof com.tacz.guns.api.item.IAmmo
+                || stack.getItem() instanceof com.tacz.guns.api.item.IAmmoBox
+                || stack.getItem() instanceof MediumRocketItem) {
+            return true;
+        }
+        ResourceLocation key = ForgeRegistries.ITEMS.getKey(stack.getItem());
+        if (key == null) return false;
+        String ns = key.getNamespace();
+        if (!"superbwarfare".equals(ns) && !"fcp".equals(ns) && !"ultimaratio".equals(ns)) {
+            return false;
+        }
+        String p = key.getPath();
+        return p.contains("ammo") || p.contains("shell") || p.contains("missile")
+                || p.contains("rocket") || p.contains("bomb") || p.contains("grenade")
+                || p.contains("bullet") || p.contains("cartridge") || p.contains("magazine")
+                || p.contains("mortar") || p.contains("battery") || p.contains("fuel")
+                || p.contains("coal") || p.contains("charge") || p.contains("swarm");
+    }
+
+    private static void setVehicleCrewEntityFireMission(VehicleEntity v, java.util.UUID ownerUuid, Entity target,
+                                                        long expiry, int salvoCount,
+                                                        int shellMode, int arcMode, int patternMode,
+                                                        int airWeaponMode) {
+        for (Entity p : v.getPassengers()) {
+            if (p instanceof Mob m && m.isAlive() && UnitCrewAdapter.isCrewCapable(m)
+                    && ownerUuid.equals(UnitCrewAdapter.getOwnerUuid(m))) {
+                MortarSupport.setEntityFireMission(m, target, expiry, salvoCount,
+                        shellMode, arcMode, patternMode, airWeaponMode);
             }
         }
     }
 
-    private static boolean isVehicleAmmoOrFuel(ItemStack stack) {
-        ResourceLocation key = ForgeRegistries.ITEMS.getKey(stack.getItem());
-        if (key == null) return false;
-        String ns = key.getNamespace();
-        return "superbwarfare".equals(ns) || "fcp".equals(ns) || "tacz".equals(ns);
-    }
-
     private static void setVehicleCrewFireMission(VehicleEntity v, java.util.UUID ownerUuid, Vec3 missionVec,
                                                   long expiry, int salvoCount) {
-        setVehicleCrewFireMission(v, ownerUuid, missionVec, expiry, salvoCount, 0, 0, 0, false);
+        setVehicleCrewFireMission(v, ownerUuid, missionVec, expiry, salvoCount, 0, 0, 0, 0, false);
     }
 
     private static void setVehicleCrewFireMission(VehicleEntity v, java.util.UUID ownerUuid, Vec3 missionVec,
                                                   long expiry, int salvoCount,
-                                                  int shellMode, int arcMode, int patternMode, boolean autoY) {
+                                                  int shellMode, int arcMode, int patternMode,
+                                                  int airWeaponMode, boolean autoY) {
         for (Entity p : v.getPassengers()) {
             if (p instanceof Mob m && m.isAlive() && UnitCrewAdapter.isCrewCapable(m)
                     && ownerUuid.equals(UnitCrewAdapter.getOwnerUuid(m))) {
-                MortarSupport.setFireMission(m, missionVec, expiry, salvoCount, shellMode, arcMode, patternMode, autoY);
+                MortarSupport.setFireMission(m, missionVec, expiry, salvoCount,
+                        shellMode, arcMode, patternMode, airWeaponMode, autoY);
             }
         }
     }
@@ -1073,6 +1909,9 @@ public final class SbwAiHooks {
     }
 
     private static boolean artilleryVehicleHasAmmo(VehicleEntity v, java.util.UUID ownerUuid) {
+        if (v instanceof SodayoPickUpRocketEntity) {
+            return VehicleWeapons.countArtilleryAmmo(v) != 0;
+        }
         for (Entity p : v.getPassengers()) {
             if (p instanceof Mob m && m.isAlive() && ownerUuid.equals(UnitCrewAdapter.getOwnerUuid(m))) {
                 int seatIdx = v.getSeatIndex(m);
@@ -1097,6 +1936,89 @@ public final class SbwAiHooks {
 
     public static void tickArtillerySupport(ServerLevel level) {
         ArtillerySupportTracker.tickLevel(level);
+        if (level.getGameTime() % 100L == 0L) {
+            LevelEntitySnapshot snap = snapshotOf(level);
+            EnemyCommanderCoordinator.tick(level, snap.vehicles, snap.crewMobs);
+        }
+    }
+
+    public static List<com.poseidon.sem_classsystem.map.DepotPadMarker> collectDepotPadMarkers(
+            ServerLevel level, ServerPlayer viewer) {
+        java.util.UUID viewerId = viewer.getUUID();
+        List<DepotSavedData.PadInfo> entries = DepotSavedData.get(level).allAccessibleEntries(level, viewerId);
+        List<com.poseidon.sem_classsystem.map.DepotPadMarker> out = new ArrayList<>(entries.size());
+        for (DepotSavedData.PadInfo info : entries) {
+            BlockPos pos = info.pos();
+            int fuelPct = -1;
+            boolean occupied = false;
+            if (level.isLoaded(pos)) {
+                BlockEntity be = level.getBlockEntity(pos);
+                if (be instanceof VehicleDepotBlockEntity depot && depot.maxEnergy() > 0) {
+                    fuelPct = net.minecraft.util.Mth.clamp(
+                            (int) Math.round(100.0D * depot.energyStored() / depot.maxEnergy()), 0, 100);
+                }
+                double rad = info.kind() == DepotSavedData.KIND_PIER ? 12.0D
+                        : (info.kind() == DepotSavedData.KIND_RUNWAY ? 7.5D : 2.6D);
+                occupied = !level.getEntitiesOfClass(VehicleEntity.class,
+                        new AABB(pos).inflate(rad, 4.0D, rad),
+                        v -> v.isAlive() && !v.isWreck()).isEmpty();
+            }
+            boolean own = viewerId.equals(info.owner()) || DepotSavedData.PUBLIC_OWNER.equals(info.owner());
+            out.add(new com.poseidon.sem_classsystem.map.DepotPadMarker(pos, info.kind(), occupied, fuelPct, own));
+        }
+        return out;
+    }
+
+    private static void handleNavalAndLogiOrders(ServerLevel level, ServerPlayer sender,
+                                                 int actionOrdinal, int[] unitIds,
+                                                 @Nullable BlockPos targetPos) {
+        int affected = 0;
+        String detail = "";
+        Set<Integer> seen = new HashSet<>();
+        for (int unitId : unitIds) {
+            Entity e = level.getEntity(unitId);
+            if (!(e instanceof Mob mob) || !mob.isAlive() || !UnitCrewAdapter.isCrewCapable(mob)) continue;
+            if (!UnitCrewAdapter.isSameOwnerOrSquad(mob, sender)) continue;
+            if (!(mob.getVehicle() instanceof VehicleEntity veh) || veh.isWreck()) continue;
+            if (!seen.add(veh.getId())) continue;
+            Mob driver = veh.getFirstPassenger() instanceof Mob d ? d : mob;
+            if (!UnitCrewAdapter.isSameOwnerOrSquad(driver, sender)) continue;
+
+            if (actionOrdinal == 18) { // SHIP_BEACH_ASSAULT
+                if (!HullClassifier.isShipHull(veh) || UltimaRatioCompat.isTriomphant(veh) || targetPos == null) continue;
+                BoardVehicleGoal.clearParkDepot(driver);
+                BoardVehicleGoal.clearParkFieldSpot(driver);
+                UnitCrewAdapter.data(driver).putLong(DriveShipGoal.NBT_AMPHIB_DEST, targetPos.asLong());
+                detail = targetPos.getX() + ", " + targetPos.getZ();
+                affected++;
+            } else if (actionOrdinal == 19) { // SUB_TOGGLE_DEPTH
+                if (!UltimaRatioCompat.isTriomphant(veh)) continue;
+                var tag = UnitCrewAdapter.data(driver);
+                boolean nextSurf = !tag.getBoolean(DriveShipGoal.NBT_SUB_SURFACE);
+                if (nextSurf) {
+                    tag.putBoolean(DriveShipGoal.NBT_SUB_SURFACE, true);
+                    detail = "SURFACE";
+                } else {
+                    tag.remove(DriveShipGoal.NBT_SUB_SURFACE);
+                    detail = "DIVE";
+                }
+                affected++;
+            } else if (actionOrdinal == 20) { // TOGGLE_LOGISTICS_MODE
+                if (!HullClassifier.isDrivableGroundHull(veh) && !HullClassifier.isShipHull(veh)) continue;
+                if (UltimaRatioCompat.isTriomphant(veh)) continue;
+                boolean on = LogisticsTruckGoal.toggle(driver);
+                detail = on ? "ON" : "OFF";
+                affected++;
+            }
+        }
+        if (affected > 0) {
+            String msg = switch (actionOrdinal) {
+                case 18 -> "Beach assault -> [" + detail + "] (" + affected + " boat(s))";
+                case 19 -> "SSBN order -> " + detail + " (" + affected + ")";
+                default -> "Logistics Shuttle Mode -> " + detail + " (" + affected + " vehicle(s))";
+            };
+            sender.displayClientMessage(Component.literal(msg).withStyle(ChatFormatting.AQUA), true);
+        }
     }
 
     public static void syncLoadedBatteries(ServerLevel level) {
@@ -1106,7 +2028,7 @@ public final class SbwAiHooks {
         for (LiveBattery lb : collectLiveBatteries(level, null)) {
             data.upsert(new com.poseidon.sem_classsystem.world.ArtilleryBatterySavedData.BatteryRecord(
                     lb.rep().getUUID(), lb.ownerUuid(), dim, lb.pos(),
-                    lb.roleTag(), lb.name(), lb.minRange(), lb.maxRange(), lb.ammoCount()));
+                    lb.roleTag(), lb.name(), lb.minRange(), lb.maxRange(), lb.ammoCount(), lb.capabilities()));
         }
     }
 
@@ -1121,7 +2043,8 @@ public final class SbwAiHooks {
             int ammoCount,
             int loadedRounds,
             int magCapacity,
-            boolean readyToFire
+            boolean readyToFire,
+            int capabilities
     ) {}
 
     private static List<LiveBattery> collectLiveBatteries(ServerLevel level, @Nullable java.util.UUID ownerFilter) {
@@ -1133,7 +2056,8 @@ public final class SbwAiHooks {
             if (owner == null || (ownerFilter != null && !ownerFilter.equals(owner))) continue;
 
             if (mob.getVehicle() instanceof VehicleEntity v && !v.isWreck()
-                    && HullClassifier.roleOf(v) == HullClassifier.Role.ARTILLERY
+                    && (HullClassifier.roleOf(v) == HullClassifier.Role.ARTILLERY
+                    || UltimaRatioCompat.isTriomphant(v))
                     && UnitCrewAdapter.canUseVehicles(mob)) {
                 if (!seenArtilleryVehicles.add(v.getId())) continue;
                 Mob rep = pickArtilleryRepresentative(v, owner);
@@ -1145,9 +2069,56 @@ public final class SbwAiHooks {
                     ammoCount = 1;
                 }
                 VehicleWeapons.ArtilleryLoadStatus loadStatus = VehicleWeapons.inspectArtilleryLoadStatus(v, rep);
-                out.add(new LiveBattery(rep, owner, v.blockPosition(), "ARTY",
+                int caps = VehicleWeapons.computeRadioCapabilities(v);
+                String roleTag = UltimaRatioCompat.isTriomphant(v) ? "SSBN" : "ARTY";
+                out.add(new LiveBattery(rep, owner, v.blockPosition(), roleTag,
                         v.getDisplayName().getString(), minR, maxR, ammoCount,
-                        loadStatus.loadedRounds(), loadStatus.magCapacity(), loadStatus.readyToFire()));
+                        loadStatus.loadedRounds(), loadStatus.magCapacity(), loadStatus.readyToFire(), caps));
+            } else if (mob.getVehicle() instanceof VehicleEntity v && !v.isWreck()
+                    && HullClassifier.isAirplaneHull(v)
+                    && v.getSeatIndex(mob) == 0
+                    && UnitCrewAdapter.canFlyAirplanes(mob)) {
+                if (!seenArtilleryVehicles.add(v.getId())) continue;
+                HullClassifier.Role pRole = HullClassifier.roleOf(v);
+                String tag = switch (pRole) {
+                    case PLANE_GUNSHIP -> "GUNSHIP";
+                    case PLANE_TRANSPORT -> "AIRDROP";
+                    default -> "CAS";
+                };
+                double maxR = ClassSystemConfig.sbwPlaneCasRange();
+                int caps = VehicleWeapons.computeRadioCapabilities(v);
+                if (pRole == HullClassifier.Role.PLANE_TRANSPORT) {
+                    int troops = 0;
+                    for (Entity p : v.getPassengers()) {
+                        if (p != mob && p instanceof Mob m && m.isAlive()
+                                && UnitCrewAdapter.isCrewCapable(m) && !VehicleWeapons.controlsVehicleWeapon(m)) {
+                            troops++;
+                        }
+                    }
+                    int cap = Math.max(1, v.getMaxPassengers() - 1);
+                    out.add(new LiveBattery(mob, owner, v.blockPosition(), tag,
+                            v.getDisplayName().getString(), 45.0D, maxR, troops, troops, cap, troops > 0, caps));
+                } else {
+                    int ammoCount = VehicleWeapons.isTom6(v)
+                            ? (VehicleWeapons.tom6HasMelon(v) ? 1 : 0)
+                            : VehicleWeapons.countArtilleryAmmo(v);
+                    boolean ready = !VehicleWeapons.isVehicleLowAmmo(v)
+                            && (!VehicleWeapons.isTom6(v) || VehicleWeapons.tom6HasMelon(v));
+                    out.add(new LiveBattery(mob, owner, v.blockPosition(), tag,
+                            v.getDisplayName().getString(), 45.0D, maxR, ammoCount,
+                            ready ? 1 : 0, 1, ready, caps));
+                }
+            } else if (UnitCrewAdapter.canFlyAirplanes(mob) && UcavSupport.hasClaim(mob)) {
+                VehicleEntity ucav = UcavSupport.resolveClaimedUcav(mob);
+                if (ucav != null && ucav.isAlive() && !ucav.isWreck() && seenArtilleryVehicles.add(ucav.getId())) {
+                    double maxR = ClassSystemConfig.sbwPlaneCasRange();
+                    int ammoCount = VehicleWeapons.countArtilleryAmmo(ucav);
+                    boolean ready = !VehicleWeapons.isVehicleLowAmmo(ucav);
+                    int caps = VehicleWeapons.computeRadioCapabilities(ucav);
+                    out.add(new LiveBattery(mob, owner, ucav.blockPosition(), "UCAV",
+                            ucav.getDisplayName().getString(), 45.0D, maxR, ammoCount,
+                            ready ? 1 : 0, 1, ready, caps));
+                }
             } else if (UnitCrewAdapter.canUseMortars(mob) && MortarSupport.hasClaim(mob)) {
                 Type63Entity t63 = MortarSupport.resolveClaimedType63(mob);
                 if (t63 != null && t63.isAlive()) {
@@ -1159,10 +2130,11 @@ public final class SbwAiHooks {
                     int reserve = MortarSupport.countMediumRockets(mob, t63);
                     int ammoCount = reserve < 0 ? -1 : (loaded + reserve);
                     int cap = Math.max(1, t63.getItems().size());
-                    boolean ready = loaded > 0 && t63.cooldown <= 0;
+                    boolean ready = loaded > 0 && getType63Cooldown(t63) <= 0;
+                    int caps = com.poseidon.sem_classsystem.world.ArtilleryBatterySavedData.defaultCapsForRole("TYPE-63");
                     out.add(new LiveBattery(mob, owner, t63.blockPosition(), "TYPE-63",
                             mob.getDisplayName().getString(), 28.0D, maxR, ammoCount,
-                            loaded, cap, ready));
+                            loaded, cap, ready, caps));
                     continue;
                 }
                 MortarEntity mortar = MortarSupport.resolveClaimedMortar(mob);
@@ -1173,9 +2145,10 @@ public final class SbwAiHooks {
                     int reserve = MortarSupport.countShells(mob, mortar);
                     int ammoCount = reserve < 0 ? -1 : (inTube + reserve);
                     boolean firingNow = mortar.getEntityData().get(MortarEntity.FIRE_TIME) != 0;
+                    int caps = com.poseidon.sem_classsystem.world.ArtilleryBatterySavedData.defaultCapsForRole("MORTAR");
                     out.add(new LiveBattery(mob, owner, mortar.blockPosition(), "MORTAR",
                             mob.getDisplayName().getString(), 28.0D, maxR, ammoCount,
-                            inTube, 1, inTube > 0 && !firingNow));
+                            inTube, 1, inTube > 0 && !firingNow, caps));
                 }
             }
         }
@@ -1194,12 +2167,12 @@ public final class SbwAiHooks {
             liveUuids.add(lb.rep().getUUID());
             data.upsert(new com.poseidon.sem_classsystem.world.ArtilleryBatterySavedData.BatteryRecord(
                     lb.rep().getUUID(), lb.ownerUuid(), dim, lb.pos(),
-                    lb.roleTag(), lb.name(), lb.minRange(), lb.maxRange(), lb.ammoCount()));
+                    lb.roleTag(), lb.name(), lb.minRange(), lb.maxRange(), lb.ammoCount(), lb.capabilities()));
             double dist = Math.sqrt(lb.pos().distSqr(player.blockPosition()));
             out.add(new com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.BatteryEntry(
                     lb.rep().getId(), lb.rep().getUUID(), lb.roleTag(), lb.name(),
                     dist, lb.maxRange(), lb.ammoCount(),
-                    lb.loadedRounds(), lb.magCapacity(), lb.readyToFire()));
+                    lb.loadedRounds(), lb.magCapacity(), lb.readyToFire(), lb.capabilities()));
         }
 
         // Also surface owned batteries currently in unloaded chunks and wake them up
@@ -1214,11 +2187,86 @@ public final class SbwAiHooks {
             out.add(new com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.BatteryEntry(
                     -1, rec.unitUuid(), rec.roleTag(), rec.name(),
                     dist, rec.maxRange(), rec.lastAmmo(),
-                    -1, 0, false));
+                    -1, 0, false, rec.capabilities()));
         }
 
         out.sort(java.util.Comparator.comparingDouble(
                 com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.BatteryEntry::distance));
+        return out;
+    }
+
+    // Collects live lockable targets (vehicles first, then notable enemy/allied units) within 1200m
+    // for the Radio UI's [LOCK TARGET] mode. Excludes the player's own vehicles & units.
+    public static java.util.List<com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.TargetEntry> collectRadioTargets(ServerPlayer player) {
+        java.util.List<com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.TargetEntry> out = new java.util.ArrayList<>();
+        if (!(player.level() instanceof ServerLevel level)) return out;
+        java.util.UUID me = player.getUUID();
+        Vec3 origin = player.position();
+        double maxRangeSq = 1200.0D * 1200.0D;
+        Set<Integer> listedVehicleIds = new HashSet<>();
+
+        for (Entity e : level.getAllEntities()) {
+            if (e == null || !e.isAlive() || e == player) continue;
+            double dSq = e.distanceToSqr(origin);
+            if (dSq > maxRangeSq) continue;
+
+            if (e instanceof VehicleEntity v && !v.isWreck()) {
+                boolean ownVeh = false;
+                for (Entity p : v.getPassengers()) {
+                    if (p == player || (p instanceof Mob m && me.equals(UnitCrewAdapter.getOwnerUuid(m)))) {
+                        ownVeh = true;
+                        break;
+                    }
+                }
+                if (ownVeh) continue;
+                Mob ucavOp = UcavSupport.getAiOperator(v);
+                if (ucavOp != null && me.equals(UnitCrewAdapter.getOwnerUuid(ucavOp))) continue;
+
+                listedVehicleIds.add(v.getId());
+                HullClassifier.Role r = HullClassifier.roleOf(v);
+                String tag = HullClassifier.isAirplaneHull(v) ? "AIR"
+                        : (HullClassifier.isHelicopterHull(v) ? "HELI"
+                        : (UltimaRatioCompat.isTriomphant(v) ? "SSBN"
+                        : (r == HullClassifier.Role.ARTILLERY ? "ARTY"
+                        : (HullClassifier.isAirDefense(v) ? "AA" : "VEH"))));
+                boolean allied = SbwAllyCompat.isFriendlyForSbw(player, v);
+                BlockPos bp = v.blockPosition();
+                out.add(new com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.TargetEntry(
+                        v.getId(), v.getUUID(), tag, v.getDisplayName().getString(),
+                        bp.getX(), bp.getY(), bp.getZ(), Math.sqrt(dSq), allied));
+            }
+        }
+
+        for (Entity e : level.getAllEntities()) {
+            if (!(e instanceof net.minecraft.world.entity.LivingEntity le) || !le.isAlive() || le == player) continue;
+            if (le.getVehicle() instanceof VehicleEntity v && listedVehicleIds.contains(v.getId())) continue;
+            if (le instanceof Mob m && me.equals(UnitCrewAdapter.getOwnerUuid(m))) continue;
+            if (!(le instanceof net.nekoyuni.SimpleEnemyMod.entity.unit.AbstractUnit
+                    || le instanceof com.poseidon.sem_classsystem.entity.VdfUnitEntity
+                    || le instanceof net.minecraft.world.entity.boss.enderdragon.EnderDragon
+                    || le instanceof net.minecraft.world.entity.boss.wither.WitherBoss)) {
+                continue;
+            }
+            double dSq = le.distanceToSqr(origin);
+            if (dSq > maxRangeSq) continue;
+            boolean allied = com.poseidon.sem_classsystem.compat.TurretAllyCompat.isFriendlyToOwner(
+                    level, me, player.getTeam(), le);
+            BlockPos bp = le.blockPosition();
+            out.add(new com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.TargetEntry(
+                    le.getId(), le.getUUID(), "UNIT", le.getDisplayName().getString(),
+                    bp.getX(), bp.getY(), bp.getZ(), Math.sqrt(dSq), allied));
+        }
+
+        // Prioritize vehicles (AIR/HELI/VEH/ARTY/AA) before infantry, then sort by nearest distance
+        out.sort((a, b) -> {
+            boolean av = !"UNIT".equals(a.tag());
+            boolean bv = !"UNIT".equals(b.tag());
+            if (av != bv) return av ? -1 : 1;
+            return Double.compare(a.distance(), b.distance());
+        });
+        if (out.size() > 64) {
+            return new java.util.ArrayList<>(out.subList(0, 64));
+        }
         return out;
     }
 
@@ -1236,20 +2284,39 @@ public final class SbwAiHooks {
     // Returns 1 = firing, 0 = invalid/not battery, -2 = out of range
     static int applyRadioFireMissionLoaded(ServerLevel level, java.util.UUID ownerUuid, Mob mob,
                                            BlockPos targetPos, int rounds,
-                                           int shellMode, int arcMode, int patternMode, boolean autoY) {
+                                           int shellMode, int arcMode, int patternMode,
+                                           int airWeaponMode, boolean autoY) {
         if (!mob.isAlive() || !ownerUuid.equals(UnitCrewAdapter.getOwnerUuid(mob))) return 0;
         double maxR = -1.0D;
         double minR = 28.0D;
         Vec3 origin = mob.position();
         BlockPos originBlock = mob.blockPosition();
         VehicleEntity artyVehicle = null;
+        VehicleEntity airVehicle = null;
         if (mob.getVehicle() instanceof VehicleEntity v && !v.isWreck()
-                && HullClassifier.roleOf(v) == HullClassifier.Role.ARTILLERY) {
+                && (HullClassifier.roleOf(v) == HullClassifier.Role.ARTILLERY
+                || UltimaRatioCompat.isTriomphant(v))) {
             artyVehicle = v;
             maxR = VehicleWeapons.computeArtilleryMaxRange(v);
             minR = VehicleWeapons.computeArtilleryMinRange(v);
             origin = v.position();
             originBlock = v.blockPosition();
+        } else if (mob.getVehicle() instanceof VehicleEntity v && !v.isWreck()
+                && HullClassifier.isAirplaneHull(v) && UnitCrewAdapter.canFlyAirplanes(mob)) {
+            airVehicle = v;
+            maxR = ClassSystemConfig.sbwPlaneCasRange();
+            minR = 45.0D;
+            origin = v.position();
+            originBlock = v.blockPosition();
+        } else if (UnitCrewAdapter.canFlyAirplanes(mob) && UcavSupport.hasClaim(mob)) {
+            VehicleEntity ucav = UcavSupport.resolveClaimedUcav(mob);
+            if (ucav != null) {
+                airVehicle = ucav;
+                maxR = ClassSystemConfig.sbwPlaneCasRange();
+                minR = 45.0D;
+                origin = ucav.position();
+                originBlock = ucav.blockPosition();
+            }
         } else if (MortarSupport.hasClaim(mob)) {
             Type63Entity t63 = MortarSupport.resolveClaimedType63(mob);
             if (t63 != null) {
@@ -1268,24 +2335,45 @@ public final class SbwAiHooks {
         if (maxR < 0.0D) return 0;
         Vec3 aimVec = Vec3.atCenterOf(targetPos);
         double distSq = origin.distanceToSqr(aimVec);
-        if (distSq > maxR * maxR || distSq < minR * minR) {
+        // Planes & UCAVs can fly to the target instead of rejecting as out of range
+        if (airVehicle == null && (distSq > maxR * maxR || distSq < minR * minR)) {
             return -2;
         }
         long durationSec = rounds > 0 ? Math.min(900L, Math.max(60L, rounds * 8L)) : 60L;
+        if (airVehicle != null) {
+            long travelSec = (long) Math.ceil(Math.sqrt(distSq) / 25.0D) + 60L;
+            durationSec = Math.min(900L, Math.max(durationSec, travelSec));
+        }
         long expiry = level.getGameTime() + 20L * durationSec;
         if (artyVehicle != null) {
-            setVehicleCrewFireMission(artyVehicle, ownerUuid, aimVec, expiry, rounds, shellMode, arcMode, patternMode, autoY);
+            setVehicleCrewFireMission(artyVehicle, ownerUuid, aimVec, expiry, rounds,
+                    shellMode, arcMode, patternMode, airWeaponMode, autoY);
+        } else if (airVehicle != null) {
+            if (mob.getVehicle() == airVehicle) {
+                setVehicleCrewFireMission(airVehicle, ownerUuid, aimVec, expiry, rounds,
+                        shellMode, arcMode, patternMode, airWeaponMode, autoY);
+            } else {
+                MortarSupport.setFireMission(mob, aimVec, expiry, rounds,
+                        shellMode, arcMode, patternMode, airWeaponMode, autoY);
+            }
+            BoardVehicleGoal.clearParkDepot(mob);
+            if (airVehicle.onGround() || DriveAirplaneGoal.isPlaneParked(mob)) {
+                DriveAirplaneGoal.orderTakeoff(mob);
+            }
         } else {
-            MortarSupport.setFireMission(mob, aimVec, expiry, rounds, shellMode, arcMode, patternMode, autoY);
+            MortarSupport.setFireMission(mob, aimVec, expiry, rounds,
+                    shellMode, arcMode, patternMode, airWeaponMode, autoY);
         }
         ArtillerySupportTracker.trackActive(level, mob.getUUID(), originBlock, targetPos);
         return 1;
     }
 
     public static boolean orderArtilleryRadioFire(ServerPlayer player, int selectedUnitId,
-                                                  @Nullable java.util.UUID selectedUuid, BlockPos targetPos,
+                                                  @Nullable java.util.UUID selectedUuid,
+                                                  java.util.List<java.util.UUID> selectedUuids,
+                                                  BlockPos targetPos,
                                                   int salvoCount, int shellMode, int arcMode,
-                                                  int patternMode, boolean autoY) {
+                                                  int patternMode, int airWeaponMode, boolean autoY) {
         if (!(player.level() instanceof ServerLevel level)) return false;
         String dim = level.dimension().location().toString();
         Vec3 aimVec = Vec3.atCenterOf(targetPos);
@@ -1296,7 +2384,11 @@ public final class SbwAiHooks {
 
         record TargetRef(int id, @Nullable java.util.UUID uuid) {}
         java.util.List<TargetRef> targets = new java.util.ArrayList<>();
-        if (selectedUnitId == com.poseidon.sem_classsystem.network.PacketArtilleryRadioAction.ALL_IN_RANGE) {
+        if (selectedUuids != null && !selectedUuids.isEmpty()) {
+            for (java.util.UUID u : selectedUuids) {
+                if (u != null) targets.add(new TargetRef(-1, u));
+            }
+        } else if (selectedUnitId == com.poseidon.sem_classsystem.network.PacketArtilleryRadioAction.ALL_IN_RANGE) {
             for (var entry : collectArtilleryBatteries(player)) {
                 targets.add(new TargetRef(entry.unitId(), entry.unitUuid()));
             }
@@ -1314,7 +2406,7 @@ public final class SbwAiHooks {
                     continue;
                 }
                 int res = applyRadioFireMissionLoaded(level, player.getUUID(), mob, targetPos, rounds,
-                        shellMode, arcMode, patternMode, autoY);
+                        shellMode, arcMode, patternMode, airWeaponMode, autoY);
                 if (res == 1) fired++;
                 else if (res == -2) outOfRange++;
                 continue;
@@ -1322,14 +2414,17 @@ public final class SbwAiHooks {
             if (ref.uuid() != null) {
                 var rec = data.get(ref.uuid());
                 if (rec != null && player.getUUID().equals(rec.ownerUuid()) && dim.equals(rec.dimension())) {
+                    String role = rec.roleTag();
+                    boolean isAir = "CAS".equals(role) || "GUNSHIP".equals(role)
+                            || "AIRDROP".equals(role) || "UCAV".equals(role);
                     double minR = rec.minRange();
                     double distSq = Vec3.atCenterOf(rec.pos()).distanceToSqr(aimVec);
-                    if (distSq > rec.maxRange() * rec.maxRange() || distSq < minR * minR) {
+                    if (!isAir && (distSq > rec.maxRange() * rec.maxRange() || distSq < minR * minR)) {
                         outOfRange++;
                         continue;
                     }
                     ArtillerySupportTracker.queuePending(level, player.getUUID(), rec, targetPos, rounds,
-                            shellMode, arcMode, patternMode, autoY);
+                            shellMode, arcMode, patternMode, airWeaponMode, autoY);
                     waking++;
                 }
             }
@@ -1368,18 +2463,191 @@ public final class SbwAiHooks {
         return false;
     }
 
+    public static boolean orderArtilleryRadioFireEntity(ServerPlayer player, int selectedUnitId,
+                                                        @Nullable java.util.UUID selectedUuid,
+                                                        java.util.List<java.util.UUID> selectedUuids,
+                                                        int targetEntityId, @Nullable java.util.UUID targetEntityUuid,
+                                                        int salvoCount, int shellMode, int arcMode,
+                                                        int patternMode, int airWeaponMode) {
+        if (!(player.level() instanceof ServerLevel level)) return false;
+        Entity rawTarget = targetEntityUuid != null ? level.getEntity(targetEntityUuid) : null;
+        if (rawTarget == null && targetEntityId >= 0) {
+            rawTarget = level.getEntity(targetEntityId);
+        }
+        if (rawTarget == null || !rawTarget.isAlive()
+                || (rawTarget instanceof VehicleEntity tv && tv.isWreck())) {
+            player.displayClientMessage(Component.literal("Locked target is no longer valid.")
+                    .withStyle(ChatFormatting.RED), true);
+            return false;
+        }
+
+        net.minecraft.world.entity.LivingEntity livingTarget = null;
+        int targetVehId = -1;
+        if (rawTarget instanceof net.minecraft.world.entity.LivingEntity le) {
+            livingTarget = le;
+            if (le.getVehicle() instanceof VehicleEntity tv && !tv.isWreck()) {
+                targetVehId = tv.getId();
+            }
+        } else if (rawTarget instanceof VehicleEntity tv) {
+            targetVehId = tv.getId();
+            if (tv.getFirstPassenger() instanceof net.minecraft.world.entity.LivingEntity drv && drv.isAlive()) {
+                livingTarget = drv;
+            } else {
+                for (Entity p : tv.getPassengers()) {
+                    if (p instanceof net.minecraft.world.entity.LivingEntity le && le.isAlive()) {
+                        livingTarget = le;
+                        break;
+                    }
+                }
+            }
+        }
+        Entity lockEnt = (rawTarget instanceof VehicleEntity)
+                ? rawTarget
+                : (livingTarget != null && livingTarget.getVehicle() instanceof VehicleEntity lv ? lv : rawTarget);
+
+        record TargetRef(int id, @Nullable java.util.UUID uuid) {}
+        java.util.List<TargetRef> batteries = new java.util.ArrayList<>();
+        if (selectedUuids != null && !selectedUuids.isEmpty()) {
+            for (java.util.UUID u : selectedUuids) {
+                if (u != null) batteries.add(new TargetRef(-1, u));
+            }
+        } else if (selectedUnitId == com.poseidon.sem_classsystem.network.PacketArtilleryRadioAction.ALL_IN_RANGE) {
+            for (var entry : collectArtilleryBatteries(player)) {
+                batteries.add(new TargetRef(entry.unitId(), entry.unitUuid()));
+            }
+        } else {
+            batteries.add(new TargetRef(selectedUnitId, selectedUuid));
+        }
+
+        int rounds = Math.max(0, Math.min(999, salvoCount));
+        int locked = 0;
+        int outOfRange = 0;
+        Set<Integer> seenVehicles = new HashSet<>();
+        BlockPos targetBlock = lockEnt.blockPosition();
+        Vec3 targetPos = lockEnt.getBoundingBox().getCenter();
+
+        for (TargetRef ref : batteries) {
+            Mob mob = resolveBatteryMob(level, ref.id(), ref.uuid());
+            if (mob == null || !mob.isAlive() || !player.getUUID().equals(UnitCrewAdapter.getOwnerUuid(mob))) {
+                continue;
+            }
+            VehicleEntity mounted = mob.getVehicle() instanceof VehicleEntity v && !v.isWreck() ? v : null;
+            VehicleEntity ucav = mounted == null ? UcavSupport.resolveClaimedUcav(mob) : null;
+            VehicleEntity activeVeh = mounted != null ? mounted : ucav;
+            if (activeVeh != null) {
+                if (activeVeh == lockEnt || !seenVehicles.add(activeVeh.getId())) continue;
+                boolean isAir = HullClassifier.isAirplaneHull(activeVeh);
+                boolean isArty = HullClassifier.roleOf(activeVeh) == HullClassifier.Role.ARTILLERY
+                        || UltimaRatioCompat.isTriomphant(activeVeh);
+                if (!isAir && !isArty) continue;
+                if (isArty) {
+                    double minR = VehicleWeapons.computeArtilleryMinRange(activeVeh);
+                    double maxR = VehicleWeapons.computeArtilleryMaxRange(activeVeh);
+                    double dSq = activeVeh.position().distanceToSqr(targetPos);
+                    if (dSq > maxR * maxR || dSq < minR * minR) {
+                        outOfRange++;
+                        continue;
+                    }
+                }
+                long durationSec = rounds > 0 ? Math.min(900L, Math.max(90L, rounds * 10L)) : 180L;
+                long expiry = level.getGameTime() + 20L * durationSec;
+                if (mounted != null) {
+                    for (Entity p : activeVeh.getPassengers()) {
+                        if (p instanceof PmcUnitEntity crewPmc && UnitCrewAdapter.isSameOwnerOrSquad(crewPmc, player)) {
+                            applyDesignatedAttack(crewPmc, livingTarget, targetVehId);
+                        }
+                    }
+                    setVehicleCrewEntityFireMission(activeVeh, player.getUUID(), lockEnt, expiry,
+                            rounds, shellMode, arcMode, patternMode, airWeaponMode);
+                } else {
+                    if (mob instanceof PmcUnitEntity opPmc) {
+                        applyDesignatedAttack(opPmc, livingTarget, targetVehId);
+                    }
+                    MortarSupport.setEntityFireMission(mob, lockEnt, expiry,
+                            rounds, shellMode, arcMode, patternMode, airWeaponMode);
+                }
+                if (isAir) {
+                    Mob driver = mounted != null && activeVeh.getFirstPassenger() instanceof Mob d ? d : mob;
+                    BoardVehicleGoal.clearParkDepot(driver);
+                    if (activeVeh.onGround() || DriveAirplaneGoal.isPlaneParked(driver)) {
+                        DriveAirplaneGoal.orderTakeoff(driver);
+                    }
+                }
+                ArtillerySupportTracker.trackActive(level, mob.getUUID(), activeVeh.blockPosition(), targetBlock);
+                locked++;
+            } else if (MortarSupport.hasClaim(mob)) {
+                double maxR = MortarSupport.resolveClaimedType63(mob) != null
+                        ? ClassSystemConfig.sbwType63MaxRange()
+                        : ClassSystemConfig.sbwMortarMaxRange();
+                double dSq = mob.position().distanceToSqr(targetPos);
+                if (dSq > maxR * maxR || dSq < 28.0D * 28.0D) {
+                    outOfRange++;
+                    continue;
+                }
+                if (mob instanceof PmcUnitEntity pmc) {
+                    applyDesignatedAttack(pmc, livingTarget, targetVehId);
+                }
+                long durationSec = rounds > 0 ? Math.min(900L, Math.max(90L, rounds * 10L)) : 180L;
+                MortarSupport.setEntityFireMission(mob, lockEnt, level.getGameTime() + 20L * durationSec,
+                        rounds, shellMode, arcMode, patternMode, airWeaponMode);
+                ArtillerySupportTracker.trackActive(level, mob.getUUID(), mob.blockPosition(), targetBlock);
+                locked++;
+            }
+        }
+
+        if (locked > 0) {
+            String salvoTag = rounds > 0 ? (" (" + rounds + " rds)") : "";
+            player.displayClientMessage(Component.literal(String.format(
+                            "Radio LOCK [%s] -> %d battery(s) engaging%s!",
+                            lockEnt.getDisplayName().getString(), locked, salvoTag))
+                    .withStyle(ChatFormatting.GOLD), true);
+            return true;
+        }
+        if (outOfRange > 0) {
+            player.displayClientMessage(Component.literal("Locked target outside battery min/max range!")
+                    .withStyle(ChatFormatting.YELLOW), true);
+        } else {
+            player.displayClientMessage(Component.literal("No tuned battery available for target lock.")
+                    .withStyle(ChatFormatting.RED), true);
+        }
+        return false;
+    }
+
     public static void cancelArtilleryRadioFire(ServerPlayer player, int selectedUnitId,
-                                                @Nullable java.util.UUID selectedUuid) {
+                                                @Nullable java.util.UUID selectedUuid,
+                                                java.util.List<java.util.UUID> selectedUuids) {
         if (!(player.level() instanceof ServerLevel level)) return;
         int cancelled = 0;
         Set<Integer> seenVehicles = new HashSet<>();
-        if (selectedUnitId == com.poseidon.sem_classsystem.network.PacketArtilleryRadioAction.ALL_IN_RANGE
+        if (selectedUuids != null && !selectedUuids.isEmpty()) {
+            for (java.util.UUID u : selectedUuids) {
+                if (u == null) continue;
+                cancelled += ArtillerySupportTracker.cancelPending(level, player.getUUID(), u);
+                Mob m = resolveBatteryMob(level, -1, u);
+                if (m == null || !UnitCrewAdapter.isSameOwnerOrSquad(m, player)) continue;
+                if (m.getVehicle() instanceof VehicleEntity v
+                        && (HullClassifier.roleOf(v) == HullClassifier.Role.ARTILLERY
+                        || UltimaRatioCompat.isTriomphant(v)
+                        || HullClassifier.isAirplaneHull(v))) {
+                    if (seenVehicles.add(v.getId()) && clearVehicleCrewFireMission(v, player)) {
+                        cancelled++;
+                    }
+                } else if (MortarSupport.getActiveFireMission(m) != null) {
+                    MortarSupport.clearFireMission(m);
+                    ArtillerySupportTracker.untrackActive(level, m.getUUID());
+                    cancelled++;
+                }
+            }
+        } else if (selectedUnitId == com.poseidon.sem_classsystem.network.PacketArtilleryRadioAction.ALL_IN_RANGE
                 || (selectedUnitId < 0 && selectedUuid == null)) {
             cancelled += ArtillerySupportTracker.cancelPending(level, player.getUUID(), null);
             for (var entry : collectArtilleryBatteries(player)) {
                 Mob m = resolveBatteryMob(level, entry.unitId(), entry.unitUuid());
                 if (m == null) continue;
-                if (m.getVehicle() instanceof VehicleEntity v && HullClassifier.roleOf(v) == HullClassifier.Role.ARTILLERY) {
+                if (m.getVehicle() instanceof VehicleEntity v
+                        && (HullClassifier.roleOf(v) == HullClassifier.Role.ARTILLERY
+                        || UltimaRatioCompat.isTriomphant(v)
+                        || HullClassifier.isAirplaneHull(v))) {
                     if (seenVehicles.add(v.getId()) && clearVehicleCrewFireMission(v, player)) {
                         cancelled++;
                     }
@@ -1395,7 +2663,10 @@ public final class SbwAiHooks {
             }
             Mob m = resolveBatteryMob(level, selectedUnitId, selectedUuid);
             if (m != null && UnitCrewAdapter.isSameOwnerOrSquad(m, player)) {
-                if (m.getVehicle() instanceof VehicleEntity v && HullClassifier.roleOf(v) == HullClassifier.Role.ARTILLERY) {
+                if (m.getVehicle() instanceof VehicleEntity v
+                        && (HullClassifier.roleOf(v) == HullClassifier.Role.ARTILLERY
+                        || UltimaRatioCompat.isTriomphant(v)
+                        || HullClassifier.isAirplaneHull(v))) {
                     if (clearVehicleCrewFireMission(v, player)) {
                         cancelled++;
                     }
@@ -1414,8 +2685,19 @@ public final class SbwAiHooks {
 
     public static void clearPoolBags() {
         POOL_BAGS.clear();
-        cachedSnapshot = null;
+    }
+
+    public static void onServerStopping() {
+        POOL_BAGS.clear();
+        SNAPSHOT_CACHE.clear();
         ArtillerySupportTracker.clearAll();
+        HullClassifier.clearWorldState();
+        VehicleWeapons.clearThreadCaches();
+        com.poseidon.sem_classsystem.compat.sbw.air.HeliFlightController.clearAll();
+        PlaneFlightController.clearAll();
+        ShipMotionController.clearAll();
+        EnemyCommanderCoordinator.clearAll();
+        UcavSupport.clearAll();
     }
 
     public static void applyWorldRoleOverrides(Map<String, String> raw) {
@@ -1469,6 +2751,50 @@ public final class SbwAiHooks {
         String faction = factionPoolKey(unit);
         com.poseidon.sem_classsystem.world.WorldVehiclePools worldPools =
                 com.poseidon.sem_classsystem.world.WorldVehiclePools.get(level);
+        if (isCommander && ClassSystemConfig.sbwHostileAirplanesEnabled()
+                && level.canSeeSky(spawnPos)
+                && level.getRandom().nextDouble() < ClassSystemConfig.sbwHostilePlaneChance()) {
+            List<String> planePool = nextPoolOrder(faction + "_PLANE",
+                    worldPools.pool(faction + "_PLANE"), level.getRandom());
+            for (String id : planePool) {
+                ResourceLocation rl = ResourceLocation.tryParse(id);
+                EntityType<?> type = rl != null ? ForgeRegistries.ENTITY_TYPES.getValue(rl) : null;
+                if (type == null) continue;
+                Entity created = type.create(level);
+                if (created instanceof VehicleEntity plane && HullClassifier.isAirplaneHull(plane)) {
+                    double airY = spawnPos.getY() + Math.max(48.0D, ClassSystemConfig.sbwPlaneCruiseAgl());
+                    plane.moveTo(spawnPos.getX() + 0.5D, airY, spawnPos.getZ() + 0.5D,
+                            level.getRandom().nextFloat() * 360.0F, 0.0F);
+                    if (level.addFreshEntity(plane)) {
+                        FcpCompat.fillCombatLoad(plane);
+                        if (UcavSupport.isUnmannedPlane(plane)) {
+                            UcavSupport.claim(unit, plane);
+                        } else {
+                            unit.startRiding(plane, true);
+                            BoardVehicleGoal.assignVehicle(unit, plane, 0);
+                            int seats = Math.min(4, plane.getMaxPassengers());
+                            for (int s = 1; s < seats; s++) {
+                                if (!VehicleWeapons.seatHasWeapon(plane, s)) continue;
+                                Entity gunEntity = unit.getType().create(level);
+                                if (gunEntity instanceof Mob gunner) {
+                                    gunner.moveTo(plane.getX(), plane.getY(), plane.getZ(), plane.getYRot(), 0.0F);
+                                    if (level.addFreshEntity(gunner)) {
+                                        gunner.setPersistenceRequired();
+                                        gunner.startRiding(plane, true);
+                                        BoardVehicleGoal.assignVehicle(gunner, plane, s);
+                                    }
+                                } else if (gunEntity != null) {
+                                    gunEntity.discard();
+                                }
+                            }
+                        }
+                        return;
+                    }
+                } else if (created != null) {
+                    created.discard();
+                }
+            }
+        }
         if (isCommander && ClassSystemConfig.sbwHostileHelicoptersEnabled()
                 && level.canSeeSky(spawnPos)
                 && level.getRandom().nextDouble() < ClassSystemConfig.sbwHostileHeliChance()) {
@@ -1503,6 +2829,46 @@ public final class SbwAiHooks {
                     }
                 } else if (created != null) {
                     created.discard();
+                }
+            }
+        }
+        if (isCommander && ClassSystemConfig.sbwHostileShipsEnabled()
+                && level.getRandom().nextDouble() < ClassSystemConfig.sbwHostileShipChance()) {
+            BlockPos waterPos = NavalNodeEvaluator.findOpenWaterSpawn(level, spawnPos, 48, 3);
+            if (waterPos != null) {
+                List<String> shipPool = nextPoolOrder(faction + "_SHIP",
+                        worldPools.pool(faction + "_SHIP"), level.getRandom());
+                for (String id : shipPool) {
+                    ResourceLocation rl = ResourceLocation.tryParse(id);
+                    EntityType<?> type = rl != null ? ForgeRegistries.ENTITY_TYPES.getValue(rl) : null;
+                    if (type == null) continue;
+                    Entity created = type.create(level);
+                    if (created instanceof VehicleEntity ship && HullClassifier.isShipHull(ship)
+                            && !UltimaRatioCompat.isTriomphant(ship)) {
+                        ship.moveTo(waterPos.getX() + 0.5D, waterPos.getY() + 0.5D, waterPos.getZ() + 0.5D,
+                                level.getRandom().nextFloat() * 360.0F, 0.0F);
+                        if (level.addFreshEntity(ship)) {
+                            FcpCompat.fillCombatLoad(ship);
+                            unit.startRiding(ship, true);
+                            BoardVehicleGoal.assignVehicle(unit, ship, 0);
+                            if (ship.getMaxPassengers() >= 2 && VehicleWeapons.seatHasWeapon(ship, 1)) {
+                                Entity gunEntity = unit.getType().create(level);
+                                if (gunEntity instanceof Mob gunner) {
+                                    gunner.moveTo(ship.getX(), ship.getY(), ship.getZ(), ship.getYRot(), 0.0F);
+                                    if (level.addFreshEntity(gunner)) {
+                                        gunner.setPersistenceRequired();
+                                        gunner.startRiding(ship, true);
+                                        BoardVehicleGoal.assignVehicle(gunner, ship, 1);
+                                    }
+                                } else if (gunEntity != null) {
+                                    gunEntity.discard();
+                                }
+                            }
+                            return;
+                        }
+                    } else if (created != null) {
+                        created.discard();
+                    }
                 }
             }
         }
@@ -1584,13 +2950,17 @@ public final class SbwAiHooks {
             }
         }
         boolean isHeli = HullClassifier.isHelicopterHull(veh);
-        boolean wasParked = isHeli && veh.getFirstPassenger() instanceof Mob d && DriveHelicopterGoal.isHeliParked(d);
+        boolean isPlane = HullClassifier.isAirplaneHull(veh);
+        boolean wasParked = (isHeli && veh.getFirstPassenger() instanceof Mob d && DriveHelicopterGoal.isHeliParked(d))
+                || (isPlane && veh.getFirstPassenger() instanceof Mob dp && DriveAirplaneGoal.isPlaneParked(dp));
         BoardVehicleGoal.clearParkDepot(unit);
         BoardVehicleGoal.clearParkFieldSpot(unit);
         if (wasParked) {
             DriveHelicopterGoal.clearFlightDestPreservePark(unit);
+            DriveAirplaneGoal.clearFlightDestPreservePark(unit);
         } else {
             DriveHelicopterGoal.clearHeliOrders(unit);
+            DriveAirplaneGoal.clearPlaneOrders(unit);
         }
         if (!movedVehicles.add(veh.getId())) {
             return true;
@@ -1601,18 +2971,24 @@ public final class SbwAiHooks {
                 BoardVehicleGoal.clearParkFieldSpot(m);
                 if (wasParked) {
                     DriveHelicopterGoal.clearFlightDestPreservePark(m);
+                    DriveAirplaneGoal.clearFlightDestPreservePark(m);
                 } else {
                     DriveHelicopterGoal.clearHeliOrders(m);
+                    DriveAirplaneGoal.clearPlaneOrders(m);
                 }
             }
         }
-        if (isHeli) {
+        if (isPlane) {
+            PlaneFlightController.release(veh);
+        } else if (isHeli) {
             com.poseidon.sem_classsystem.compat.sbw.air.HeliFlightController.release(veh);
+        } else if (HullClassifier.isShipHull(veh)) {
+            ShipMotionController.release(veh);
         } else {
             com.poseidon.sem_classsystem.compat.sbw.ground.GroundVehicleNavigator.stop(veh);
         }
         veh.setDeltaMovement(Vec3.ZERO);
-        veh.teleportTo(x, y + (isHeli && !wasParked ? 2.0D : 0.3D), z);
+        veh.teleportTo(x, y + ((isHeli || isPlane) && !wasParked ? 2.0D : 0.3D), z);
         return true;
     }
 
@@ -1715,6 +3091,7 @@ public final class SbwAiHooks {
 
         int freeSeats = Math.max(0, heli.getMaxPassengers() - heli.getPassengers().size());
         int recalled = 0;
+        boolean pilotAssigned = heli.getFirstPassenger() != null;
         for (Mob troop : recallTroops) {
             if (recalled >= freeSeats) break;
             if (troop instanceof net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity pmc) {
@@ -1724,11 +3101,16 @@ public final class SbwAiHooks {
                     com.poseidon.sem_classsystem.event.GuardPostEvents.onPostDutyCleared(pmc, duty);
                 }
             }
+            DroneSupport.releaseClaim(troop);
+            MortarSupport.releaseClaim(troop);
             BoardVehicleGoal.clearParkDepot(troop);
             BoardVehicleGoal.clearParkFieldSpot(troop);
             DriveHelicopterGoal.clearHeliOrders(troop);
-            int seat = (heli.getFirstPassenger() == null && recalled == 0 && UnitCrewAdapter.canFlyHelicopters(troop))
-                    ? 0 : -1;
+            int seat = -1;
+            if (!pilotAssigned && UnitCrewAdapter.canFlyHelicopters(troop)) {
+                seat = 0;
+                pilotAssigned = true;
+            }
             BoardVehicleGoal.assignVehicle(troop, heli, seat);
             recalled++;
         }
@@ -1742,6 +3124,13 @@ public final class SbwAiHooks {
     public static void onUnitDeath(Mob mob) {
         if (mob == null) return;
         DroneSupport.releaseClaim(mob);
+        UcavSupport.releaseClaim(mob);
+        UltimaRatioCompat.clearHarmTargetChoice(mob.getUUID());
+        MortarSupport.releaseClaim(mob);
+        if (mob.level() instanceof ServerLevel sl) {
+            ArtillerySupportTracker.untrackActive(sl, mob.getUUID());
+            com.poseidon.sem_classsystem.world.ArtilleryBatterySavedData.get(sl).remove(mob.getUUID());
+        }
         if (mob.getPersistentData().contains("semcs_rappelling_until")) {
             mob.getPersistentData().remove("semcs_rappelling_until");
             if (mob.isNoGravity()) {

@@ -23,13 +23,13 @@ public abstract class MixinDroneAiControl {
     private void semcs$aiDropHead(CallbackInfo ci) {
         DroneEntity drone = (DroneEntity) (Object) this;
         if (drone.level().isClientSide()) return;
-        if (!drone.fire || drone.getAmmo() <= 0 || drone.getEntityData().get(DroneEntity.IS_KAMIKAZE)) return;
+        if (!DroneSupport.isDroneFire(drone) || drone.getAmmo() <= 0 || drone.getEntityData().get(DroneEntity.IS_KAMIKAZE)) return;
         if (EntityFindUtil.findPlayer(drone.level(), drone.getEntityData().get(DroneEntity.CONTROLLER)) != null) return;
 
         Mob pilot = DroneSupport.getAiPilot(drone);
         if (pilot != null) {
             DroneSupport.aiDropMunition(drone, pilot);
-            drone.fire = false;
+            DroneSupport.setDroneFire(drone, false);
         }
     }
 

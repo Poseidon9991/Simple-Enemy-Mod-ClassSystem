@@ -1,19 +1,42 @@
 package com.poseidon.sem_classsystem.mixin.compat;
 
+import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
 import com.atsuishio.superbwarfare.entity.vehicle.damage.DamageModifier;
+import com.poseidon.sem_classsystem.compat.sbw.VehicleCrewCoordinator;
 import com.tacz.guns.entity.EntityKineticBullet;
 import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.Entity;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-// Low-priority (900, require=0) TaCZ bullet/blast damage translation against SBW vehicles.
-// Yields cleanly if FCP 2.0+ or DNV already owns DamageModifier.compute on VehicleEntity.hurt.
+import java.lang.reflect.Method;
+
+// Low-priority (900, require=0) TaCZ bullet/blast damage translation against SBW vehicles,
+// plus alerting vehicle crew to whichever enemy just damaged their vehicle.
 @Pseudo
 @Mixin(targets = "com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity", priority = 900)
 public abstract class MixinVehicleDamageRedirect {
+
+    @Unique
+    private static volatile Method semcs$compute3Arg;
+    @Unique
+    private static volatile boolean semcs$compute3ArgResolved;
+
+    @Unique
+    private static float semcs$adjustComputedDamage(float computed, DamageSource source, float amount) {
+        if (computed <= 0.0F && source.getDirectEntity() instanceof EntityKineticBullet) {
+            if (source.is(DamageTypeTags.IS_EXPLOSION)) {
+                return Math.max(0.0F, amount * 0.65F);
+            }
+        }
+        return computed;
+    }
 
     @Redirect(
             method = {"hurt(Lnet/minecraft/world/damagesource/DamageSource;F)Z", "m_6469_(Lnet/minecraft/world/damagesource/DamageSource;F)Z"},
@@ -26,12 +49,47 @@ public abstract class MixinVehicleDamageRedirect {
             require = 0
     )
     private float semcs$translateTaczBulletDamage(DamageModifier modifier, DamageSource source, float amount) {
-        float computed = modifier.compute(source, amount);
-        if (computed <= 0.0F && source.getDirectEntity() instanceof EntityKineticBullet) {
-            if (source.is(DamageTypeTags.IS_EXPLOSION)) {
-                return Math.max(0.0F, amount * 0.65F);
+        return semcs$adjustComputedDamage(modifier.compute(source, amount), source, amount);
+    }
+
+    @Redirect(
+            method = {"hurt(Lnet/minecraft/world/damagesource/DamageSource;F)Z", "m_6469_(Lnet/minecraft/world/damagesource/DamageSource;F)Z"},
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lcom/atsuishio/superbwarfare/entity/vehicle/damage/DamageModifier;compute(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/damagesource/DamageSource;F)F",
+                    remap = false
+            ),
+            remap = false,
+            require = 0
+    )
+    private float semcs$translateTaczBulletDamageV2(DamageModifier modifier, Entity entity, DamageSource source, float amount) {
+        if (!semcs$compute3ArgResolved) {
+            try {
+                semcs$compute3Arg = DamageModifier.class.getMethod("compute", Entity.class, DamageSource.class, float.class);
+            } catch (NoSuchMethodException ignored) {
             }
+            semcs$compute3ArgResolved = true;
         }
-        return computed;
+        if (semcs$compute3Arg == null) {
+            return amount;
+        }
+        try {
+            float computed = ((Number) semcs$compute3Arg.invoke(modifier, entity, source, amount)).floatValue();
+            return semcs$adjustComputedDamage(computed, source, amount);
+        } catch (ReflectiveOperationException ignored) {
+            return amount;
+        }
+    }
+
+    @Inject(
+            method = {"hurt(Lnet/minecraft/world/damagesource/DamageSource;F)Z", "m_6469_(Lnet/minecraft/world/damagesource/DamageSource;F)Z"},
+            at = @At("TAIL"),
+            remap = false,
+            require = 0
+    )
+    private void semcs$recordVehicleAttacker(DamageSource source, float amount, CallbackInfoReturnable<Boolean> cir) {
+        if (Boolean.TRUE.equals(cir.getReturnValue())) {
+            VehicleCrewCoordinator.recordDamageSource((VehicleEntity) (Object) this, source);
+        }
     }
 }

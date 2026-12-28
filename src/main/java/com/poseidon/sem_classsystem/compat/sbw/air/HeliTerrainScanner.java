@@ -17,10 +17,13 @@ import javax.annotation.Nullable;
 // Only inspects loaded chunks so distant flight waypoints never stall the server thread.
 public final class HeliTerrainScanner {
 
+    private static final int[][] LANDING_CORNER_OFFSETS = { {-2, -2}, {2, -2}, {-2, 2}, {2, 2} };
+    private static final int[][] LANDING_HEADROOM_OFFSETS = { {-2, -2}, {2, -2}, {-2, 2}, {2, 2}, {0, 0} };
+
     private HeliTerrainScanner() {}
 
     public static int surfaceAtLoaded(Level level, int bx, int bz) {
-        if (!level.hasChunkAt(new BlockPos(bx, 0, bz))) {
+        if (!level.hasChunk(bx >> 4, bz >> 4)) {
             return Integer.MIN_VALUE;
         }
         return level.getHeight(Heightmap.Types.WORLD_SURFACE, bx, bz);
@@ -168,8 +171,7 @@ public final class HeliTerrainScanner {
         // Verify a 5x5 landing footprint around (bx, bz): dry, non-foliage, slope <= 1, headroom >= 6
         int minH = groundY;
         int maxH = groundY;
-        int[][] offsets = { {-2, -2}, {2, -2}, {-2, 2}, {2, 2}, {0, 0} };
-        for (int[] off : offsets) {
+        for (int[] off : LANDING_CORNER_OFFSETS) {
             int cx = bx + off[0];
             int cz = bz + off[1];
             int hy = solidFloorBelowCanopy(level, cx, cz);
@@ -178,11 +180,12 @@ public final class HeliTerrainScanner {
             maxH = Math.max(maxH, hy);
             if (maxH - minH > 1) return null;
         }
-        for (int[] off : offsets) {
+        BlockPos.MutableBlockPos check = new BlockPos.MutableBlockPos();
+        for (int[] off : LANDING_HEADROOM_OFFSETS) {
             int cx = bx + off[0];
             int cz = bz + off[1];
             for (int yOff = 0; yOff < 6; yOff++) {
-                BlockPos check = new BlockPos(cx, groundY + yOff, cz);
+                check.set(cx, groundY + yOff, cz);
                 if (!level.getBlockState(check).getCollisionShape(level, check).isEmpty()
                         || !level.getFluidState(check).isEmpty()) {
                     return null;
@@ -192,10 +195,10 @@ public final class HeliTerrainScanner {
         return new Vec3(bx + 0.5D, groundY, bz + 0.5D);
     }
 
-    // Walks past leaves/logs above forest canopy or checks open surface so we don't try landing on a tree top.
+    // Checks MOTION_BLOCKING so tall grass / flowers don't reject flat plains, while still rejecting tree canopies.
     private static int solidFloorBelowCanopy(Level level, int bx, int bz) {
-        int top = surfaceAtLoaded(level, bx, bz);
-        if (top == Integer.MIN_VALUE) return Integer.MIN_VALUE;
+        if (!level.hasChunk(bx >> 4, bz >> 4)) return Integer.MIN_VALUE;
+        int top = level.getHeight(Heightmap.Types.MOTION_BLOCKING, bx, bz);
         BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos(bx, top - 1, bz);
         BlockState topState = level.getBlockState(p);
         if (!level.getFluidState(p).isEmpty() || topState.is(BlockTags.FIRE)) {

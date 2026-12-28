@@ -508,22 +508,61 @@ public abstract class MixinTacticalManagerGoal {
         }
         boolean isRaiding = this.unit.getPersistentData().contains(NightRaidEvents.RAID_TARGET_KEY);
         LivingEntity current = this.unit.getTarget();
+        boolean designatedOrder = this.unit instanceof PmcUnitEntity pmc
+                && pmc.getOrder() == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.ATTACK_THAT_TARGET;
+        if (designatedOrder) {
+            return;
+        }
+        int currentTier = com.poseidon.sem_classsystem.entity.ai.UnitTargetPriority.tierOf(current);
         LivingEntity hurtBy = this.unit.getLastHurtByMob();
-        if (hurtBy != null && hurtBy.isAlive() && hurtBy != current && !this.unit.isAlliedTo(hurtBy)) {
+        if (hurtBy != null && hurtBy.isAlive() && hurtBy != current && !this.unit.isAlliedTo(hurtBy)
+                && this.unit.canAttack(hurtBy)) {
             boolean validRaidAttacker = !isRaiding
                     || hurtBy instanceof Player
                     || hurtBy instanceof PmcUnitEntity
                     || hurtBy instanceof VdfUnitEntity;
             int hurtAge = this.unit.tickCount - this.unit.getLastHurtByMobTimestamp();
-            if (validRaidAttacker && hurtAge <= 40) {
+            if (validRaidAttacker && hurtAge <= 80) {
                 boolean currentHidden = current == null || !current.isAlive()
                         || !this.unit.getSensing().hasLineOfSight(current);
+                int attackerTier = com.poseidon.sem_classsystem.entity.ai.UnitTargetPriority.tierOf(hurtBy);
+                boolean higherThreat = attackerTier > currentTier;
                 boolean attackerCloser = current != null
                         && this.unit.distanceToSqr(hurtBy) < this.unit.distanceToSqr(current) * 0.65D;
-                if (currentHidden || attackerCloser) {
+                if (currentHidden || higherThreat || attackerCloser) {
                     this.unit.setTarget(hurtBy);
                     return;
                 }
+            }
+        }
+        // Threat upgrade: never stay glued to a zombie/skeleton when an enemy tank or armed unit is engaging!
+        if (current != null && current.isAlive()
+                && com.poseidon.sem_classsystem.entity.ai.UnitTargetPriority.isLowPriorityMob(current)
+                && this.unit.distanceToSqr(current) > 25.0D) {
+            var highThreats = this.unit.level().getEntitiesOfClass(
+                    LivingEntity.class,
+                    this.unit.getBoundingBox().inflate(48.0D, 20.0D, 48.0D),
+                    e -> e != this.unit && e != current && e.isAlive()
+                            && !semcs$isSameTeam(this.unit, e)
+                            && !this.unit.isAlliedTo(e)
+                            && this.unit.canAttack(e)
+                            && com.poseidon.sem_classsystem.entity.ai.UnitTargetPriority.tierOf(e) > currentTier
+                            && (!isRaiding || e instanceof Player || e instanceof PmcUnitEntity || e instanceof VdfUnitEntity)
+                            && (this.unit.getSensing().hasLineOfSight(e)
+                                    || WeaponClassSupport.hasCombatLineOfSight(this.unit, e)));
+            LivingEntity bestThreat = null;
+            double bestScore = Double.MAX_VALUE;
+            for (LivingEntity cand : highThreats) {
+                double score = com.poseidon.sem_classsystem.entity.ai.UnitTargetPriority.weightedScoreSq(
+                        this.unit, cand, this.unit.distanceToSqr(cand), null);
+                if (score < bestScore) {
+                    bestScore = score;
+                    bestThreat = cand;
+                }
+            }
+            if (bestThreat != null) {
+                this.unit.setTarget(bestThreat);
+                return;
             }
         }
         if (current != null && current.isAlive() && !this.unit.getSensing().hasLineOfSight(current)) {
@@ -536,7 +575,8 @@ public abstract class MixinTacticalManagerGoal {
                             && e.getLastHurtMob() == this.unit
                             && !this.unit.isAlliedTo(e));
             for (LivingEntity candidate : nearby) {
-                if (this.unit.distanceToSqr(candidate) < currentDistSqr
+                if ((this.unit.distanceToSqr(candidate) < currentDistSqr
+                        || com.poseidon.sem_classsystem.entity.ai.UnitTargetPriority.tierOf(candidate) > currentTier)
                         && WeaponClassSupport.hasCombatLineOfSight(this.unit, candidate)) {
                     this.unit.setTarget(candidate);
                     break;
@@ -733,11 +773,12 @@ public abstract class MixinTacticalManagerGoal {
                         && this.unit.canAttack(e)
                         && this.unit.getSensing().hasLineOfSight(e));
         LivingEntity best = null;
-        double bestDist = Double.MAX_VALUE;
+        double bestScore = Double.MAX_VALUE;
         for (LivingEntity c : candidates) {
-            double d = this.unit.distanceToSqr(c);
-            if (d < bestDist) {
-                bestDist = d;
+            double s = com.poseidon.sem_classsystem.entity.ai.UnitTargetPriority.weightedScoreSq(
+                    this.unit, c, this.unit.distanceToSqr(c), null);
+            if (s < bestScore) {
+                bestScore = s;
                 best = c;
             }
         }

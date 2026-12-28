@@ -43,7 +43,7 @@ public class SquadWhistleItem extends Item {
 
         List<PmcUnitEntity> units = level.getEntitiesOfClass(PmcUnitEntity.class,
                 player.getBoundingBox().inflate(RALLY_RANGE),
-                u -> u.isAlive() && u.isOwnedBy(player));
+                u -> u.isAlive() && u.isOwnedBy(player) && !u.isPassenger());
 
         if (units.isEmpty()) {
             player.displayClientMessage(Component.literal("§eNo units in earshot."), true);

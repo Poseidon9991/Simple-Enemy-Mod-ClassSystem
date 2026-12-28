@@ -1,19 +1,21 @@
 package com.poseidon.sem_classsystem.compat.sbw.ground;
 
-import com.atsuishio.superbwarfare.data.vehicle.subdata.VehicleType;
+import com.atsuishio.superbwarfare.entity.vehicle.SodayoPickUpRocketEntity;
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
 import com.poseidon.sem_classsystem.compat.sbw.FcpCompat;
 import com.poseidon.sem_classsystem.compat.sbw.HullClassifier;
 import com.poseidon.sem_classsystem.compat.sbw.MortarSupport;
+import com.poseidon.sem_classsystem.compat.sbw.UltimaRatioCompat;
 import com.poseidon.sem_classsystem.compat.sbw.UnitCrewAdapter;
+import com.poseidon.sem_classsystem.compat.sbw.VehicleCrewCoordinator;
 import com.poseidon.sem_classsystem.compat.sbw.VehicleWeapons;
 import com.poseidon.sem_classsystem.config.ClassSystemConfig;
 import com.poseidon.sem_classsystem.entity.ai.UnitChunkDutyGoal;
 import com.poseidon.sem_classsystem.faction.WeaponClass;
 import com.poseidon.sem_classsystem.registry.SemcsRegistries;
-import com.poseidon.sem_classsystem.world.DepotSavedData;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
@@ -45,6 +47,8 @@ public class DriveVehicleGoal extends Goal {
     private final Mob unit;
     private final GroundVehicleNavigator navigator = new GroundVehicleNavigator();
     private final List<UUID> dismountedAssaulters = new ArrayList<>();
+    @Nullable
+    private VehicleEntity activeVehicle;
 
     private int scanCooldown = 0;
     private int closeThreatCooldown = 0;
@@ -58,6 +62,17 @@ public class DriveVehicleGoal extends Goal {
     private int lastDepotAmmo = -1;
     private int dutyRouteIdx = 0;
     private boolean dismountedForFight = false;
+    private int combatMoveState = 0; // 0 = hold/engage, 1 = advancing, -1 = backing off
+    private int artyMoveState = 0; // 0 = fire position, 1 = closing to max range, -1 = backing out of min range
+    private int decoyCooldown = 0;
+    private int artyShotsSinceScoot = 0;
+    private int artyScootTicks = 0;
+    @Nullable
+    private Vec3 artyScootDest = null;
+    @Nullable
+    private Vec3 lastArtyMissionPos = null;
+    private boolean hadArtyMission = false;
+    private int artyScootCount = 0;
 
     public DriveVehicleGoal(Mob unit) {
         this.unit = unit;
@@ -109,11 +124,26 @@ public class DriveVehicleGoal extends Goal {
     }
 
     @Override
+    public boolean requiresUpdateEveryTick() {
+        return true;
+    }
+
+    @Override
     public void start() {
         this.navigator.reset();
         this.idleTicks = 0;
+        this.combatMoveState = 0;
+        this.artyMoveState = 0;
+        this.artyShotsSinceScoot = 0;
+        this.artyScootTicks = 0;
+        this.artyScootDest = null;
+        this.lastArtyMissionPos = null;
+        this.hadArtyMission = false;
+        this.dismountedForFight = false;
+        this.dismountedAssaulters.clear();
         resetDepotProgress();
         if (this.unit.getVehicle() instanceof VehicleEntity vehicle) {
+            this.activeVehicle = vehicle;
             FcpCompat.startEngineNow(vehicle);
             if (!BoardVehicleGoal.hasAssignedVehicle(this.unit)) {
                 BoardVehicleGoal.assignVehicle(this.unit, vehicle, 0);
@@ -123,10 +153,20 @@ public class DriveVehicleGoal extends Goal {
 
     @Override
     public void stop() {
-        if (this.unit.getVehicle() instanceof VehicleEntity vehicle) {
+        VehicleEntity vehicle = this.unit.getVehicle() instanceof VehicleEntity v ? v : this.activeVehicle;
+        if (vehicle != null) {
             GroundVehicleNavigator.stop(vehicle);
             setDriverTurretTarget(vehicle, "");
+            VehicleCrewCoordinator.setVehicleStatus(vehicle, "");
         }
+        this.activeVehicle = null;
+        this.artyShotsSinceScoot = 0;
+        this.artyScootTicks = 0;
+        this.artyScootDest = null;
+        this.lastArtyMissionPos = null;
+        this.hadArtyMission = false;
+        this.dismountedForFight = false;
+        this.dismountedAssaulters.clear();
         resetDepotProgress();
         UnitCrewAdapter.setInCombat(this.unit, false);
         this.navigator.reset();
@@ -135,6 +175,7 @@ public class DriveVehicleGoal extends Goal {
     @Override
     public void tick() {
         if (!(this.unit.getVehicle() instanceof VehicleEntity vehicle)) return;
+        this.activeVehicle = vehicle;
 
         if (FcpCompat.engineBlocked(vehicle)) {
             FcpCompat.holdEngineStart(vehicle);
@@ -145,14 +186,50 @@ public class DriveVehicleGoal extends Goal {
             tickArtilleryRole(vehicle);
             return;
         }
+        if (UltimaRatioCompat.isRadarVehicle(vehicle)) {
+            tickRadarTruckRole(vehicle);
+            return;
+        }
+        if (UltimaRatioCompat.isVlsSam(vehicle)) {
+            UltimaRatioCompat.syncVlsOwner(vehicle, this.unit);
+        }
 
-        Entity target = (role == HullClassifier.Role.SPAA || HullClassifier.isAirDefense(vehicle))
+        OrderType order = (this.unit instanceof PmcUnitEntity pmc) ? pmc.getOrder() : OrderType.FREE_FIRE;
+        boolean ceaseFire = order == OrderType.CEASE_FIRE;
+        boolean holdPos = order == OrderType.HOLD_POSITION;
+        boolean moveOrder = order == OrderType.MOVE_TO_POSITION;
+        boolean followOrder = order == OrderType.FOLLOW_COMMANDER
+                || order == OrderType.FORM_WEDGE
+                || order == OrderType.FORM_COLUMN;
+
+        if (this.decoyCooldown > 0) this.decoyCooldown--;
+
+        Entity target = ceaseFire ? null
+                : ((role == HullClassifier.Role.SPAA || HullClassifier.isAirDefense(vehicle))
                 ? resolveAirTarget(vehicle)
-                : resolveTarget(vehicle, role);
+                : resolveTarget(vehicle));
 
         if (target == null) {
             UnitCrewAdapter.setInCombat(this.unit, false);
             setDriverTurretTarget(vehicle, "");
+            this.combatMoveState = 0;
+
+            // SAM-only / VLS vehicles still shoot-and-scoot if ground enemies rush within 28m
+            if (!holdPos && !moveOrder && !ceaseFire && role == HullClassifier.Role.SPAA && VehicleWeapons.isSamOnlyVehicle(vehicle)) {
+                LivingEntity closeThreat = findCloseThreat(vehicle, 28.0D);
+                if (closeThreat != null) {
+                    VehicleCrewCoordinator.setVehicleStatus(vehicle, "SCOOT");
+                    if (prepareVlsMove(vehicle)) {
+                        UnitCrewAdapter.setInCombat(this.unit, true);
+                        Vec3 away = vehicle.position().subtract(closeThreat.position());
+                        Vec3 dir = away.horizontalDistanceSqr() > 1.0E-4D
+                                ? new Vec3(away.x, 0.0D, away.z).normalize()
+                                : new Vec3(1.0D, 0.0D, 0.0D);
+                        this.navigator.driveToward(vehicle, this.unit, vehicle.position().add(dir.scale(34.0D)));
+                    }
+                    return;
+                }
+            }
 
             this.idleTicks++;
             if (this.dismountedForFight && this.idleTicks >= RECALL_IDLE_TICKS) {
@@ -172,45 +249,97 @@ public class DriveVehicleGoal extends Goal {
         this.idleTicks = 0;
         UnitCrewAdapter.setInCombat(this.unit, true);
 
-        boolean holdPos = this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() == OrderType.HOLD_POSITION;
-        boolean ceaseFire = this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() == OrderType.CEASE_FIRE;
+        // Reactive smoke countermeasures on incoming missile threat or damage under fire
+        float hpFrac = vehicle.getMaxHealth() > 0.0F ? vehicle.getHealth() / vehicle.getMaxHealth() : 1.0F;
+        if (this.decoyCooldown <= 0
+                && (VehicleWeapons.hasIncomingGroundMissileThreat(vehicle, this.unit) || hpFrac < 0.55F)
+                && VehicleWeapons.tryReleaseDecoy(vehicle)) {
+            this.decoyCooldown = 140;
+        }
 
         double distSq = vehicle.distanceToSqr(target);
+        // Explicit player movement orders (HOLD / MOVE_TO_POSITION / FOLLOW) always beat combat chasing!
         if (holdPos) {
+            this.combatMoveState = 0;
+            VehicleCrewCoordinator.setVehicleStatus(vehicle, "COMBAT");
             GroundVehicleNavigator.stop(vehicle);
             this.navigator.faceBearing(vehicle, role == HullClassifier.Role.TANK
-                    ? angledPoint(vehicle, target.position(), 28.0D) : target.position());
+                    ? angledPoint(vehicle, target.position(), 28.0D) : target.position(), false);
+        } else if (moveOrder && this.unit instanceof PmcUnitEntity pmc) {
+            Vec3 dest = pmc.getMoveToTarget();
+            if (dest != null && dest.lengthSqr() > 1.0E-4D) {
+                Vec3 spaced = applyConvoyOffset(vehicle, dest);
+                double dx = vehicle.getX() - spaced.x;
+                double dz = vehicle.getZ() - spaced.z;
+                if (dx * dx + dz * dz > 7.5D * 7.5D) {
+                    this.combatMoveState = 0;
+                    VehicleCrewCoordinator.setVehicleStatus(vehicle, "CONVOY");
+                    if (prepareVlsMove(vehicle)) {
+                        this.navigator.driveToward(vehicle, this.unit, spaced);
+                    }
+                } else {
+                    // Arrived at commanded spot: hold there and engage without chasing enemies away
+                    this.combatMoveState = 0;
+                    VehicleCrewCoordinator.setVehicleStatus(vehicle, "COMBAT");
+                    GroundVehicleNavigator.stop(vehicle);
+                    this.navigator.faceBearing(vehicle, role == HullClassifier.Role.TANK
+                            ? angledPoint(vehicle, target.position(), 28.0D) : target.position(), false);
+                }
+            } else {
+                driveByRole(vehicle, role, target, distSq, hpFrac);
+            }
+        } else if (followOrder && this.unit instanceof PmcUnitEntity pmc) {
+            UUID ownerId = pmc.getOwnerUUID();
+            Player owner = ownerId != null ? vehicle.level().getPlayerByUUID(ownerId) : null;
+            double standoff = 16.0D + (Math.abs(vehicle.getId()) % 3) * 8.0D;
+            if (owner != null && owner.isAlive()
+                    && vehicle.distanceToSqr(owner) > (standoff + 14.0D) * (standoff + 14.0D)) {
+                this.combatMoveState = 0;
+                VehicleCrewCoordinator.setVehicleStatus(vehicle, "CONVOY");
+                if (prepareVlsMove(vehicle)) {
+                    this.navigator.driveToward(vehicle, this.unit, applyConvoyOffset(vehicle, owner.position()));
+                }
+            } else {
+                driveByRole(vehicle, role, target, distSq, hpFrac);
+            }
         } else {
-            driveByRole(vehicle, role, target, distSq);
+            driveByRole(vehicle, role, target, distSq, hpFrac);
         }
-        if (!ceaseFire) {
-            operateDriverWeapons(vehicle, target);
-        } else {
-            setDriverTurretTarget(vehicle, "");
-        }
+        operateDriverWeapons(vehicle, target);
     }
 
     private void driveByRole(VehicleEntity vehicle, HullClassifier.Role role,
-                             Entity target, double distSq) {
+                             Entity target, double distSq, float hpFrac) {
+        boolean hasLos = this.unit.getSensing().hasLineOfSight(target);
+        boolean lowHp = hpFrac < 0.42F;
+        boolean cannonReloading = (role == HullClassifier.Role.TANK || role == HullClassifier.Role.IFV_APC)
+                && VehicleCrewCoordinator.isMainCannonReloading(vehicle);
+        boolean reloadCover = cannonReloading
+                && (VehicleCrewCoordinator.wasDamagedRecently(vehicle, 60L) || distSq < 38.0D * 38.0D);
+
+        double advanceEnter;
+        double advanceExit;
+        double retreatEnter;
+        double retreatExit;
         switch (role) {
             case TANK -> {
-                if (distSq > 55.0D * 55.0D) {
-                    this.navigator.driveToward(vehicle, this.unit, target.position());
-                } else if (distSq < 22.0D * 22.0D) {
-                    // Too close: back off / hold and angle front armor
-                    GroundVehicleNavigator.stop(vehicle);
-                    this.navigator.faceBearing(vehicle, angledPoint(vehicle, target.position(), 28.0D));
-                } else {
-                    GroundVehicleNavigator.stop(vehicle);
-                    this.navigator.faceBearing(vehicle, angledPoint(vehicle, target.position(), 28.0D));
+                advanceEnter = hasLos ? 62.0D : 34.0D;
+                advanceExit = hasLos ? 44.0D : 26.0D;
+                retreatEnter = lowHp ? 32.0D : (cannonReloading ? 24.0D : 16.0D);
+                retreatExit = lowHp ? 44.0D : (cannonReloading ? 32.0D : 24.0D);
+                if (reloadCover) {
+                    retreatEnter = Math.max(retreatEnter, 36.0D);
+                    retreatExit = Math.max(retreatExit, 46.0D);
                 }
             }
             case IFV_APC -> {
-                if (distSq > 26.0D * 26.0D) {
-                    this.navigator.driveToward(vehicle, this.unit, target.position());
-                } else {
-                    GroundVehicleNavigator.stop(vehicle);
-                    this.navigator.faceBearing(vehicle, target.position());
+                advanceEnter = hasLos ? 40.0D : 26.0D;
+                advanceExit = hasLos ? 28.0D : 20.0D;
+                retreatEnter = lowHp ? 24.0D : 12.0D;
+                retreatExit = lowHp ? 34.0D : 18.0D;
+                if (reloadCover) {
+                    retreatEnter = Math.max(retreatEnter, 36.0D);
+                    retreatExit = Math.max(retreatExit, 46.0D);
                 }
                 if (!this.dismountedForFight && distSq <= 32.0D * 32.0D) {
                     dismountAssaultPassengers(vehicle);
@@ -218,23 +347,129 @@ public class DriveVehicleGoal extends Goal {
                 }
             }
             case SPAA -> {
-                double maxStandoff = VehicleWeapons.isAirEntity(target) ? 95.0D : 55.0D;
-                if (distSq > maxStandoff * maxStandoff) {
-                    this.navigator.driveToward(vehicle, this.unit, target.position());
-                } else {
+                if (UltimaRatioCompat.isVlsSam(vehicle)) {
+                    // VLS SAMs (Mamba / VL MICA) must stay stationary so stabilizers & vertical silo deploy
+                    this.combatMoveState = 0;
+                    VehicleCrewCoordinator.setVehicleStatus(vehicle, "COMBAT");
                     GroundVehicleNavigator.stop(vehicle);
-                    this.navigator.faceBearing(vehicle, target.position());
+                    return;
+                }
+                boolean air = VehicleWeapons.isAirEntity(target);
+                boolean samOnly = VehicleWeapons.isSamOnlyVehicle(vehicle);
+                if (air && samOnly) {
+                    // SAM-only SHORAD (ASRAD): hold steady to lock & fire within seek range
+                    double aaRange = VehicleWeapons.computeAaEngageRange(vehicle);
+                    advanceEnter = Math.max(120.0D, aaRange * 0.85D);
+                    advanceExit = Math.max(95.0D, aaRange * 0.70D);
+                    retreatEnter = 0.0D;
+                    retreatExit = 0.0D;
+                } else {
+                    advanceEnter = air ? 115.0D : 58.0D;
+                    advanceExit = air ? 88.0D : 44.0D;
+                    retreatEnter = air ? 0.0D : 18.0D;
+                    retreatExit = air ? 0.0D : 28.0D;
                 }
             }
             case CAR -> {
-                if (distSq > 24.0D * 24.0D) {
-                    this.navigator.driveToward(vehicle, this.unit, target.position());
-                } else {
-                    GroundVehicleNavigator.stop(vehicle);
-                    this.navigator.faceBearing(vehicle, target.position());
-                }
+                advanceEnter = hasLos ? 36.0D : 24.0D;
+                advanceExit = hasLos ? 24.0D : 18.0D;
+                retreatEnter = lowHp ? 22.0D : 10.0D;
+                retreatExit = lowHp ? 32.0D : 16.0D;
             }
-            default -> GroundVehicleNavigator.stop(vehicle);
+            default -> {
+                this.combatMoveState = 0;
+                VehicleCrewCoordinator.setVehicleStatus(vehicle, "COMBAT");
+                GroundVehicleNavigator.stop(vehicle);
+                return;
+            }
+        }
+
+        VehicleCrewCoordinator.setVehicleStatus(vehicle, reloadCover ? "RELOAD" : "COMBAT");
+
+        // Wide hysteresis prevents forward/back oscillation around standoff distance
+        if (reloadCover && distSq < retreatEnter * retreatEnter) {
+            this.combatMoveState = -1;
+        } else if (this.combatMoveState == 1) {
+            if (distSq <= advanceExit * advanceExit) {
+                this.combatMoveState = 0;
+            }
+        } else if (this.combatMoveState == -1) {
+            if (distSq >= retreatExit * retreatExit) {
+                this.combatMoveState = 0;
+            }
+        } else {
+            if (distSq > advanceEnter * advanceEnter) {
+                this.combatMoveState = 1;
+            } else if (retreatEnter > 0.0D && distSq < retreatEnter * retreatEnter) {
+                this.combatMoveState = -1;
+            }
+        }
+
+        if (this.combatMoveState == 1) {
+            if (prepareVlsMove(vehicle)) {
+                this.navigator.driveToward(vehicle, this.unit, target.position());
+            }
+        } else if (this.combatMoveState == -1) {
+            if (prepareVlsMove(vehicle)) {
+                Vec3 reverseThreat = (role == HullClassifier.Role.TANK || reloadCover)
+                        ? angledPoint(vehicle, target.position(), 26.0D)
+                        : target.position();
+                this.navigator.reverseAwayFrom(vehicle, reverseThreat);
+            }
+        } else {
+            GroundVehicleNavigator.stop(vehicle);
+            if (!UltimaRatioCompat.isVlsSam(vehicle)) {
+                this.navigator.faceBearing(vehicle, role == HullClassifier.Role.TANK
+                        ? angledPoint(vehicle, target.position(), 28.0D) : target.position());
+            }
+        }
+    }
+
+    // Returns true if vehicle is free to drive; if deployed VLS (Mamba/VL MICA), initiates pack-up first.
+    private boolean prepareVlsMove(VehicleEntity vehicle) {
+        if (UltimaRatioCompat.isVlsSam(vehicle) && UltimaRatioCompat.isVlsDrivingBlocked(vehicle)) {
+            GroundVehicleNavigator.stop(vehicle);
+            UltimaRatioCompat.requestVlsPackUp(vehicle);
+            return false;
+        }
+        return true;
+    }
+
+    private void tickRadarTruckRole(VehicleEntity vehicle) {
+        UnitCrewAdapter.setInCombat(this.unit, false);
+        setDriverTurretTarget(vehicle, "");
+        boolean holdPos = this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() == OrderType.HOLD_POSITION;
+        LivingEntity closeThreat = holdPos ? null : findCloseThreat(vehicle, 32.0D);
+        if (closeThreat != null) {
+            VehicleCrewCoordinator.setVehicleStatus(vehicle, "SCOOT");
+            UltimaRatioCompat.tickRadarVehicleAi(vehicle, this.unit, true);
+            Vec3 away = vehicle.position().subtract(closeThreat.position());
+            Vec3 dir = away.horizontalDistanceSqr() > 1.0E-4D
+                    ? new Vec3(away.x, 0.0D, away.z).normalize()
+                    : new Vec3(1.0D, 0.0D, 0.0D);
+            this.navigator.driveToward(vehicle, this.unit, vehicle.position().add(dir.scale(36.0D)));
+            return;
+        }
+        this.idleTicks++;
+        if (checkAndStartNeedsBreak(vehicle)) {
+            return;
+        }
+        if (tickDepotParking(vehicle) || tickFieldParking(vehicle)) {
+            UltimaRatioCompat.tickRadarVehicleAi(vehicle, this.unit, true);
+            return;
+        }
+        if (holdPos) {
+            GroundVehicleNavigator.stop(vehicle);
+            UltimaRatioCompat.tickRadarVehicleAi(vehicle, this.unit, false);
+            VehicleCrewCoordinator.setVehicleStatus(vehicle, "RADAR");
+            return;
+        }
+        boolean movingBefore = vehicle.getDeltaMovement().horizontalDistanceSqr() > 0.01D;
+        tickIdleDuty(vehicle);
+        boolean movingNow = movingBefore || vehicle.forwardInputDown() || vehicle.backInputDown();
+        UltimaRatioCompat.tickRadarVehicleAi(vehicle, this.unit, movingNow);
+        if (!movingNow || UltimaRatioCompat.isRadarDeployed(vehicle)) {
+            VehicleCrewCoordinator.setVehicleStatus(vehicle, "RADAR");
         }
     }
 
@@ -270,10 +505,16 @@ public class DriveVehicleGoal extends Goal {
         vehicle.getEntityData().set(VehicleEntity.AI_PASSENGER_WEAPON_TARGET_UUID, "");
 
         boolean holdPos = this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() == OrderType.HOLD_POSITION;
-        // 1. Shoot-and-scoot if an enemy rushes within 35m (unless holding position)
+        // 1. Emergency shoot-and-scoot if an enemy rushes within 35m (unless holding position)
         LivingEntity closeThreat = holdPos ? null : findCloseThreat(vehicle, 35.0D);
         if (closeThreat != null) {
+            this.artyScootTicks = 0;
+            this.artyScootDest = null;
+            if (vehicle instanceof SodayoPickUpRocketEntity sodayo && !sodayo.getLockTurret()) {
+                sodayo.setLockTurret(true);
+            }
             UnitCrewAdapter.setInCombat(this.unit, true);
+            VehicleCrewCoordinator.setVehicleStatus(vehicle, "SCOOT");
             Vec3 away = vehicle.position().subtract(closeThreat.position());
             Vec3 dir = away.horizontalDistanceSqr() > 1.0E-4D
                     ? new Vec3(away.x, 0.0D, away.z).normalize()
@@ -285,8 +526,57 @@ public class DriveVehicleGoal extends Goal {
 
         // 2. Radio-command-only indirect fire: never fire without an active Fire Mission
         Vec3 missionPos = MortarSupport.getActiveFireMission(this.unit);
+        if (missionPos != null) {
+            this.lastArtyMissionPos = missionPos;
+            this.hadArtyMission = true;
+        }
+        if (holdPos) {
+            this.artyScootTicks = 0;
+            this.artyScootDest = null;
+        } else if (this.artyScootTicks <= 0
+                && !VehicleWeapons.isFixedVerticalLauncher(vehicle)
+                && missionPos == null && this.hadArtyMission && this.artyShotsSinceScoot >= 2) {
+            this.artyScootDest = pickArtyScootDest(vehicle, this.lastArtyMissionPos);
+            this.artyShotsSinceScoot = 0;
+            this.artyScootTicks = 120;
+            this.hadArtyMission = false;
+        }
+
+        // Counter-battery shoot-and-scoot relocation
+        if (this.artyScootTicks > 0 && this.artyScootDest != null) {
+            if (UltimaRatioCompat.isCaesarDrivingBlocked(vehicle)) {
+                UltimaRatioCompat.requestCaesarPackUp(vehicle);
+            }
+            if (vehicle instanceof SodayoPickUpRocketEntity sodayo && !sodayo.getLockTurret()) {
+                sodayo.setLockTurret(true);
+            }
+            UnitCrewAdapter.setInCombat(this.unit, true);
+            VehicleCrewCoordinator.setVehicleStatus(vehicle, "SCOOT");
+            double dx = vehicle.getX() - this.artyScootDest.x;
+            double dz = vehicle.getZ() - this.artyScootDest.z;
+            if (dx * dx + dz * dz <= 6.5D * 6.5D) {
+                this.artyScootTicks = 0;
+                this.artyScootDest = null;
+                GroundVehicleNavigator.stop(vehicle);
+            } else {
+                this.artyScootTicks--;
+                if (this.artyScootTicks <= 0) {
+                    this.artyScootDest = null;
+                    GroundVehicleNavigator.stop(vehicle);
+                } else {
+                    this.navigator.driveToward(vehicle, this.unit, this.artyScootDest);
+                }
+                return;
+            }
+        }
+
         if (missionPos == null) {
+            this.hadArtyMission = false;
+            if (vehicle instanceof SodayoPickUpRocketEntity sodayo && !sodayo.getLockTurret()) {
+                sodayo.setLockTurret(true);
+            }
             UnitCrewAdapter.setInCombat(this.unit, false);
+            this.artyMoveState = 0;
             this.idleTicks++;
             if (checkAndStartNeedsBreak(vehicle)) {
                 return;
@@ -295,20 +585,39 @@ public class DriveVehicleGoal extends Goal {
                 return;
             }
             tickIdleDuty(vehicle);
+            VehicleWeapons.tickSodayoIdleReload(vehicle, this.unit);
             return;
         }
         this.idleTicks = 0;
+        this.combatMoveState = 0;
         resetDepotProgress();
 
         UnitCrewAdapter.setInCombat(this.unit, true);
+        VehicleCrewCoordinator.setVehicleStatus(vehicle, "ARTY");
         double minArtyRange = VehicleWeapons.computeArtilleryMinRange(vehicle);
         double maxArtyRange = VehicleWeapons.computeArtilleryMaxRange(vehicle);
         boolean ceaseFire = this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() == OrderType.CEASE_FIRE;
         double distSq = vehicle.distanceToSqr(missionPos);
-        if (!holdPos && distSq > (maxArtyRange - 5.0D) * (maxArtyRange - 5.0D)) {
+        double maxEnter = Math.max(minArtyRange + 4.0D, maxArtyRange - 5.0D);
+        double maxExit = Math.max(minArtyRange + 4.0D, maxArtyRange - 16.0D);
+        double minExit = Math.min(maxExit, minArtyRange + 12.0D);
+        if (holdPos) {
+            this.artyMoveState = 0;
+        } else if (this.artyMoveState == 1) {
+            if (distSq <= maxExit * maxExit) this.artyMoveState = 0;
+        } else if (this.artyMoveState == -1) {
+            if (distSq >= minExit * minExit) this.artyMoveState = 0;
+        } else {
+            if (distSq > maxEnter * maxEnter) {
+                this.artyMoveState = 1;
+            } else if (distSq < minArtyRange * minArtyRange) {
+                this.artyMoveState = -1;
+            }
+        }
+        if (this.artyMoveState == 1) {
             this.navigator.driveToward(vehicle, this.unit, missionPos);
             return;
-        } else if (distSq < minArtyRange * minArtyRange) {
+        } else if (this.artyMoveState == -1 || (holdPos && distSq < minArtyRange * minArtyRange)) {
             // Hard minimum artillery deadzone: never shoot direct/close-range like a tank
             if (!holdPos) {
                 Vec3 away = vehicle.position().subtract(missionPos);
@@ -320,10 +629,17 @@ public class DriveVehicleGoal extends Goal {
                 GroundVehicleNavigator.stop(vehicle);
             }
             return;
-        } else {
+        } else if (holdPos && distSq > maxArtyRange * maxArtyRange) {
             GroundVehicleNavigator.stop(vehicle);
+            return;
+        } else {
             if (VehicleWeapons.needsHullFacingForArtillery(vehicle, missionPos)) {
                 this.navigator.faceBearing(vehicle, missionPos);
+                return;
+            }
+            GroundVehicleNavigator.stop(vehicle);
+            if (UltimaRatioCompat.isCaesar(vehicle) && vehicle.getDeltaMovement().horizontalDistanceSqr() < 0.01D) {
+                UltimaRatioCompat.ensureCaesarStabilized(vehicle);
             }
         }
 
@@ -331,7 +647,55 @@ public class DriveVehicleGoal extends Goal {
             return;
         }
 
-        VehicleWeapons.aimAndFireArtilleryMission(vehicle, this.unit, missionPos);
+        if (VehicleWeapons.aimAndFireArtilleryMission(vehicle, this.unit, missionPos)) {
+            this.artyShotsSinceScoot++;
+            if (!holdPos && !VehicleWeapons.isFixedVerticalLauncher(vehicle)
+                    && this.artyShotsSinceScoot >= 4) {
+                this.artyScootDest = pickArtyScootDest(vehicle, missionPos);
+                this.artyShotsSinceScoot = 0;
+                this.artyScootTicks = 120;
+            }
+        }
+    }
+
+    private Vec3 pickArtyScootDest(VehicleEntity vehicle, @Nullable Vec3 targetPos) {
+        int step = this.artyScootCount++;
+        double scootDist = 28.0D + (Math.abs(vehicle.getId() * 13 + step * 7) % 13);
+        double baseAng;
+        if (targetPos != null) {
+            double dx = targetPos.x - vehicle.getX();
+            double dz = targetPos.z - vehicle.getZ();
+            baseAng = (dx * dx + dz * dz > 1.0D)
+                    ? Math.atan2(dz, dx)
+                    : Math.toRadians(vehicle.getYRot());
+        } else {
+            baseAng = Math.toRadians(vehicle.getYRot());
+        }
+        double side = ((vehicle.getId() + step) & 1) == 0 ? 1.0D : -1.0D;
+        double[] candidateAngles = {
+                baseAng + side * Math.toRadians(95.0D),
+                baseAng - side * Math.toRadians(95.0D),
+                baseAng + Math.PI
+        };
+        var level = vehicle.level();
+        int hintY = vehicle.getBlockY();
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        for (double ang : candidateAngles) {
+            double cx = vehicle.getX() + Math.cos(ang) * scootDist;
+            double cz = vehicle.getZ() + Math.sin(ang) * scootDist;
+            int bx = Mth.floor(cx);
+            int bz = Mth.floor(cz);
+            if (!level.hasChunk(bx >> 4, bz >> 4)) continue;
+            if (level.getFluidState(m.set(bx, hintY, bz)).isEmpty()
+                    && level.getFluidState(m.set(bx, hintY - 1, bz)).isEmpty()) {
+                return new Vec3(cx, vehicle.getY(), cz);
+            }
+        }
+        double fallback = candidateAngles[0];
+        return new Vec3(
+                vehicle.getX() + Math.cos(fallback) * scootDist,
+                vehicle.getY(),
+                vehicle.getZ() + Math.sin(fallback) * scootDist);
     }
 
     @Nullable
@@ -396,20 +760,10 @@ public class DriveVehicleGoal extends Goal {
 
     @Nullable
     private Entity resolveAirTarget(VehicleEntity vehicle) {
-        if (this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() == OrderType.ATTACK_THAT_TARGET) {
-            int designatedId = pmc.getAttackTargetId();
-            if (designatedId >= 0) {
-                Entity des = vehicle.level().getEntity(designatedId);
-                if (VehicleWeapons.isValidAirDefenseTarget(this.unit, des)) {
-                    this.cachedAirTarget = des;
-                    return des;
-                }
-            }
-        }
-        if (this.scanCooldown > 0 && VehicleWeapons.isValidAirDefenseTarget(this.unit, this.cachedAirTarget)
-                && VehicleWeapons.isAirEntity(this.cachedAirTarget)) {
-            this.scanCooldown--;
-            return this.cachedAirTarget;
+        Entity des = com.poseidon.sem_classsystem.compat.sbw.VehicleCrewCoordinator.resolveDesignatedTargetEntity(vehicle, this.unit);
+        if (des != null && VehicleWeapons.isValidAirDefenseTarget(this.unit, des)) {
+            this.cachedAirTarget = des;
+            return des;
         }
         if (this.scanCooldown > 0) {
             this.scanCooldown--;
@@ -418,73 +772,68 @@ public class DriveVehicleGoal extends Goal {
         }
         this.scanCooldown = 10;
         this.cachedAirTarget = VehicleWeapons.resolveAirDefenseTarget(
-                vehicle, this.unit, ClassSystemConfig.sbwAaRange(), this.cachedAirTarget);
+                vehicle, this.unit, VehicleWeapons.computeAaEngageRange(vehicle), this.cachedAirTarget);
         return this.cachedAirTarget;
     }
 
     @Nullable
-    private LivingEntity resolveTarget(VehicleEntity vehicle, HullClassifier.Role role) {
-        if (this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() == OrderType.ATTACK_THAT_TARGET) {
-            int designatedId = pmc.getAttackTargetId();
-            if (designatedId >= 0 && vehicle.level().getEntity(designatedId) instanceof LivingEntity des
-                    && UnitCrewAdapter.isValidTarget(this.unit, des)) {
-                this.unit.setTarget(des);
-                return des;
-            }
-        }
-        double range = switch (role) {
-            case SPAA -> ClassSystemConfig.sbwAaRange();
-            case ARTILLERY -> VehicleWeapons.computeArtilleryMaxRange(vehicle);
-            default -> ClassSystemConfig.sbwAtEngageRange();
-        };
-        double rangeSq = range * range;
-        LivingEntity current = this.unit.getTarget();
-        if (UnitCrewAdapter.isValidTarget(this.unit, current) && vehicle.distanceToSqr(current) <= rangeSq) {
-            return current;
-        }
-        if (current != null) {
-            this.unit.setTarget(null);
-        }
-        if (this.scanCooldown > 0) {
-            this.scanCooldown--;
-            return null;
-        }
-        this.scanCooldown = 10;
-
-        AABB box = vehicle.getBoundingBox().inflate(range, 64.0D, range);
-        List<LivingEntity> candidates = vehicle.level().getEntitiesOfClass(
-                LivingEntity.class, box, e -> UnitCrewAdapter.isAutoTargetableEnemy(this.unit, e));
-
-        LivingEntity best = null;
-        double bestScore = Double.MAX_VALUE;
-        for (LivingEntity cand : candidates) {
-            double dSq = vehicle.distanceToSqr(cand);
-            boolean air = isAirTarget(cand);
-            double score = dSq;
-            if (role == HullClassifier.Role.SPAA && air) {
-                score *= 0.25D;
-            } else if (VehicleWeapons.isArmoredTarget(cand)) {
-                score *= 0.70D;
-            }
-            if (score < bestScore) {
-                bestScore = score;
-                best = cand;
-            }
-        }
-        if (best != null) {
-            this.unit.setTarget(best);
-        }
-        return best;
+    private Entity resolveTarget(VehicleEntity vehicle) {
+        LivingEntity living = com.poseidon.sem_classsystem.compat.sbw.VehicleCrewCoordinator.resolvePrimaryTarget(
+                vehicle, this.unit, ClassSystemConfig.sbwAtEngageRange(), false);
+        if (living != null) return living;
+        return com.poseidon.sem_classsystem.compat.sbw.VehicleCrewCoordinator.resolveDesignatedTargetEntity(
+                vehicle, this.unit);
     }
 
     private boolean tickDepotParking(VehicleEntity vehicle) {
         if (!(this.unit.level() instanceof ServerLevel sl)) return false;
 
         BlockPos depotPos = BoardVehicleGoal.getParkDepot(this.unit);
+        BlockPos queuePos = BoardVehicleGoal.getDepotQueuePos(this.unit);
         boolean onDuty = this.unit instanceof PmcUnitEntity pmc && UnitChunkDutyGoal.dutyOf(pmc) != 0;
-        if (depotPos == null && ((onDuty && this.idleTicks % 40 == 20)
+        if (depotPos == null && queuePos == null && ((onDuty && this.idleTicks % 40 == 20)
                 || (this.idleTicks >= 120 && this.idleTicks % 60 == 0))) {
-            depotPos = BoardVehicleGoal.tryQueueAutoRtb(sl, this.unit, vehicle, 0.65F, 0.25F);
+            BoardVehicleGoal.tryQueueAutoRtb(sl, this.unit, vehicle, 0.65F, 0.25F);
+            depotPos = BoardVehicleGoal.getParkDepot(this.unit);
+            queuePos = BoardVehicleGoal.getDepotQueuePos(this.unit);
+        }
+        if (depotPos == null && queuePos != null) {
+            if (!ClassSystemConfig.sbwDepotParkQueueWhenBusy()) {
+                BoardVehicleGoal.clearDepotQueuePos(this.unit);
+                return false;
+            }
+            if (sl.isLoaded(queuePos) && !sl.getBlockState(queuePos).is(SemcsRegistries.VEHICLE_DEPOT.get())) {
+                BoardVehicleGoal.clearParkDepot(this.unit);
+                return false;
+            }
+            if (vehicle.tickCount % 10 == 0) {
+                BlockPos freePad = com.poseidon.sem_classsystem.world.DepotSavedData.get(sl).findNearestFreeFor(
+                        sl, queuePos, 48.0D, UnitCrewAdapter.getOwnerUuid(this.unit),
+                        pad -> BoardVehicleGoal.isPadFreeFor(sl, pad, vehicle), false);
+                if (freePad != null) {
+                    if (BoardVehicleGoal.isDepotRtb(this.unit)) {
+                        BoardVehicleGoal.setDepotRtb(this.unit, freePad);
+                    } else {
+                        BoardVehicleGoal.setParkDepot(this.unit, freePad);
+                    }
+                    depotPos = freePad;
+                }
+            }
+            if (depotPos == null) {
+                VehicleCrewCoordinator.setVehicleStatus(vehicle,
+                        BoardVehicleGoal.isDepotRtb(this.unit) ? "RTB" : "DEPOT");
+                Vec3 stage = BoardVehicleGoal.depotStagingPoint(queuePos, vehicle, 12.0D);
+                double dx = vehicle.getX() - stage.x;
+                double dz = vehicle.getZ() - stage.z;
+                if (dx * dx + dz * dz > 5.0D * 5.0D) {
+                    if (prepareVlsMove(vehicle)) {
+                        this.navigator.driveToward(vehicle, this.unit, stage);
+                    }
+                } else {
+                    GroundVehicleNavigator.stop(vehicle);
+                }
+                return true;
+            }
         }
         if (depotPos == null) return false;
 
@@ -497,15 +846,23 @@ public class DriveVehicleGoal extends Goal {
         Vec3 padCenter = Vec3.atBottomCenterOf(depotPos);
         if (vehicle.distanceToSqr(padCenter) > 3.8D * 3.8D) {
             resetDepotProgress();
-            this.navigator.driveToward(vehicle, this.unit, padCenter);
+            VehicleCrewCoordinator.setVehicleStatus(vehicle,
+                    BoardVehicleGoal.isDepotRtb(this.unit) ? "RTB" : "DEPOT");
+            if (prepareVlsMove(vehicle)) {
+                this.navigator.driveToward(vehicle, this.unit, padCenter);
+            }
             return true;
         }
 
         // Centered on the depot pad: stop, allow resupply/repair, then either resume Duty or dismount
+        VehicleCrewCoordinator.setVehicleStatus(vehicle, "DEPOT");
         GroundVehicleNavigator.stop(vehicle);
         float hp = vehicle.getHealth();
         int energy = vehicle.hasEnergyStorage() ? vehicle.getEnergy() : 0;
-        int ammo = VehicleWeapons.countArtilleryAmmo(vehicle);
+        boolean isSodayo = HullClassifier.isSodayoRocket(vehicle);
+        VehicleWeapons.ArtilleryLoadStatus sodayoLoad = isSodayo
+                ? VehicleWeapons.inspectArtilleryLoadStatus(vehicle, this.unit) : null;
+        int ammo = isSodayo ? sodayoLoad.loadedRounds() : VehicleWeapons.countArtilleryAmmo(vehicle);
         boolean makingProgress = this.lastDepotHp >= 0.0F
                 && (hp > this.lastDepotHp + 0.05F || energy > this.lastDepotEnergy || ammo > this.lastDepotAmmo);
         this.lastDepotHp = hp;
@@ -520,7 +877,9 @@ public class DriveVehicleGoal extends Goal {
         }
         boolean fullHp = hp >= vehicle.getMaxHealth() - 0.5F;
         boolean fullPower = !vehicle.hasEnergyStorage() || energy >= vehicle.getMaxEnergy() - 100;
-        boolean needAmmo = VehicleWeapons.isVehicleLowAmmo(vehicle);
+        boolean needAmmo = isSodayo
+                ? (sodayoLoad.loadedRounds() < sodayoLoad.magCapacity())
+                : VehicleWeapons.isVehicleLowAmmo(vehicle);
         if (this.depotTotalTicks >= 400
                 || this.parkDwellTicks >= 120
                 || (this.parkDwellTicks >= 30 && fullHp && fullPower && !needAmmo)) {
@@ -543,13 +902,16 @@ public class DriveVehicleGoal extends Goal {
         BlockPos fieldSpot = BoardVehicleGoal.getParkFieldSpot(this.unit);
         if (fieldSpot == null) return false;
 
+        VehicleCrewCoordinator.setVehicleStatus(vehicle, "DEPOT");
         Vec3 rawCenter = Vec3.atBottomCenterOf(fieldSpot);
         Vec3 dest = applyConvoyOffset(vehicle, rawCenter);
         double dx = vehicle.getX() - dest.x;
         double dz = vehicle.getZ() - dest.z;
         if (dx * dx + dz * dz > 4.5D * 4.5D) {
             this.parkDwellTicks = 0;
-            this.navigator.driveToward(vehicle, this.unit, dest);
+            if (prepareVlsMove(vehicle)) {
+                this.navigator.driveToward(vehicle, this.unit, dest);
+            }
             return true;
         }
 
@@ -575,40 +937,68 @@ public class DriveVehicleGoal extends Goal {
         }
     }
 
+    private static boolean isSameDutyDimension(PmcUnitEntity pmc, VehicleEntity vehicle) {
+        String dutyDim = pmc.getPersistentData().getString("semcs_duty_dim");
+        return dutyDim.isEmpty() || dutyDim.equals(vehicle.level().dimension().location().toString());
+    }
+
     private void tickIdleDuty(VehicleEntity vehicle) {
         if (!(this.unit instanceof PmcUnitEntity pmc)) {
+            VehicleCrewCoordinator.setVehicleStatus(vehicle, "HOLD");
             GroundVehicleNavigator.stop(vehicle);
             return;
         }
         int mode = UnitChunkDutyGoal.dutyOf(pmc);
-        if (mode == UnitChunkDutyGoal.DUTY_ROUTE) {
-            long[] route = UnitChunkDutyGoal.dutyRoute(pmc);
-            if (route.length > 0) {
-                if (this.dutyRouteIdx >= route.length) this.dutyRouteIdx = 0;
-                BlockPos wp = BlockPos.of(route[this.dutyRouteIdx]);
-                Vec3 dest = new Vec3(wp.getX() + 0.5D, wp.getY(), wp.getZ() + 0.5D);
-                if (vehicle.distanceToSqr(dest) <= 8.0D * 8.0D) {
-                    this.dutyRouteIdx = (this.dutyRouteIdx + 1) % route.length;
-                    wp = BlockPos.of(route[this.dutyRouteIdx]);
-                    dest = new Vec3(wp.getX() + 0.5D, wp.getY(), wp.getZ() + 0.5D);
+        if (mode != 0 && isSameDutyDimension(pmc, vehicle)) {
+            if (mode == UnitChunkDutyGoal.DUTY_ROUTE) {
+                long[] route = UnitChunkDutyGoal.dutyRoute(pmc);
+                if (route.length > 0) {
+                    var tag = pmc.getPersistentData();
+                    int idx = tag.contains("semcs_route_idx") ? tag.getInt("semcs_route_idx") : this.dutyRouteIdx;
+                    if (idx < 0 || idx >= route.length) idx = 0;
+                    BlockPos wp = BlockPos.of(route[idx]);
+                    Vec3 dest = new Vec3(wp.getX() + 0.5D, wp.getY(), wp.getZ() + 0.5D);
+                    double dx = vehicle.getX() - dest.x;
+                    double dz = vehicle.getZ() - dest.z;
+                    if (dx * dx + dz * dz <= 8.0D * 8.0D) {
+                        idx = (idx + 1) % route.length;
+                        wp = BlockPos.of(route[idx]);
+                        dest = new Vec3(wp.getX() + 0.5D, wp.getY(), wp.getZ() + 0.5D);
+                    }
+                    this.dutyRouteIdx = idx;
+                    tag.putInt("semcs_route_idx", idx);
+                    VehicleCrewCoordinator.setVehicleStatus(vehicle, "PATROL");
+                    if (prepareVlsMove(vehicle)) {
+                        this.navigator.driveToward(vehicle, this.unit, dest);
+                    }
+                    return;
                 }
-                this.navigator.driveToward(vehicle, this.unit, dest);
-                return;
-            }
-        } else if (mode == UnitChunkDutyGoal.DUTY_GUARD || mode == UnitChunkDutyGoal.DUTY_PATROL) {
-            int cx = UnitChunkDutyGoal.dutyChunkX(pmc);
-            int cz = UnitChunkDutyGoal.dutyChunkZ(pmc);
-            double gx = cx * 16.0D + 8.0D;
-            double gz = cz * 16.0D + 8.0D;
-            if (mode == UnitChunkDutyGoal.DUTY_PATROL) {
-                int corner = (int) ((vehicle.level().getGameTime() / 160L) % 4L);
-                gx += (corner == 0 || corner == 3) ? -6.0D : 6.0D;
-                gz += (corner < 2) ? -6.0D : 6.0D;
-            }
-            Vec3 dest = new Vec3(gx, vehicle.getY(), gz);
-            if (vehicle.distanceToSqr(dest) > 10.0D * 10.0D) {
-                this.navigator.driveToward(vehicle, this.unit, dest);
-                return;
+            } else if (mode == UnitChunkDutyGoal.DUTY_GUARD || mode == UnitChunkDutyGoal.DUTY_PATROL) {
+                long[] chunks = UnitChunkDutyGoal.dutyChunks(pmc);
+                int cx = UnitChunkDutyGoal.dutyChunkX(pmc);
+                int cz = UnitChunkDutyGoal.dutyChunkZ(pmc);
+                if (chunks.length > 0) {
+                    int cIdx = (int) ((vehicle.level().getGameTime() / 200L) % chunks.length);
+                    net.minecraft.world.level.ChunkPos cp = new net.minecraft.world.level.ChunkPos(chunks[cIdx]);
+                    cx = cp.x;
+                    cz = cp.z;
+                }
+                double gx = cx * 16.0D + 8.0D;
+                double gz = cz * 16.0D + 8.0D;
+                if (mode == UnitChunkDutyGoal.DUTY_PATROL && chunks.length <= 1) {
+                    int corner = (int) ((vehicle.level().getGameTime() / 160L) % 4L);
+                    gx += (corner == 0 || corner == 3) ? -6.0D : 6.0D;
+                    gz += (corner < 2) ? -6.0D : 6.0D;
+                }
+                double dx = vehicle.getX() - gx;
+                double dz = vehicle.getZ() - gz;
+                if (dx * dx + dz * dz > 10.0D * 10.0D) {
+                    VehicleCrewCoordinator.setVehicleStatus(vehicle, "PATROL");
+                    if (prepareVlsMove(vehicle)) {
+                        this.navigator.driveToward(vehicle, this.unit, new Vec3(gx, vehicle.getY(), gz));
+                    }
+                    return;
+                }
             }
         }
         // SEM commander orders while idle: MOVE_TO_POSITION & FOLLOW_COMMANDER (with convoy fan-out)
@@ -617,42 +1007,80 @@ public class DriveVehicleGoal extends Goal {
             Vec3 dest = pmc.getMoveToTarget();
             if (dest != null && dest.lengthSqr() > 1.0E-4D) {
                 Vec3 spaced = applyConvoyOffset(vehicle, dest);
-                if (vehicle.distanceToSqr(spaced) > 6.5D * 6.5D) {
-                    this.navigator.driveToward(vehicle, this.unit, spaced);
+                double dx = vehicle.getX() - spaced.x;
+                double dz = vehicle.getZ() - spaced.z;
+                if (dx * dx + dz * dz > 6.5D * 6.5D) {
+                    VehicleCrewCoordinator.setVehicleStatus(vehicle, "CONVOY");
+                    if (prepareVlsMove(vehicle)) {
+                        this.navigator.driveToward(vehicle, this.unit, spaced);
+                    }
                     return;
                 }
             }
-        } else if (order == OrderType.FOLLOW_COMMANDER) {
+        } else if (order == OrderType.FOLLOW_COMMANDER
+                || order == OrderType.FORM_WEDGE
+                || order == OrderType.FORM_COLUMN) {
             UUID ownerId = pmc.getOwnerUUID();
             Player owner = ownerId != null ? vehicle.level().getPlayerByUUID(ownerId) : null;
             if (owner != null && owner.isAlive()) {
                 double standoff = 16.0D + (Math.abs(vehicle.getId()) % 3) * 8.0D;
                 if (vehicle.distanceToSqr(owner) > standoff * standoff) {
-                    this.navigator.driveToward(vehicle, this.unit, owner.position());
+                    VehicleCrewCoordinator.setVehicleStatus(vehicle, "CONVOY");
+                    if (prepareVlsMove(vehicle)) {
+                        this.navigator.driveToward(vehicle, this.unit, applyConvoyOffset(vehicle, owner.position()));
+                    }
                     return;
                 }
             }
         }
+        VehicleCrewCoordinator.setVehicleStatus(vehicle, "HOLD");
         GroundVehicleNavigator.stop(vehicle);
     }
 
     private static Vec3 applyConvoyOffset(VehicleEntity self, Vec3 dest) {
-        AABB nearDest = new AABB(dest.x - 9.0D, dest.y - 4.0D, dest.z - 9.0D,
-                dest.x + 9.0D, dest.y + 4.0D, dest.z + 9.0D);
-        boolean crowded = !self.level().getEntitiesOfClass(VehicleEntity.class, nearDest,
-                other -> other != self && other.isAlive() && HullClassifier.isDrivableGroundHull(other)).isEmpty();
-        if (!crowded) return dest;
-        double ang = (self.getId() * 2.399963229728653D) % (Math.PI * 2.0D);
-        return dest.add(Math.cos(ang) * 9.0D, 0.0D, Math.sin(ang) * 9.0D);
-    }
+        double toX = dest.x - self.getX();
+        double toZ = dest.z - self.getZ();
+        double distSq = toX * toX + toZ * toZ;
 
-    private static boolean isAirTarget(LivingEntity entity) {
-        if (entity.getVehicle() instanceof VehicleEntity v) {
-            VehicleType vt = v.getVehicleType();
-            return vt == VehicleType.AIRPLANE || vt == VehicleType.HELICOPTER || vt == VehicleType.DRONE;
+        // Near destination: deterministic fan-out if destination spot is crowded
+        if (distSq <= 24.0D * 24.0D) {
+            AABB nearDest = new AABB(dest.x - 9.0D, dest.y - 4.0D, dest.z - 9.0D,
+                    dest.x + 9.0D, dest.y + 4.0D, dest.z + 9.0D);
+            boolean crowded = !self.level().getEntitiesOfClass(VehicleEntity.class, nearDest,
+                    other -> other != self && other.isAlive() && !other.isWreck()
+                            && HullClassifier.isDrivableGroundHull(other)).isEmpty();
+            if (crowded) {
+                double ang = (self.getId() * 2.399963229728653D) % (Math.PI * 2.0D);
+                return dest.add(Math.cos(ang) * 9.0D, 0.0D, Math.sin(ang) * 9.0D);
+            }
         }
-        if (entity.onGround()) return false;
-        BlockPos below = entity.blockPosition().below(4);
-        return entity.level().getBlockState(below).isAir();
+
+        // In transit: smooth column/echelon lateral offset (+-7..11m) when another ground vehicle is within 16m
+        if (distSq <= 10.0D * 10.0D) return dest;
+        boolean nearOther = !self.level().getEntitiesOfClass(VehicleEntity.class,
+                self.getBoundingBox().inflate(16.0D, 6.0D, 16.0D),
+                other -> other != self && other.isAlive() && !other.isWreck()
+                        && HullClassifier.isDrivableGroundHull(other)).isEmpty();
+        if (!nearOther) return dest;
+
+        double dist = Math.sqrt(distSq);
+        double dirX = toX / dist;
+        double dirZ = toZ / dist;
+        double perpX = -dirZ;
+        double perpZ = dirX;
+        int slot = Math.floorMod(self.getId(), 5);
+        double lateral = switch (slot) {
+            case 0 -> 0.0D;
+            case 1 -> 7.5D;
+            case 2 -> -7.5D;
+            case 3 -> 10.5D;
+            default -> -10.5D;
+        };
+        double back = switch (slot) {
+            case 0 -> 0.0D;
+            case 1, 2 -> 4.0D;
+            default -> 8.0D;
+        };
+        return dest.add(perpX * lateral - dirX * back, 0.0D, perpZ * lateral - dirZ * back);
     }
 }

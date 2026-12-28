@@ -22,13 +22,19 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Predicate;
 
-// World-level index of placed Vehicle Depot / Motor Pool pads per dimension,
-// with owner UUID & vanilla /team co-op sharing support.
+// World-level index of placed Vehicle Depot / Airfield Runway / Naval Pier pads per dimension,
+// with owner UUID, pad kind, & vanilla /team co-op sharing support.
 public class DepotSavedData extends SavedData {
 
     public static final UUID PUBLIC_OWNER = new UUID(0L, 0L);
+    public static final byte KIND_DEPOT = 0;
+    public static final byte KIND_RUNWAY = 1;
+    public static final byte KIND_PIER = 2;
+
+    private record Entry(UUID owner, byte kind) {}
+
     private static final String NAME = "semcs_vehicle_depots";
-    private final Map<String, Map<Long, UUID>> byDim = new HashMap<>();
+    private final Map<String, Map<Long, Entry>> byDim = new HashMap<>();
 
     public static DepotSavedData get(ServerLevel level) {
         return level.getServer().overworld().getDataStorage()
@@ -41,27 +47,28 @@ public class DepotSavedData extends SavedData {
             CompoundTag dims = tag.getCompound("dims_v2");
             for (String dim : dims.getAllKeys()) {
                 ListTag list = dims.getList(dim, Tag.TAG_COMPOUND);
-                Map<Long, UUID> map = new LinkedHashMap<>();
+                Map<Long, Entry> map = new LinkedHashMap<>();
                 for (int i = 0; i < list.size(); i++) {
                     CompoundTag row = list.getCompound(i);
                     long packed = row.getLong("p");
                     UUID owner = row.hasUUID("o") ? row.getUUID("o") : PUBLIC_OWNER;
-                    map.put(packed, owner);
+                    byte kind = row.contains("k") ? row.getByte("k") : KIND_DEPOT;
+                    map.put(packed, new Entry(owner, kind));
                 }
                 if (!map.isEmpty()) {
                     data.byDim.put(dim, map);
                 }
             }
         }
-        // Legacy format fallback (no owner saved -> accessible to all)
+        // Legacy format fallback (no owner/kind saved -> accessible depot)
         if (tag.contains("dims", Tag.TAG_COMPOUND)) {
             CompoundTag dims = tag.getCompound("dims");
             for (String dim : dims.getAllKeys()) {
                 ListTag list = dims.getList(dim, Tag.TAG_LONG);
-                Map<Long, UUID> map = data.byDim.computeIfAbsent(dim, k -> new LinkedHashMap<>());
+                Map<Long, Entry> map = data.byDim.computeIfAbsent(dim, k -> new LinkedHashMap<>());
                 for (Tag t : list) {
                     if (t instanceof LongTag lt) {
-                        map.putIfAbsent(lt.getAsLong(), PUBLIC_OWNER);
+                        map.putIfAbsent(lt.getAsLong(), new Entry(PUBLIC_OWNER, KIND_DEPOT));
                     }
                 }
                 if (map.isEmpty()) {
@@ -75,14 +82,17 @@ public class DepotSavedData extends SavedData {
     @Override
     public CompoundTag save(CompoundTag tag) {
         CompoundTag dims = new CompoundTag();
-        for (Map.Entry<String, Map<Long, UUID>> e : this.byDim.entrySet()) {
+        for (Map.Entry<String, Map<Long, Entry>> e : this.byDim.entrySet()) {
             ListTag list = new ListTag();
-            for (Map.Entry<Long, UUID> row : e.getValue().entrySet()) {
+            for (Map.Entry<Long, Entry> row : e.getValue().entrySet()) {
                 CompoundTag item = new CompoundTag();
                 item.putLong("p", row.getKey());
-                UUID owner = row.getValue();
-                if (owner != null && !PUBLIC_OWNER.equals(owner)) {
-                    item.putUUID("o", owner);
+                Entry val = row.getValue();
+                if (val.owner() != null && !PUBLIC_OWNER.equals(val.owner())) {
+                    item.putUUID("o", val.owner());
+                }
+                if (val.kind() != KIND_DEPOT) {
+                    item.putByte("k", val.kind());
                 }
                 list.add(item);
             }
@@ -132,24 +142,32 @@ public class DepotSavedData extends SavedData {
     }
 
     public void add(ServerLevel level, BlockPos pos) {
-        addIfAbsent(level, pos, PUBLIC_OWNER);
+        addIfAbsent(level, pos, PUBLIC_OWNER, KIND_DEPOT);
     }
 
     public void addIfAbsent(ServerLevel level, BlockPos pos, @Nullable UUID owner) {
+        addIfAbsent(level, pos, owner, KIND_DEPOT);
+    }
+
+    public void addIfAbsent(ServerLevel level, BlockPos pos, @Nullable UUID owner, byte kind) {
         String dim = level.dimension().location().toString();
-        Map<Long, UUID> map = this.byDim.computeIfAbsent(dim, k -> new LinkedHashMap<>());
+        Map<Long, Entry> map = this.byDim.computeIfAbsent(dim, k -> new LinkedHashMap<>());
         long packed = pos.asLong();
         if (!map.containsKey(packed)) {
-            map.put(packed, owner != null ? owner : PUBLIC_OWNER);
+            map.put(packed, new Entry(owner != null ? owner : PUBLIC_OWNER, kind));
             setDirty();
         }
     }
 
     public void add(ServerLevel level, BlockPos pos, @Nullable UUID owner) {
+        add(level, pos, owner, KIND_DEPOT);
+    }
+
+    public void add(ServerLevel level, BlockPos pos, @Nullable UUID owner, byte kind) {
         String dim = level.dimension().location().toString();
-        UUID normalized = owner != null ? owner : PUBLIC_OWNER;
-        Map<Long, UUID> map = this.byDim.computeIfAbsent(dim, k -> new LinkedHashMap<>());
-        UUID prev = map.put(pos.asLong(), normalized);
+        Entry normalized = new Entry(owner != null ? owner : PUBLIC_OWNER, kind);
+        Map<Long, Entry> map = this.byDim.computeIfAbsent(dim, k -> new LinkedHashMap<>());
+        Entry prev = map.put(pos.asLong(), normalized);
         if (!normalized.equals(prev)) {
             setDirty();
         }
@@ -157,14 +175,22 @@ public class DepotSavedData extends SavedData {
 
     @Nullable
     public UUID ownerOf(ServerLevel level, BlockPos pos) {
-        Map<Long, UUID> map = this.byDim.get(level.dimension().location().toString());
+        Map<Long, Entry> map = this.byDim.get(level.dimension().location().toString());
         if (map == null) return null;
-        return map.get(pos.asLong());
+        Entry e = map.get(pos.asLong());
+        return e != null ? e.owner() : null;
+    }
+
+    public byte kindOf(ServerLevel level, BlockPos pos) {
+        Map<Long, Entry> map = this.byDim.get(level.dimension().location().toString());
+        if (map == null) return -1;
+        Entry e = map.get(pos.asLong());
+        return e != null ? e.kind() : -1;
     }
 
     public void remove(ServerLevel level, BlockPos pos) {
         String dim = level.dimension().location().toString();
-        Map<Long, UUID> map = this.byDim.get(dim);
+        Map<Long, Entry> map = this.byDim.get(dim);
         if (map != null && map.remove(pos.asLong()) != null) {
             if (map.isEmpty()) this.byDim.remove(dim);
             setDirty();
@@ -172,7 +198,7 @@ public class DepotSavedData extends SavedData {
     }
 
     public List<BlockPos> allIn(ServerLevel level) {
-        Map<Long, UUID> map = this.byDim.get(level.dimension().location().toString());
+        Map<Long, Entry> map = this.byDim.get(level.dimension().location().toString());
         if (map == null || map.isEmpty()) return List.of();
         List<BlockPos> out = new ArrayList<>(map.size());
         for (long l : map.keySet()) {
@@ -181,12 +207,26 @@ public class DepotSavedData extends SavedData {
         return out;
     }
 
+    public record PadInfo(BlockPos pos, byte kind, UUID owner) {}
+
+    public List<PadInfo> allAccessibleEntries(ServerLevel level, @Nullable UUID viewer) {
+        Map<Long, Entry> map = this.byDim.get(level.dimension().location().toString());
+        if (map == null || map.isEmpty()) return List.of();
+        List<PadInfo> out = new ArrayList<>();
+        for (Map.Entry<Long, Entry> e : map.entrySet()) {
+            if (canAccess(level, viewer, e.getValue().owner())) {
+                out.add(new PadInfo(BlockPos.of(e.getKey()), e.getValue().kind(), e.getValue().owner()));
+            }
+        }
+        return out;
+    }
+
     public List<BlockPos> allAccessibleIn(ServerLevel level, @Nullable UUID viewer) {
-        Map<Long, UUID> map = this.byDim.get(level.dimension().location().toString());
+        Map<Long, Entry> map = this.byDim.get(level.dimension().location().toString());
         if (map == null || map.isEmpty()) return List.of();
         List<BlockPos> out = new ArrayList<>();
-        for (Map.Entry<Long, UUID> e : map.entrySet()) {
-            if (canAccess(level, viewer, e.getValue())) {
+        for (Map.Entry<Long, Entry> e : map.entrySet()) {
+            if (canAccess(level, viewer, e.getValue().owner())) {
                 out.add(BlockPos.of(e.getKey()));
             }
         }
@@ -200,13 +240,21 @@ public class DepotSavedData extends SavedData {
 
     @Nullable
     public BlockPos findNearestFor(ServerLevel level, BlockPos origin, double maxRadius, @Nullable UUID actor) {
-        Map<Long, UUID> map = this.byDim.get(level.dimension().location().toString());
+        return findNearestForKind(level, origin, maxRadius, actor, KIND_DEPOT);
+    }
+
+    @Nullable
+    public BlockPos findNearestForKind(ServerLevel level, BlockPos origin, double maxRadius,
+                                       @Nullable UUID actor, byte kind) {
+        Map<Long, Entry> map = this.byDim.get(level.dimension().location().toString());
         if (map == null || map.isEmpty()) return null;
         double maxSq = maxRadius * maxRadius;
         BlockPos best = null;
         double bestSq = Double.MAX_VALUE;
-        for (Map.Entry<Long, UUID> e : map.entrySet()) {
-            if (actor != null && !canAccess(level, actor, e.getValue())) continue;
+        for (Map.Entry<Long, Entry> e : map.entrySet()) {
+            Entry val = e.getValue();
+            if (val.kind() != kind) continue;
+            if (actor != null && !canAccess(level, actor, val.owner())) continue;
             BlockPos p = BlockPos.of(e.getKey());
             double dSq = p.distSqr(origin);
             if (dSq <= maxSq && dSq < bestSq) {
@@ -226,15 +274,23 @@ public class DepotSavedData extends SavedData {
     @Nullable
     public BlockPos findNearestFreeFor(ServerLevel level, BlockPos origin, double maxRadius, @Nullable UUID actor,
                                        Predicate<BlockPos> isAvailable, boolean fallbackToNearest) {
-        Map<Long, UUID> map = this.byDim.get(level.dimension().location().toString());
+        return findNearestFreeForKind(level, origin, maxRadius, actor, KIND_DEPOT, isAvailable, fallbackToNearest);
+    }
+
+    @Nullable
+    public BlockPos findNearestFreeForKind(ServerLevel level, BlockPos origin, double maxRadius, @Nullable UUID actor,
+                                           byte kind, Predicate<BlockPos> isAvailable, boolean fallbackToNearest) {
+        Map<Long, Entry> map = this.byDim.get(level.dimension().location().toString());
         if (map == null || map.isEmpty()) return null;
         double maxSq = maxRadius * maxRadius;
         BlockPos bestFree = null;
         double bestFreeSq = Double.MAX_VALUE;
         BlockPos bestAny = null;
         double bestAnySq = Double.MAX_VALUE;
-        for (Map.Entry<Long, UUID> e : map.entrySet()) {
-            if (actor != null && !canAccess(level, actor, e.getValue())) continue;
+        for (Map.Entry<Long, Entry> e : map.entrySet()) {
+            Entry val = e.getValue();
+            if (val.kind() != kind) continue;
+            if (actor != null && !canAccess(level, actor, val.owner())) continue;
             BlockPos p = BlockPos.of(e.getKey());
             double dSq = p.distSqr(origin);
             if (dSq > maxSq) continue;

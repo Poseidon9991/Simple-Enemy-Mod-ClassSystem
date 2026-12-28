@@ -63,9 +63,9 @@ public final class ClientPacketHooks {
         }
     }
 
-    // Casualty board snapshot for the INTEL app.
-    public static void onCasualties(java.util.List<String> lines) {
-        UnitMarkerStore.acceptCasualties(lines);
+    // Casualty board + tactical alerts snapshot for the INTEL app & Radio.
+    public static void onCasualties(java.util.List<String> lines, java.util.List<String> alerts) {
+        UnitMarkerStore.acceptCasualties(lines, alerts);
     }
 
     public static void onTanyaState(PacketSyncTanyaState msg) {

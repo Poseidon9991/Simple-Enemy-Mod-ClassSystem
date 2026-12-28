@@ -71,15 +71,23 @@ public final class VehicleMissileAim {
             int seat = vehicle.getSeatIndex(controller);
             GunData gun = seat >= 0 ? VehicleWeapons.gunData(vehicle, seat, vehicle.getSelectedWeapon(seat)) : null;
             double vel = vehicle.getProjectileVelocity(controller);
-            double grav = 0.03D;
+            double grav = vehicle.getProjectileGravity(controller);
             if (gun != null) {
                 try {
-                    if (vel <= 0.0D) vel = gun.get(GunProp.VELOCITY);
-                    grav = gun.get(GunProp.GRAVITY);
+                    if (vel <= 0.0D) {
+                        Double v = gun.get(GunProp.VELOCITY);
+                        if (v != null) vel = v;
+                    }
+                    if (grav <= 0.0D) {
+                        Double g = gun.get(GunProp.GRAVITY);
+                        if (g != null) grav = g;
+                    }
                 } catch (Throwable ignored) {
                 }
             }
-            if (vel > 0.0D && target.getDeltaMovement().lengthSqr() > 0.002D) {
+            if (grav <= 0.0D) grav = 0.03D;
+            if (vel > 0.0D && (target.getDeltaMovement().lengthSqr() > 0.002D
+                    || shootPos.distanceToSqr(targetPos) > 40.0D * 40.0D)) {
                 try {
                     Vec3 sol = RangeTool.calculateFiringSolution(
                             shootPos, targetPos, target.getDeltaMovement(), vel, Math.max(0.0D, grav));
@@ -91,12 +99,6 @@ public final class VehicleMissileAim {
             }
         }
         return null;
-    }
-
-    @Nullable
-    public static Vec3 computeArtilleryAimVector(Vec3 shootPos, Vec3 targetPos,
-                                                   double velocity, double gravity, boolean preferHighArc) {
-        return computeArtilleryAimVector(null, shootPos, targetPos, velocity, gravity, preferHighArc);
     }
 
     @Nullable
@@ -174,12 +176,20 @@ public final class VehicleMissileAim {
             ProjectileInfo pi = gun.get(GunProp.PROJECTILE);
             if (pi == null || pi.getId() == null) return null;
             String id = pi.getId().toString().toLowerCase(Locale.ROOT);
+            // Check AA / fire-and-forget seekers BEFORE generic "9m" ATGM prefix
+            // (ru_9m336_missile and ru_9m100_missile are SAM seekers, not beam-riders).
+            if (id.contains("9m336") || id.contains("9m100") || id.contains("fim_92")
+                    || id.contains("igla") || id.contains("aster") || id.contains("mica")
+                    || id.contains("meteor") || id.contains("sidewinder") || id.contains("stinger")
+                    || id.contains("mistral") || id.contains("javelin") || id.contains("agm")
+                    || id.contains("kh_39") || id.contains("kh39") || id.contains("lock_on")) {
+                return AimMode.SEEKER;
+            }
             if (id.contains("wire_guide") || id.contains("tow") || id.contains("at3")
-                    || id.contains("kornet") || id.contains("9m")) {
+                    || id.contains("kornet") || id.contains("malyutka") || id.contains("9m")) {
                 return AimMode.BEAM_RIDER;
             }
-            if (id.contains("javelin") || id.contains("igla") || id.contains("missile")
-                    || id.contains("agm") || id.contains("kh39")) {
+            if (id.contains("missile")) {
                 return AimMode.SEEKER;
             }
             return null;

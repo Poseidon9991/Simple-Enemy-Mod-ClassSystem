@@ -26,7 +26,16 @@ public class PacketSbwOrder {
         HELI_LAND_HERE,
         HELI_TAKEOFF,
         PARK_AT_POS,
-        HELI_EXFIL
+        HELI_EXFIL,
+        PRESET_HOLD,
+        PRESET_ESCORT,
+        PRESET_PATROL,
+        PRESET_RTB,
+        ATTACK_ENTITY,
+        SET_AIR_MODE,
+        SHIP_BEACH_ASSAULT,
+        SUB_TOGGLE_DEPTH,
+        TOGGLE_LOGISTICS_MODE
     }
 
     private final Action action;
@@ -59,7 +68,10 @@ public class PacketSbwOrder {
     public static PacketSbwOrder decode(FriendlyByteBuf buf) {
         int ord = buf.readByte();
         Action[] vals = Action.values();
-        Action act = (ord >= 0 && ord < vals.length) ? vals[ord] : Action.DISMOUNT_VEHICLE;
+        if (ord < 0 || ord >= vals.length) {
+            throw new io.netty.handler.codec.DecoderException("invalid sbw order action " + ord);
+        }
+        Action act = vals[ord];
         int count = buf.readVarInt();
         if (count < 0 || count > PacketAssignRoute.MAX_UNITS) {
             throw new io.netty.handler.codec.DecoderException("sbw order unit count " + count);

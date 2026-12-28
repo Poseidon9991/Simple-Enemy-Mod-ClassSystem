@@ -11,32 +11,37 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-// Grants unlimited operating energy to vehicles driven by hostile faction AI
-// crews (when hostileVehiclesEnabled is on) so spawned enemy armor doesn't stall
-// permanently on empty batteries. Owned units remain on the player's fuel/energy economy.
+// Grants unlimited operating energy to vehicles crewed by autonomous NPC factions
+// (RU, US, Terrorist, unowned PMC/BHQ, VDF) so stolen or spawned faction vehicles
+// don't stall permanently on empty batteries. Player-owned units stay on the player's FE economy.
 @Pseudo
 @Mixin(targets = "com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity")
 public abstract class MixinVehicleFactionEnergy {
 
     @Unique
-    private boolean semcs$hasHostileDriver() {
+    private boolean semcs$hasAutonomousFactionCrew() {
         VehicleEntity hull = (VehicleEntity) (Object) this;
-        Entity driver = hull.getFirstPassenger();
-        return driver != null && UnitCrewAdapter.isCrewCapable(driver)
-                && !UnitCrewAdapter.isOwned(driver)
-                && UnitCrewAdapter.isHostileFaction(driver);
+        if (UnitCrewAdapter.hasInfiniteVehicleSupply(hull)) {
+            return true;
+        }
+        for (Entity p : hull.getPassengers()) {
+            if (UnitCrewAdapter.isAutonomousFactionUnit(p)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Inject(method = "getEnergy", at = @At("HEAD"), cancellable = true, remap = false, require = 0)
     private void semcs$hostileInfiniteEnergyRead(CallbackInfoReturnable<Integer> cir) {
-        if (semcs$hasHostileDriver()) {
+        if (semcs$hasAutonomousFactionCrew()) {
             cir.setReturnValue(Integer.MAX_VALUE);
         }
     }
 
     @Inject(method = "consumeEnergy", at = @At("HEAD"), cancellable = true, remap = false, require = 0)
     private void semcs$hostileInfiniteEnergyConsume(int amount, CallbackInfo ci) {
-        if (semcs$hasHostileDriver()) {
+        if (semcs$hasAutonomousFactionCrew()) {
             ci.cancel();
         }
     }

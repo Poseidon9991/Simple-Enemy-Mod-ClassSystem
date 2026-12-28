@@ -189,9 +189,13 @@ public class OperateDroneGoal extends Goal {
         boolean kamikaze = this.drone.getEntityData().get(DroneEntity.IS_KAMIKAZE);
         Vec3 missionPos = DroneSupport.getActiveMission(this.unit);
 
-        // Mode 1: Out of ammo + not on explicit mission -> RTB only when supply exists
+        // Mode 1: Out of ammo + not on explicit mission -> RTB only when supply exists (cached 40t)
         if (ammo <= 0 && missionPos == null && now >= this.nextReloadAttemptTick) {
-            if (DroneSupport.hasCompatibleMunitionAvailable(this.unit, this.drone)) {
+            if (now >= this.nextMunitionCheckTick) {
+                this.cachedHasMunition = DroneSupport.hasCompatibleMunitionAvailable(this.unit, this.drone);
+                this.nextMunitionCheckTick = now + 40L;
+            }
+            if (this.cachedHasMunition) {
                 if (flyRtbAndReload(this.drone, now)) {
                     return;
                 }
@@ -200,10 +204,13 @@ public class OperateDroneGoal extends Goal {
             }
         }
 
-        // Lift off vertically only when close to ground directly under drone (never lock to pilot.y)
-        double droneSurfY = this.drone.level().getHeight(
-                Heightmap.Types.MOTION_BLOCKING, Mth.floor(this.drone.getX()), Mth.floor(this.drone.getZ()));
-        if (this.drone.onGround() || this.drone.getY() < droneSurfY + 1.5D) {
+        LivingEntity target = isCeaseFire() ? null : resolveTarget(this.unit.position(), maxRange);
+        boolean kamikazeTerminal = ammo > 0 && kamikaze && (target != null || missionPos != null)
+                && !this.drone.onGround();
+
+        // Lift off vertically only when close to a solid block directly beneath the drone
+        // (avoids sky-heightmap ceiling traps under roofs/trees and never hijacks FPV terminal dives).
+        if (!kamikazeTerminal && (this.drone.onGround() || hasSolidFloorWithin(this.drone, 1.5D))) {
             DroneSupport.zeroDroneInputs(this.drone);
             if (this.drone.getDeltaMovement().y < 0.45D) {
                 this.drone.setUpInputDown(true);
@@ -216,8 +223,6 @@ public class OperateDroneGoal extends Goal {
             return;
         }
 
-        LivingEntity target = resolveTarget(this.unit.position(), maxRange);
-
         if (ammo > 0 && kamikaze) {
             tickKamikaze(this.drone, target, missionPos, now);
         } else if (ammo > 0) {
@@ -225,6 +230,26 @@ public class OperateDroneGoal extends Goal {
         } else {
             tickScout(this.drone, target, missionPos, now);
         }
+    }
+
+    private long nextMunitionCheckTick = 0L;
+    private boolean cachedHasMunition = false;
+
+    private static boolean hasSolidFloorWithin(DroneEntity drone, double clearance) {
+        net.minecraft.core.BlockPos pos = drone.blockPosition();
+        double y = drone.getY();
+        for (int dy = 0; dy <= 2; dy++) {
+            net.minecraft.core.BlockPos check = pos.below(dy);
+            var st = drone.level().getBlockState(check);
+            if (!st.isAir() && !st.getCollisionShape(drone.level(), check).isEmpty()) {
+                double topY = check.getY() + 1.0D;
+                if (y - topY < clearance) {
+                    return true;
+                }
+                return false;
+            }
+        }
+        return false;
     }
 
     private boolean isCeaseFire() {
@@ -418,20 +443,25 @@ public class OperateDroneGoal extends Goal {
 
     @Nullable
     private LivingEntity resolveTarget(Vec3 origin, double maxRange) {
+        double maxRangeSq = maxRange * maxRange;
         LivingEntity spotted = DroneSupport.getSpottedTarget(this.unit);
         if (UnitCrewAdapter.isAutoTargetableEnemy(this.unit, spotted)
-                && spotted.distanceToSqr(origin) <= maxRange * maxRange) {
+                && spotted.distanceToSqr(origin) <= maxRangeSq
+                && UnitCrewAdapter.threatTier(spotted) >= com.poseidon.sem_classsystem.entity.ai.UnitTargetPriority.TIER_ARMED_UNIT) {
             this.cachedTarget = spotted;
             return spotted;
         }
         if (UnitCrewAdapter.isAutoTargetableEnemy(this.unit, this.cachedTarget)
-                && this.cachedTarget.distanceToSqr(origin) <= maxRange * maxRange) {
+                && this.cachedTarget.distanceToSqr(origin) <= maxRangeSq
+                && (UnitCrewAdapter.threatTier(this.cachedTarget) >= com.poseidon.sem_classsystem.entity.ai.UnitTargetPriority.TIER_ARMED_UNIT
+                        || this.scanCooldown > 0)) {
+            if (this.scanCooldown > 0) this.scanCooldown--;
             return this.cachedTarget;
         }
-        this.cachedTarget = null;
         if (this.scanCooldown > 0) {
             this.scanCooldown--;
-            return null;
+            return UnitCrewAdapter.isAutoTargetableEnemy(this.unit, this.cachedTarget)
+                    && this.cachedTarget.distanceToSqr(origin) <= maxRangeSq ? this.cachedTarget : null;
         }
         this.scanCooldown = 16;
 
@@ -444,8 +474,8 @@ public class OperateDroneGoal extends Goal {
         double bestScore = Double.MAX_VALUE;
         for (LivingEntity cand : candidates) {
             double dSq = origin.distanceToSqr(cand.position());
-            if (dSq > maxRange * maxRange) continue;
-            double score = dSq;
+            if (dSq > maxRangeSq) continue;
+            double score = UnitCrewAdapter.rankTargetScore(this.unit, cand, dSq, null);
             Entity root = cand.getVehicle() != null ? cand.getVehicle() : cand;
             if (root instanceof VehicleEntity && !(root instanceof DroneEntity)) {
                 score *= 0.45D;
@@ -470,17 +500,16 @@ public class OperateDroneGoal extends Goal {
         for (LivingEntity cand : list) {
             double dSq = eye.distanceToSqr(cand.position());
             if (dSq > SPOT_RADIUS * SPOT_RADIUS) continue;
+            double score = UnitCrewAdapter.rankTargetScore(this.unit, cand, dSq, null);
+            Entity root = cand.getVehicle() != null ? cand.getVehicle() : cand;
+            if (root instanceof VehicleEntity) score *= 0.55D;
+            if (score >= bestScore) continue;
             if (d.level().clip(new ClipContext(eye, cand.getEyePosition(),
                     ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, d)).getType() != HitResult.Type.MISS) {
                 continue;
             }
-            double score = dSq;
-            Entity root = cand.getVehicle() != null ? cand.getVehicle() : cand;
-            if (root instanceof VehicleEntity) score *= 0.55D;
-            if (score < bestScore) {
-                bestScore = score;
-                best = cand;
-            }
+            bestScore = score;
+            best = cand;
         }
         return best;
     }

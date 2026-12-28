@@ -6,8 +6,10 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.saveddata.SavedData;
+import net.minecraftforge.registries.ForgeRegistries;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
@@ -22,15 +24,22 @@ import java.util.Map;
 public class WorldVehiclePools extends SavedData {
 
     private static final String NAME = "semcs_vehicle_pools";
+    private static final int MAX_POOL_ENTRIES = 64;
+    private static final int MAX_ROLE_ENTRIES = 256;
 
     public static final List<String> POOL_KEYS = List.of(
             "RU_GROUND", "US_GROUND", "TERRORIST_GROUND",
             "RU_HELI", "US_HELI", "TERRORIST_HELI",
+            "RU_PLANE", "US_PLANE", "TERRORIST_PLANE",
+            "RU_SHIP", "US_SHIP", "TERRORIST_SHIP",
             "MORTAR"
     );
 
     public static final List<String> ROLE_KEYS = List.of(
-            "TANK", "ARTILLERY", "SPAA", "IFV_APC", "ATTACK_HELI", "TRANSPORT_HELI"
+            "TANK", "ARTILLERY", "SPAA", "IFV_APC",
+            "ATTACK_HELI", "TRANSPORT_HELI",
+            "PLANE_ATTACK", "PLANE_FIGHTER", "PLANE_GUNSHIP", "PLANE_TRANSPORT",
+            "SHIP"
     );
 
     private final Map<String, List<String>> spawnPools = new LinkedHashMap<>();
@@ -57,14 +66,24 @@ public class WorldVehiclePools extends SavedData {
             case "RU_HELI" -> ClassSystemConfig.sbwHeliPool("RU");
             case "US_HELI" -> ClassSystemConfig.sbwHeliPool("US");
             case "TERRORIST_HELI" -> ClassSystemConfig.sbwHeliPool("TERRORIST");
+            case "RU_PLANE" -> ClassSystemConfig.sbwPlanePool("RU");
+            case "US_PLANE" -> ClassSystemConfig.sbwPlanePool("US");
+            case "TERRORIST_PLANE" -> ClassSystemConfig.sbwPlanePool("TERRORIST");
+            case "RU_SHIP" -> ClassSystemConfig.sbwShipPool("RU");
+            case "US_SHIP" -> ClassSystemConfig.sbwShipPool("US");
+            case "TERRORIST_SHIP" -> ClassSystemConfig.sbwShipPool("TERRORIST");
             case "MORTAR" -> ClassSystemConfig.sbwMortarPool();
             default -> List.of();
         };
     }
 
     public static WorldVehiclePools get(ServerLevel level) {
-        WorldVehiclePools data = level.getServer().overworld().getDataStorage()
-                .computeIfAbsent(WorldVehiclePools::load, WorldVehiclePools::new, NAME);
+        return level.getServer().overworld().getDataStorage()
+                .computeIfAbsent(WorldVehiclePools::load, WorldVehiclePools::createFresh, NAME);
+    }
+
+    private static WorldVehiclePools createFresh() {
+        WorldVehiclePools data = new WorldVehiclePools();
         SbwCompat.applyWorldRoleOverrides(data.flatRoleOverrides());
         return data;
     }
@@ -87,6 +106,7 @@ public class WorldVehiclePools extends SavedData {
                 }
             }
         }
+        SbwCompat.applyWorldRoleOverrides(data.flatRoleOverrides());
         return data;
     }
 
@@ -151,18 +171,30 @@ public class WorldVehiclePools extends SavedData {
         return map;
     }
 
+    @Nullable
+    private static String normalizeRegisteredEntityId(@Nullable String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return null;
+        ResourceLocation rl = ResourceLocation.tryParse(trimmed);
+        if (rl == null || !ForgeRegistries.ENTITY_TYPES.containsKey(rl)) return null;
+        return rl.toString();
+    }
+
     public void addToPool(String poolKey, String entityId) {
-        if (!POOL_KEYS.contains(poolKey) || entityId.isBlank()) return;
+        String norm = normalizeRegisteredEntityId(entityId);
+        if (!POOL_KEYS.contains(poolKey) || norm == null) return;
         List<String> list = this.spawnPools.computeIfAbsent(poolKey, k -> new ArrayList<>());
-        if (!list.contains(entityId)) {
-            list.add(entityId);
+        if (list.size() >= MAX_POOL_ENTRIES) return;
+        if (!list.contains(norm)) {
+            list.add(norm);
             setDirty();
         }
     }
 
     public void removeFromPool(String poolKey, String entityId) {
         List<String> list = this.spawnPools.get(poolKey);
-        if (list != null && list.remove(entityId)) {
+        if (list != null && list.remove(entityId.trim())) {
             setDirty();
         }
     }
@@ -174,24 +206,30 @@ public class WorldVehiclePools extends SavedData {
     }
 
     public void setRoleOverride(String roleKey, String entityId) {
-        if (!ROLE_KEYS.contains(roleKey) || entityId.isBlank()) return;
+        String norm = normalizeRegisteredEntityId(entityId);
+        if (!ROLE_KEYS.contains(roleKey) || norm == null) return;
         for (String r : ROLE_KEYS) {
             List<String> list = this.roleLists.get(r);
-            if (list != null) list.remove(entityId);
+            if (list != null) list.remove(norm);
         }
-        this.roleLists.computeIfAbsent(roleKey, k -> new ArrayList<>()).add(entityId);
-        setDirty();
+        List<String> dest = this.roleLists.computeIfAbsent(roleKey, k -> new ArrayList<>());
+        if (dest.size() < MAX_ROLE_ENTRIES) {
+            dest.add(norm);
+            setDirty();
+        }
     }
 
     public void removeFromRole(@Nullable String roleKey, String entityId) {
+        String norm = entityId != null ? entityId.trim() : "";
+        if (norm.isEmpty()) return;
         if (roleKey == null || roleKey.isEmpty()) {
             for (List<String> list : this.roleLists.values()) {
-                if (list.remove(entityId)) setDirty();
+                if (list.remove(norm)) setDirty();
             }
             return;
         }
         List<String> list = this.roleLists.get(roleKey);
-        if (list != null && list.remove(entityId)) {
+        if (list != null && list.remove(norm)) {
             setDirty();
         }
     }

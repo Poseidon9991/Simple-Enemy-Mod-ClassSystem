@@ -49,7 +49,7 @@ import java.util.UUID;
 //   4. INTEL  - Force readiness metrics, class breakdown, SIGINT perimeter banner, and KIA log
 public class TabletScreen extends Screen {
 
-    private enum App {SQUAD, RADAR, DEPLOY, INTEL, POOLS}
+    private enum App {SQUAD, FLEET, RADAR, DEPLOY, INTEL, POOLS}
 
     private enum SortField {NAME, CLASS, HP, AMMO, SUPPLY, STATUS}
 
@@ -103,6 +103,7 @@ public class TabletScreen extends Screen {
     private int radarPanChunkX = 0;
     private int radarPanChunkZ = 0;
     private int deploySubTab = 0; // 0 = Waypoints, 1 = Parking Lots
+    private int fleetFilter = 0; // 0 = ALL, 1 = GROUND, 2 = AIR, 3 = NAVAL, 4 = ALERT
     private int poolMode = 0; // 0 = Spawn Pools, 1 = Role Lists
     private String selectedPoolKey = "RU_GROUND";
     private String selectedRoleKey = "TANK";
@@ -260,6 +261,7 @@ public class TabletScreen extends Screen {
 
         switch (this.openApp) {
             case SQUAD -> renderSquadApp(g, mouseX, mouseY);
+            case FLEET -> renderFleetApp(g, mouseX, mouseY);
             case RADAR -> renderRadarApp(g, mouseX, mouseY);
             case DEPLOY -> renderDeployApp(g, mouseX, mouseY);
             case INTEL -> renderIntelApp(g, mouseX, mouseY);
@@ -399,9 +401,9 @@ public class TabletScreen extends Screen {
 
     private void renderBottomDock(GuiGraphics g, int mouseX, int mouseY) {
         boolean sbwLoaded = com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded();
-        List<App> visibleApps = new ArrayList<>(5);
+        List<App> visibleApps = new ArrayList<>(6);
         for (App app : App.values()) {
-            if (app == App.POOLS && !sbwLoaded) continue;
+            if ((app == App.POOLS || app == App.FLEET) && !sbwLoaded) continue;
             visibleApps.add(app);
         }
         int count = visibleApps.size();
@@ -447,6 +449,7 @@ public class TabletScreen extends Screen {
     private static int appColor(App app) {
         return switch (app) {
             case SQUAD -> COL_EMERALD;
+            case FLEET -> 0xFF38BDF8;
             case RADAR -> COL_CYAN;
             case DEPLOY -> COL_WARN;
             case INTEL -> COL_VIOLET;
@@ -457,6 +460,7 @@ public class TabletScreen extends Screen {
     private static String appTitle(App app) {
         return switch (app) {
             case SQUAD -> "SQUAD";
+            case FLEET -> "FLEET";
             case RADAR -> "RADAR";
             case DEPLOY -> "DEPLOY";
             case INTEL -> "INTEL";
@@ -471,6 +475,12 @@ public class TabletScreen extends Screen {
                 g.fill(x, y + 4, x + 5, y + 7, c);
                 g.fill(x + 5, y + 2, x + 7, y + 4, withAlpha(c, 0xBB));
                 g.fill(x + 5, y + 5, x + 8, y + 7, withAlpha(c, 0xBB));
+            }
+            case FLEET -> {
+                g.fill(x + 1, y + 2, x + 7, y + 5, c);
+                g.fill(x + 3, y + 1, x + 5, y + 2, c);
+                g.fill(x + 5, y + 2, x + 8, y + 3, 0xFFFFFFFF);
+                g.fill(x + 1, y + 5, x + 7, y + 7, withAlpha(c, 0xAA));
             }
             case RADAR -> {
                 g.fill(x + 2, y, x + 6, y + 1, c);
@@ -726,7 +736,8 @@ public class TabletScreen extends Screen {
 
         // Reserve bottom space for quick action buttons so they NEVER disappear on compact screens
         boolean sbwLoaded = com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded();
-        int actY = y + h - (sbwLoaded ? 60 : 40);
+        boolean inspectorInVeh = sbwLoaded && isVehicleBadge(target.sbwBadge());
+        int actY = y + h - (inspectorInVeh ? 79 : (sbwLoaded ? 60 : 40));
 
         // Needs bars if enabled and space allows above action buttons
         if (target.hunger() >= 0 && py + 40 <= actY) {
@@ -779,7 +790,9 @@ public class TabletScreen extends Screen {
                 UiSounds.confirm();
                 showFeedback("Assigned Guard [" + chunkX + "," + chunkZ + "]", COL_OK);
             });
-            boolean canFlyPatrol = isMageClass(target) || "HELI".equals(target.sbwBadge());
+            boolean canFlyPatrol = isMageClass(target)
+                    || "HELI".equals(target.sbwBadge())
+                    || "PLANE".equals(target.sbwBadge());
             drawActionBtn(g, mouseX, mouseY, px + btnW + 4, actY + 19, btnW, 16,
                     canFlyPatrol ? "FLY PATROL" : "PATROL HERE",
                     canFlyPatrol ? 0xFF183642 : 0xFF232C19,
@@ -794,37 +807,96 @@ public class TabletScreen extends Screen {
                 int[] rawIds = targetIds.stream().mapToInt(Integer::intValue).toArray();
                 BlockPos unitPos = BlockPos.containing(target.x(), target.y(), target.z());
                 boolean isHeli = "HELI".equals(target.sbwBadge());
-                boolean inVeh = isHeli
-                        || "CREW".equals(target.sbwBadge())
-                        || "SPAA".equals(target.sbwBadge())
-                        || "TOW/EMPL".equals(target.sbwBadge())
-                        || "ARTY".equals(target.sbwBadge())
-                        || "MORTAR".equals(target.sbwBadge());
+                boolean isPlane = "PLANE".equals(target.sbwBadge());
+                boolean inVeh = isVehicleBadge(target.sbwBadge()) || "MORTAR".equals(target.sbwBadge());
                 boolean isDrone = "DRONE".equals(target.sbwBadge());
+                int sbwRowY = actY + 38;
+                if (inspectorInVeh) {
+                    int pW = (pw - 9) / 4;
+                    drawActionBtn(g, mouseX, mouseY, px, sbwRowY, pW, 16,
+                            "HOLD", 0xFF282B36, COL_TEXT, () -> {
+                                SemcsNetwork.CHANNEL.sendToServer(
+                                        new PacketSbwOrder(PacketSbwOrder.Action.PRESET_HOLD, rawIds, unitPos, -1));
+                                UiSounds.confirm();
+                                showFeedback("Preset: HOLD position", COL_OK);
+                            });
+                    drawActionBtn(g, mouseX, mouseY, px + pW + 3, sbwRowY, pW, 16,
+                            "ESCORT", 0xFF1A3444, COL_CYAN, () -> {
+                                SemcsNetwork.CHANNEL.sendToServer(
+                                        new PacketSbwOrder(PacketSbwOrder.Action.PRESET_ESCORT, rawIds, unitPos, -1));
+                                UiSounds.confirm();
+                                showFeedback("Preset: ESCORT commander", COL_CYAN);
+                            });
+                    drawActionBtn(g, mouseX, mouseY, px + (pW + 3) * 2, sbwRowY, pW, 16,
+                            "PATROL", 0xFF1F3622, COL_OK, () -> {
+                                SemcsNetwork.CHANNEL.sendToServer(
+                                        new PacketSbwOrder(PacketSbwOrder.Action.PRESET_PATROL, rawIds, unitPos, -1));
+                                UiSounds.confirm();
+                                showFeedback("Preset: PATROL area", COL_OK);
+                            });
+                    drawActionBtn(g, mouseX, mouseY, px + (pW + 3) * 3, sbwRowY, pW, 16,
+                            "RTB", 0xFF3A2A16, COL_ACCENT_HI, () -> {
+                                SemcsNetwork.CHANNEL.sendToServer(
+                                        new PacketSbwOrder(PacketSbwOrder.Action.PRESET_RTB, rawIds, unitPos, -1));
+                                UiSounds.confirm();
+                                showFeedback("Preset: RTB to Depot", COL_ACCENT_HI);
+                            });
+                    sbwRowY += 19;
+                }
                 if (isHeli) {
                     int btnW4 = (pw - 9) / 4;
-                    drawActionBtn(g, mouseX, mouseY, px, actY + 38, btnW4, 16,
+                    drawActionBtn(g, mouseX, mouseY, px, sbwRowY, btnW4, 16,
                             "LAND", 0xFF1E3240, COL_CYAN, () -> {
                                 SemcsNetwork.CHANNEL.sendToServer(
                                         new PacketSbwOrder(PacketSbwOrder.Action.HELI_LAND_HERE, rawIds, unitPos, -1));
                                 UiSounds.confirm();
                                 showFeedback("Landing helicopter below", COL_OK);
                             });
-                    drawActionBtn(g, mouseX, mouseY, px + btnW4 + 3, actY + 38, btnW4, 16,
+                    drawActionBtn(g, mouseX, mouseY, px + btnW4 + 3, sbwRowY, btnW4, 16,
                             "EXFIL", 0xFF183834, 0xFF55FFEE, () -> {
                                 SemcsNetwork.CHANNEL.sendToServer(
                                         new PacketSbwOrder(PacketSbwOrder.Action.HELI_EXFIL, rawIds, null, -1));
                                 UiSounds.confirm();
                                 showFeedback("Helicopter exfil & squad recall", COL_CYAN);
                             });
-                    drawActionBtn(g, mouseX, mouseY, px + (btnW4 + 3) * 2, actY + 38, btnW4, 16,
+                    drawActionBtn(g, mouseX, mouseY, px + (btnW4 + 3) * 2, sbwRowY, btnW4, 16,
                             "DEPOT", 0xFF232C19, COL_OK, () -> {
                                 SemcsNetwork.CHANNEL.sendToServer(
                                         new PacketSbwOrder(PacketSbwOrder.Action.PARK_AT_DEPOT, rawIds, unitPos, -1));
                                 UiSounds.confirm();
                                 showFeedback("Landing & resupplying at Depot", COL_OK);
                             });
-                    drawActionBtn(g, mouseX, mouseY, px + (btnW4 + 3) * 3, actY + 38, btnW4, 16,
+                    drawActionBtn(g, mouseX, mouseY, px + (btnW4 + 3) * 3, sbwRowY, btnW4, 16,
+                            "OUT", 0xFF2B261C, COL_ACCENT_HI, () -> {
+                                SemcsNetwork.CHANNEL.sendToServer(
+                                        new PacketSbwOrder(PacketSbwOrder.Action.DISMOUNT_VEHICLE, rawIds, unitPos, -1));
+                                UiSounds.confirm();
+                                showFeedback("Dismount order sent", COL_OK);
+                            });
+                } else if (isPlane) {
+                    int btnW4 = (pw - 9) / 4;
+                    drawActionBtn(g, mouseX, mouseY, px, sbwRowY, btnW4, 16,
+                            "LAND", 0xFF1E3240, COL_CYAN, () -> {
+                                SemcsNetwork.CHANNEL.sendToServer(
+                                        new PacketSbwOrder(PacketSbwOrder.Action.HELI_LAND_HERE, rawIds, unitPos, -1));
+                                UiSounds.confirm();
+                                showFeedback("Landing aircraft below", COL_OK);
+                            });
+                    drawActionBtn(g, mouseX, mouseY, px + btnW4 + 3, sbwRowY, btnW4, 16,
+                            "LAUNCH", 0xFF261E40, 0xFFA78BFA, () -> {
+                                SemcsNetwork.CHANNEL.sendToServer(
+                                        new PacketSbwOrder(PacketSbwOrder.Action.HELI_TAKEOFF, rawIds, unitPos, -1));
+                                UiSounds.confirm();
+                                showFeedback("Aircraft scrambling / launching", COL_CYAN);
+                            });
+                    drawActionBtn(g, mouseX, mouseY, px + (btnW4 + 3) * 2, sbwRowY, btnW4, 16,
+                            "RUNWAY", 0xFF232C19, COL_OK, () -> {
+                                SemcsNetwork.CHANNEL.sendToServer(
+                                        new PacketSbwOrder(PacketSbwOrder.Action.PARK_AT_DEPOT, rawIds, unitPos, -1));
+                                UiSounds.confirm();
+                                showFeedback("Returning to Airfield Runway", COL_OK);
+                            });
+                    drawActionBtn(g, mouseX, mouseY, px + (btnW4 + 3) * 3, sbwRowY, btnW4, 16,
                             "OUT", 0xFF2B261C, COL_ACCENT_HI, () -> {
                                 SemcsNetwork.CHANNEL.sendToServer(
                                         new PacketSbwOrder(PacketSbwOrder.Action.DISMOUNT_VEHICLE, rawIds, unitPos, -1));
@@ -833,14 +905,14 @@ public class TabletScreen extends Screen {
                             });
                 } else {
                     if (isDrone) {
-                        drawActionBtn(g, mouseX, mouseY, px, actY + 38, btnW, 16,
+                        drawActionBtn(g, mouseX, mouseY, px, sbwRowY, btnW, 16,
                                 "DRONE OPS", 0xFF1A3A4F, COL_CYAN, () -> {
                                     SemcsNetwork.CHANNEL.sendToServer(
                                             new PacketSbwOrder(PacketSbwOrder.Action.OPERATE_DRONE, rawIds, unitPos, -1));
                                     UiSounds.confirm();
                                     showFeedback("Operate drone order sent", COL_OK);
                                 });
-                        drawActionBtn(g, mouseX, mouseY, px + btnW + 4, actY + 38, btnW, 16,
+                        drawActionBtn(g, mouseX, mouseY, px + btnW + 4, sbwRowY, btnW, 16,
                                 "RECALL DRONE", 0xFF471F2A, COL_WARN, () -> {
                                     SemcsNetwork.CHANNEL.sendToServer(
                                             new PacketSbwOrder(PacketSbwOrder.Action.CANCEL_FIRE_MISSION, rawIds, unitPos, -1));
@@ -848,7 +920,7 @@ public class TabletScreen extends Screen {
                                     showFeedback("Drone recalled / stopped", COL_WARN);
                                 });
                     } else if (inVeh) {
-                        drawActionBtn(g, mouseX, mouseY, px, actY + 38, btnW, 16,
+                        drawActionBtn(g, mouseX, mouseY, px, sbwRowY, btnW, 16,
                                 "DISMOUNT", 0xFF471F2A, COL_WARN, () -> {
                                     SemcsNetwork.CHANNEL.sendToServer(
                                             new PacketSbwOrder(PacketSbwOrder.Action.DISMOUNT_VEHICLE, rawIds, unitPos, -1));
@@ -857,7 +929,7 @@ public class TabletScreen extends Screen {
                                 });
                         boolean canStopFire = "MORTAR".equals(target.sbwBadge()) || "ARTY".equals(target.sbwBadge());
                         boolean showParkBtn = "CREW".equals(target.sbwBadge()) || "SPAA".equals(target.sbwBadge());
-                        drawActionBtn(g, mouseX, mouseY, px + btnW + 4, actY + 38, btnW, 16,
+                        drawActionBtn(g, mouseX, mouseY, px + btnW + 4, sbwRowY, btnW, 16,
                                 showParkBtn ? "PARK DEPOT" : (canStopFire ? "STOP FIRE" : "MAN MORTAR"),
                                 canStopFire ? 0xFF471F2A : 0xFF1E3828,
                                 canStopFire ? COL_WARN : COL_OK, () -> {
@@ -871,21 +943,21 @@ public class TabletScreen extends Screen {
                                 });
                     } else {
                         int btnW3 = (pw - 8) / 3;
-                        drawActionBtn(g, mouseX, mouseY, px, actY + 38, btnW3, 16,
+                        drawActionBtn(g, mouseX, mouseY, px, sbwRowY, btnW3, 16,
                                 "BOARD VEH", 0xFF1B3A4B, COL_CYAN, () -> {
                                     SemcsNetwork.CHANNEL.sendToServer(
                                             new PacketSbwOrder(PacketSbwOrder.Action.BOARD_NEAREST_VEHICLE, rawIds, unitPos, -1));
                                     UiSounds.confirm();
                                     showFeedback("Board nearest vehicle", COL_OK);
                                 });
-                        drawActionBtn(g, mouseX, mouseY, px + btnW3 + 4, actY + 38, btnW3, 16,
+                        drawActionBtn(g, mouseX, mouseY, px + btnW3 + 4, sbwRowY, btnW3, 16,
                                 "MORTAR", 0xFF1E3828, COL_OK, () -> {
                                     SemcsNetwork.CHANNEL.sendToServer(
                                             new PacketSbwOrder(PacketSbwOrder.Action.MAN_NEAREST_MORTAR, rawIds, unitPos, -1));
                                     UiSounds.confirm();
                                     showFeedback("Man nearest mortar", COL_OK);
                                 });
-                        drawActionBtn(g, mouseX, mouseY, px + (btnW3 + 4) * 2, actY + 38, btnW3, 16,
+                        drawActionBtn(g, mouseX, mouseY, px + (btnW3 + 4) * 2, sbwRowY, btnW3, 16,
                                 "DRONE", 0xFF28244A, COL_ACCENT_HI, () -> {
                                     SemcsNetwork.CHANNEL.sendToServer(
                                             new PacketSbwOrder(PacketSbwOrder.Action.OPERATE_DRONE, rawIds, unitPos, -1));
@@ -896,6 +968,25 @@ public class TabletScreen extends Screen {
                 }
             }
         }
+    }
+
+    private static boolean isVehicleBadge(@Nullable String badge) {
+        return "HELI".equals(badge)
+                || "PLANE".equals(badge)
+                || "CREW".equals(badge)
+                || "SPAA".equals(badge)
+                || "TOW/EMPL".equals(badge)
+                || "ARTY".equals(badge);
+    }
+
+    private static boolean selectedHasVehicleOrHeliMarker(List<Integer> ids) {
+        for (int id : ids) {
+            UnitMarker m = UnitMarkerStore.marker(id);
+            if (m != null && isVehicleBadge(m.sbwBadge())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Nullable
@@ -1055,14 +1146,15 @@ public class TabletScreen extends Screen {
                 continue;
             }
             boolean isHostile = m.allegiance() == UnitMarker.Allegiance.HOSTILE;
-            boolean sel = isHostile ? (m.entityId() == this.radarHostileId) : UnitMarkerStore.isSelected(m);
+            boolean isTargetable = m.allegiance() != UnitMarker.Allegiance.OWN;
+            boolean sel = isTargetable ? (m.entityId() == this.radarHostileId) : UnitMarkerStore.isSelected(m);
             int dotCol = isHostile ? COL_BAD : (m.allegiance() == UnitMarker.Allegiance.OWN ? classColor(m) : COL_WARN);
             if (sel) {
-                g.fill(ux - 4, uy - 4, ux + 5, uy + 5, isHostile ? 0xFFFF7A6E : COL_ACCENT_HI);
+                g.fill(ux - 4, uy - 4, ux + 5, uy + 5, isTargetable ? 0xFFFF7A6E : COL_ACCENT_HI);
             }
             g.fill(ux - 2, uy - 2, ux + 3, uy + 3, 0xFF000000);
             g.fill(ux - 1, uy - 1, ux + 2, uy + 2, dotCol);
-            this.radarDots.add(new int[]{ux, uy, 5, m.entityId(), isHostile ? 1 : 0});
+            this.radarDots.add(new int[]{ux, uy, 5, m.entityId(), isTargetable ? 1 : 0});
             if (Math.abs(mouseX - ux) <= 4 && Math.abs(mouseY - uy) <= 4) {
                 this.hoveredUnit = m;
             }
@@ -1187,6 +1279,20 @@ public class TabletScreen extends Screen {
                 showFeedback("Dismount order -> " + rawIds.length + " unit(s)", COL_OK);
             });
             py += 17;
+            if (selectedHasVehicleOrHeliMarker(idsList)) {
+                int pW = (pw - 6) / 4;
+                BlockPos patrolPos = new BlockPos((selChunkX << 4) + 8, approxY, (selChunkZ << 4) + 8);
+                drawActionBtn(g, mouseX, mouseY, px, py, pW, 14, "HOLD", 0xFF282B36, COL_TEXT, () ->
+                        sendParkOrder(idsList, PacketSbwOrder.Action.PRESET_HOLD, patrolPos, "Hold"));
+                drawActionBtn(g, mouseX, mouseY, px + pW + 2, py, pW, 14, "ESCT", 0xFF1A3444, COL_CYAN, () ->
+                        sendParkOrder(idsList, PacketSbwOrder.Action.PRESET_ESCORT, patrolPos, "Escort"));
+                drawActionBtn(g, mouseX, mouseY, px + (pW + 2) * 2, py, pW, 14, "PTRL", 0xFF1F3622, COL_OK, () ->
+                        sendParkOrder(idsList, PacketSbwOrder.Action.PRESET_PATROL, patrolPos,
+                                "Patrol [" + selChunkX + "," + selChunkZ + "]"));
+                drawActionBtn(g, mouseX, mouseY, px + (pW + 2) * 3, py, pW, 14, "RTB", 0xFF3A2A16, COL_ACCENT_HI, () ->
+                        sendParkOrder(idsList, PacketSbwOrder.Action.PRESET_RTB, patrolPos, "RTB"));
+                py += 16;
+            }
             if (selectedHasHeliMarker(idsList)) {
                 drawActionBtn(g, mouseX, mouseY, px, py, pw, 14, "HELI EXFIL / RECALL", 0xFF183834, COL_CYAN, () -> {
                     sendParkOrder(idsList, PacketSbwOrder.Action.HELI_EXFIL, parkTarget,
@@ -1198,17 +1304,23 @@ public class TabletScreen extends Screen {
             py += 3;
         }
 
-        // Hostile Target Strike section
+        // Target Strike section (supports hostile AND allied targets for artillery, air, and ground units)
         int legY = y + h - 22;
         UnitMarker hostile = this.radarHostileId >= 0 ? UnitMarkerStore.marker(this.radarHostileId) : null;
-        if (hostile != null && hostile.allegiance() == UnitMarker.Allegiance.HOSTILE && py + 26 <= legY) {
-            String hName = hostile.name().isEmpty() ? "Hostile #" + hostile.entityId() : hostile.name();
+        if (hostile != null && hostile.allegiance() != UnitMarker.Allegiance.OWN && py + 26 <= legY) {
+            String hName = hostile.name().isEmpty() ? "Target #" + hostile.entityId() : hostile.name();
             g.drawString(this.font, "TARGET: " + this.font.plainSubstrByWidth(hName, pw - 42), px, py, COL_BAD, false);
             py += 10;
             drawActionBtn(g, mouseX, mouseY, px, py, pw, 15, "ATTACK TARGET (" + idsList.size() + ")", 0xFF6B201C, 0xFFFFFFFF, () -> {
                 if (idsList.isEmpty()) { showFeedback("Select own unit(s) first", COL_BAD); return; }
-                for (int uid : idsList) {
-                    ModNetworking.CHANNEL.sendToServer(new PacketIssueOrder(uid, OrderType.ATTACK_THAT_TARGET, Vec3.ZERO, 0, hostile.entityId()));
+                if (com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()) {
+                    int[] arr = idsList.stream().mapToInt(Integer::intValue).toArray();
+                    SemcsNetwork.CHANNEL.sendToServer(new PacketSbwOrder(
+                            PacketSbwOrder.Action.ATTACK_ENTITY, arr, null, hostile.entityId()));
+                } else {
+                    for (int uid : idsList) {
+                        ModNetworking.CHANNEL.sendToServer(new PacketIssueOrder(uid, OrderType.ATTACK_THAT_TARGET, Vec3.ZERO, 0, hostile.entityId()));
+                    }
                 }
                 UiSounds.confirm();
                 showFeedback(idsList.size() + " unit(s) engaging " + hName, COL_BAD);
@@ -1583,29 +1695,54 @@ public class TabletScreen extends Screen {
         }
         y += 18;
 
-        // Casualty KIA Board
+        // Split bottom panel: Casualty KIA Log (left) | Live Tactical Alerts (right)
         List<String> kia = UnitMarkerStore.casualties();
+        List<String> alerts = UnitMarkerStore.alerts();
+        int halfW = (cw - 6) / 2;
+        int ax = x + halfW + 6;
         g.drawString(this.font, "CASUALTY LOG (" + kia.size() + " KIA):", x, y, COL_ACCENT_DIM, false);
+        g.drawString(this.font, "TACTICAL ALERTS (" + alerts.size() + "):", ax, y,
+                alerts.isEmpty() ? COL_ACCENT_DIM : COL_WARN, false);
         y += 11;
 
         this.listTop = y;
         this.listH = this.contentY + this.contentH - y;
-        int contentPx = kia.size() * 14;
+        int maxItems = Math.max(kia.size(), alerts.size());
+        int contentPx = maxItems * 14;
         this.maxScroll = Math.max(0, contentPx - this.listH);
         this.scroll = Mth.clamp(this.scroll, 0, this.maxScroll);
         int rScroll = Math.round(Mth.clamp(this.smoothScroll, 0.0F, this.maxScroll));
 
-        g.fill(x, this.listTop, x + cw, this.listTop + this.listH, COL_PANEL_DARK);
-        g.enableScissor(x, this.listTop, x + cw - 4, this.listTop + this.listH);
+        g.fill(x, this.listTop, x + halfW, this.listTop + this.listH, COL_PANEL_DARK);
+        g.fill(ax, this.listTop, ax + halfW, this.listTop + this.listH, COL_PANEL_DARK);
+        g.enableScissor(x, this.listTop, x + cw, this.listTop + this.listH);
         if (kia.isEmpty()) {
-            g.drawString(this.font, "No casualties recorded on this deployment.", x + 6, this.listTop + 6, COL_MUTED, false);
+            g.drawString(this.font, "No casualties recorded.", x + 5, this.listTop + 6, COL_MUTED, false);
         } else {
             int ry = this.listTop - rScroll;
             for (int i = kia.size() - 1; i >= 0; i--) {
                 if (ry + 14 > this.listTop && ry < this.listTop + this.listH) {
-                    g.fill(x, ry, x + cw - 5, ry + 13, (kia.size() - 1 - i) % 2 == 1 ? COL_PANEL_ALT : COL_PANEL);
-                    g.drawString(this.font, this.font.plainSubstrByWidth("KIA  •  " + kia.get(i), cw - 14),
-                            x + 5, ry + 3, COL_SUB, false);
+                    g.fill(x, ry, x + halfW - 2, ry + 13, (kia.size() - 1 - i) % 2 == 1 ? COL_PANEL_ALT : COL_PANEL);
+                    g.drawString(this.font, this.font.plainSubstrByWidth("KIA • " + kia.get(i), halfW - 10),
+                            x + 4, ry + 3, COL_SUB, false);
+                }
+                ry += 14;
+            }
+        }
+        if (alerts.isEmpty()) {
+            g.drawString(this.font, "All systems nominal.", ax + 5, this.listTop + 6, COL_MUTED, false);
+        } else {
+            int ry = this.listTop - rScroll;
+            for (int i = alerts.size() - 1; i >= 0; i--) {
+                if (ry + 14 > this.listTop && ry < this.listTop + this.listH) {
+                    String msg = alerts.get(i);
+                    int tc = msg.startsWith("[ALERT]") ? COL_BAD
+                            : (msg.startsWith("[NAVAL]") ? 0xFF60A5FA
+                            : (msg.startsWith("[RADAR]") ? COL_CYAN : COL_WARN));
+                    g.fill(ax, ry, ax + halfW - 2, ry + 13, (alerts.size() - 1 - i) % 2 == 1 ? COL_PANEL_ALT : COL_PANEL);
+                    g.fill(ax, ry, ax + 2, ry + 13, tc);
+                    g.drawString(this.font, this.font.plainSubstrByWidth(msg, halfW - 10),
+                            ax + 5, ry + 3, tc, false);
                 }
                 ry += 14;
             }
@@ -1665,13 +1802,16 @@ public class TabletScreen extends Screen {
         if (this.poolMode == 0) {
             String[][] rows = {
                     {"RU_GROUND", "RU GRD", "US_GROUND", "US GRD", "TERRORIST_GROUND", "INS GRD", "MORTAR", "MORTAR"},
-                    {"RU_HELI", "RU HELI", "US_HELI", "US HELI", "TERRORIST_HELI", "INS HELI", null, "RESET"}
+                    {"RU_HELI", "RU HELI", "US_HELI", "US HELI", "TERRORIST_HELI", "INS HELI", null, null},
+                    {"RU_PLANE", "RU AIR", "US_PLANE", "US AIR", "TERRORIST_PLANE", "INS AIR", null, null},
+                    {"RU_SHIP", "RU NAV", "US_SHIP", "US NAV", "TERRORIST_SHIP", "INS NAV", null, "RESET"}
             };
             int bw = (lw - 9) / 4;
             for (String[] row : rows) {
                 for (int c = 0; c < 4; c++) {
                     String key = row[c * 2];
                     String label = row[c * 2 + 1];
+                    if (label == null) continue;
                     int bx = lx + c * (bw + 3);
                     if (key == null) {
                         if (canEdit) {
@@ -1698,7 +1838,8 @@ public class TabletScreen extends Screen {
         } else {
             String[][] rRows = {
                     {"TANK", "TANK", "ARTILLERY", "ARTY", "SPAA", "AA / SPAA", null, "RESET"},
-                    {"IFV_APC", "IFV/APC", "ATTACK_HELI", "ATK HELI", "TRANSPORT_HELI", "TRN HELI", null, null}
+                    {"IFV_APC", "IFV/APC", "ATTACK_HELI", "ATK HELI", "TRANSPORT_HELI", "TRN HELI", "SHIP", "SHIP"},
+                    {"PLANE_ATTACK", "CAS AIR", "PLANE_FIGHTER", "FIGHTER", "PLANE_GUNSHIP", "GUNSHIP", "PLANE_TRANSPORT", "TRN AIR"}
             };
             int bw = (lw - 9) / 4;
             for (String[] row : rRows) {
@@ -1861,11 +2002,14 @@ public class TabletScreen extends Screen {
                 if (this.poolMode == 0) {
                     if (this.selectedPoolKey.endsWith("_GROUND") && !"GROUND".equals(e.category())) continue;
                     if (this.selectedPoolKey.endsWith("_HELI") && !"HELI".equals(e.category())) continue;
+                    if (this.selectedPoolKey.endsWith("_PLANE") && !"PLANE".equals(e.category())) continue;
                     if ("MORTAR".equals(this.selectedPoolKey) && !"MORTAR".equals(e.category())) continue;
                 } else {
-                    if (("ATTACK_HELI".equals(this.selectedRoleKey) || "TRANSPORT_HELI".equals(this.selectedRoleKey))
-                            && !"HELI".equals(e.category())) continue;
-                    if (!"ATTACK_HELI".equals(this.selectedRoleKey) && !"TRANSPORT_HELI".equals(this.selectedRoleKey)
+                    boolean isHeliRole = "ATTACK_HELI".equals(this.selectedRoleKey) || "TRANSPORT_HELI".equals(this.selectedRoleKey);
+                    boolean isPlaneRole = this.selectedRoleKey.startsWith("PLANE_");
+                    if (isHeliRole && !"HELI".equals(e.category())) continue;
+                    if (isPlaneRole && !"PLANE".equals(e.category())) continue;
+                    if (!isHeliRole && !isPlaneRole
                             && !"GROUND".equals(e.category()) && !"EMPL".equals(e.category())) continue;
                 }
             }
@@ -1894,10 +2038,155 @@ public class TabletScreen extends Screen {
             case "IFV_APC" -> "IFV ";
             case "ATTACK_HELI" -> "A-HL";
             case "TRANSPORT_HELI" -> "T-HL";
+            case "PLANE_ATTACK" -> "CAS ";
+            case "PLANE_FIGHTER" -> "FTR ";
+            case "PLANE_GUNSHIP" -> "AC  ";
+            case "PLANE_TRANSPORT" -> "TRN ";
             case "MORTAR" -> "MORT";
             case "EMPLACEMENT" -> "EMPL";
             default -> role.length() > 4 ? role.substring(0, 4) : String.format("%-4s", role);
         };
+    }
+
+    // ---- TAB 2: FLEET TELEMETRY & LOGISTICS -----------------------------
+
+    private void renderFleetApp(GuiGraphics g, int mouseX, int mouseY) {
+        int x = this.contentX;
+        int y = this.contentY;
+        int cw = this.contentW;
+
+        int depotTotal = 0, depotFree = 0, runTotal = 0, runFree = 0, pierTotal = 0, pierFree = 0;
+        for (com.poseidon.sem_classsystem.map.DepotPadMarker pm : UnitMarkerStore.depotPadMarkers()) {
+            switch (pm.kind()) {
+                case 1 -> { runTotal++; if (!pm.occupied()) runFree++; }
+                case 2 -> { pierTotal++; if (!pm.occupied()) pierFree++; }
+                default -> { depotTotal++; if (!pm.occupied()) depotFree++; }
+            }
+        }
+        g.fill(x, y, x + cw, y + 16, COL_PANEL_ALT);
+        g.fill(x, y, x + 3, y + 16, COL_CYAN);
+        String padBar = String.format("PADS:  DEPOTS %d/%d FREE   |   RUNWAYS %d/%d FREE   |   PIERS %d/%d FREE",
+                depotFree, depotTotal, runFree, runTotal, pierFree, pierTotal);
+        g.drawString(this.font, this.font.plainSubstrByWidth(padBar, cw - 12), x + 8, y + 4, COL_TEXT, false);
+        y += 20;
+
+        String[] filters = {"ALL", "GROUND", "AIR", "NAVAL", "ALERT"};
+        int fx = x;
+        for (int i = 0; i < filters.length; i++) {
+            int idx = i;
+            boolean active = this.fleetFilter == i;
+            int fw = Math.max(48, this.font.width(filters[i]) + 14);
+            drawActionBtn(g, mouseX, mouseY, fx, y, fw, 14, filters[i],
+                    active ? 0xFF1A3752 : COL_PANEL, active ? COL_ACCENT_HI : COL_SUB, () -> {
+                        this.fleetFilter = idx;
+                        this.scroll = 0;
+                    });
+            fx += fw + 4;
+        }
+
+        List<VehicleMarker> owned = new ArrayList<>();
+        for (VehicleMarker vm : UnitMarkerStore.vehicleMarkers()) {
+            if (vm.crewAllegiance() != 1) continue;
+            String r = vm.roleTag();
+            boolean isAir = "HELI".equals(r) || "PLANE".equals(r) || "DRONE".equals(r);
+            boolean isNaval = "SHIP".equals(r) || "SSBN".equals(r);
+            boolean isAlert = vm.lowAmmo() || (vm.fuelPct() >= 0 && vm.fuelPct() <= 20)
+                    || vm.hpFrac() < 0.50F || "EVADING".equals(vm.statusTag());
+            boolean keep = switch (this.fleetFilter) {
+                case 1 -> !isAir && !isNaval;
+                case 2 -> isAir;
+                case 3 -> isNaval;
+                case 4 -> isAlert;
+                default -> true;
+            };
+            if (keep) owned.add(vm);
+        }
+        owned.sort(Comparator.comparing(VehicleMarker::roleTag).thenComparing(VehicleMarker::label));
+        String cnt = owned.size() + " asset(s)";
+        g.drawString(this.font, cnt, x + cw - this.font.width(cnt) - 2, y + 3, COL_SUB, false);
+        y += 18;
+
+        this.listTop = y;
+        this.listH = this.contentY + this.contentH - y;
+        int rowStep = 22;
+        this.maxScroll = Math.max(0, owned.size() * rowStep - this.listH);
+        this.scroll = Mth.clamp(this.scroll, 0, this.maxScroll);
+        int rScroll = Math.round(Mth.clamp(this.smoothScroll, 0.0F, this.maxScroll));
+
+        g.fill(x, this.listTop, x + cw, this.listTop + this.listH, COL_PANEL_DARK);
+        if (owned.isEmpty()) {
+            g.drawString(this.font, "No crewed vehicles match this filter.", x + 8, this.listTop + 8, COL_MUTED, false);
+            return;
+        }
+        g.enableScissor(x, this.listTop, x + cw, this.listTop + this.listH);
+        int ry = this.listTop - rScroll;
+        for (int i = 0; i < owned.size(); i++) {
+            VehicleMarker vm = owned.get(i);
+            if (ry + rowStep > this.listTop && ry < this.listTop + this.listH) {
+                boolean hov = mouseX >= x && mouseX < x + cw && mouseY >= ry && mouseY < ry + rowStep - 2;
+                int bg = hov ? COL_HOVER : (i % 2 == 1 ? COL_PANEL_ALT : COL_PANEL);
+                g.fill(x, ry, x + cw - 2, ry + rowStep - 2, bg);
+                int rCol = VehicleMarkerStyle.roleColor(vm);
+                g.fill(x, ry, x + 3, ry + rowStep - 2, rCol);
+
+                String roleBadge = "[" + vm.roleTag() + "]";
+                g.drawString(this.font, roleBadge, x + 6, ry + 3, rCol, false);
+                int nameX = x + 10 + this.font.width(roleBadge);
+                g.drawString(this.font, this.font.plainSubstrByWidth(vm.label(), 120), nameX, ry + 3, COL_TEXT, false);
+
+                // Telemetry line (HP / Fuel / Crew / Status / Ammo)
+                int hpPct = Math.round(vm.hpFrac() * 100.0F);
+                StringBuilder tel = new StringBuilder();
+                tel.append("HP ").append(hpPct).append("%");
+                if (vm.fuelPct() >= 0) tel.append("  FE ").append(vm.fuelPct()).append("%");
+                if (!vm.isMortar()) tel.append("  CRW ").append(vm.crewCount()).append("/").append(vm.maxCrew());
+                if (vm.statusTag() != null && !vm.statusTag().isEmpty()) tel.append("  ").append(vm.statusTag());
+                if (vm.lowAmmo()) tel.append("  [LOW AMMO]");
+                int telCol = (vm.lowAmmo() || hpPct < 45 || (vm.fuelPct() >= 0 && vm.fuelPct() <= 15))
+                        ? COL_BAD : COL_SUB;
+                g.drawString(this.font, this.font.plainSubstrByWidth(tel.toString(), Math.max(120, cw - 195)),
+                        x + 6, ry + 11, telCol, false);
+
+                // Inline one-click actions (only clickable when visible in scissor)
+                if (ry >= this.listTop && ry + rowStep - 2 <= this.listTop + this.listH
+                        && vm.ownedCrewIds() != null && vm.ownedCrewIds().length > 0) {
+                    int[] crew = vm.ownedCrewIds();
+                    int bx = x + cw - 180;
+                    drawActionBtn(g, mouseX, mouseY, bx, ry + 3, 34, 14, "SEL", 0xFF1E3A5F, COL_CYAN, () -> {
+                        UnitMarkerStore.clearSelection();
+                        UnitMarkerStore.toggleVehicleCrewSelected(vm);
+                        showFeedback("Selected " + vm.label(), COL_CYAN);
+                    });
+                    drawActionBtn(g, mouseX, mouseY, bx + 37, ry + 3, 38, 14, "HOLD", 0xFF1F3B2C, COL_OK, () -> {
+                        SemcsNetwork.CHANNEL.sendToServer(new PacketSbwOrder(
+                                PacketSbwOrder.Action.PRESET_HOLD, crew, null, -1));
+                        showFeedback("HOLD -> " + vm.label(), COL_OK);
+                    });
+                    drawActionBtn(g, mouseX, mouseY, bx + 78, ry + 3, 34, 14, "RTB", 0xFF3E3118, COL_WARN, () -> {
+                        SemcsNetwork.CHANNEL.sendToServer(new PacketSbwOrder(
+                                PacketSbwOrder.Action.PRESET_RTB, crew, null, -1));
+                        showFeedback("RTB -> " + vm.label(), COL_WARN);
+                    });
+                    if ("SSBN".equals(vm.roleTag())) {
+                        drawActionBtn(g, mouseX, mouseY, bx + 115, ry + 3, 56, 14, "DIVE/SRF", 0xFF1E2D59, 0xFF93C5FD, () -> {
+                            SemcsNetwork.CHANNEL.sendToServer(new PacketSbwOrder(
+                                    PacketSbwOrder.Action.SUB_TOGGLE_DEPTH, crew, null, -1));
+                            showFeedback("Depth toggle -> " + vm.label(), COL_CYAN);
+                        });
+                    } else if (!"PLANE".equals(vm.roleTag()) && !"HELI".equals(vm.roleTag())
+                            && !"DRONE".equals(vm.roleTag()) && !"MORTAR".equals(vm.roleTag())
+                            && !"TOW".equals(vm.roleTag())) {
+                        drawActionBtn(g, mouseX, mouseY, bx + 115, ry + 3, 56, 14, "LOGISTICS", 0xFF2B2446, COL_VIOLET, () -> {
+                            SemcsNetwork.CHANNEL.sendToServer(new PacketSbwOrder(
+                                    PacketSbwOrder.Action.TOGGLE_LOGISTICS_MODE, crew, null, -1));
+                            showFeedback("Logistics toggled -> " + vm.label(), COL_VIOLET);
+                        });
+                    }
+                }
+            }
+            ry += rowStep;
+        }
+        g.disableScissor();
     }
 
     // ---- Shared UI Widgets -------------------------------------------------
@@ -2346,10 +2635,13 @@ public class TabletScreen extends Screen {
             return true;
         }
         if (keyCode == 49) { switchApp(App.SQUAD); return true; }
-        if (keyCode == 50) { switchApp(App.RADAR); return true; }
-        if (keyCode == 51) { switchApp(App.DEPLOY); return true; }
-        if (keyCode == 52) { switchApp(App.INTEL); return true; }
-        if (keyCode == 53 && com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()) {
+        if (keyCode == 50 && com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()) {
+            switchApp(App.FLEET); return true;
+        }
+        if (keyCode == 51) { switchApp(App.RADAR); return true; }
+        if (keyCode == 52) { switchApp(App.DEPLOY); return true; }
+        if (keyCode == 53) { switchApp(App.INTEL); return true; }
+        if (keyCode == 54 && com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()) {
             switchApp(App.POOLS); return true;
         }
         if (keyCode == 264) { this.scroll = Mth.clamp(this.scroll + ROW_H, 0, this.maxScroll); return true; }

@@ -35,13 +35,38 @@ public abstract class MixinPmcUnitDutyClear {
                 self.getNavigation().stop();
             }
         }
-        // Any active move/follow/attack order supersedes pending helicopter land-here / park state
-        if ((order == OrderType.MOVE_TO_POSITION || order == OrderType.FOLLOW_COMMANDER
-                || order == OrderType.ATTACK_THAT_TARGET) && !self.level().isClientSide) {
-            self.getPersistentData().remove("semcs_heli_land_pos");
-            self.getPersistentData().remove("semcs_park_depot");
-            self.getPersistentData().remove("semcs_park_field");
-            self.getPersistentData().putBoolean("semcs_heli_parked", false);
+        // Any standing order clears stale vehicle land/park/depot queue NBT and updates sequence counters
+        if (!self.level().isClientSide) {
+            var pdata = self.getPersistentData();
+            if (order == OrderType.MOVE_TO_POSITION || order == OrderType.FOLLOW_COMMANDER
+                    || order == OrderType.FORM_WEDGE || order == OrderType.FORM_COLUMN
+                    || order == OrderType.ATTACK_THAT_TARGET
+                    || order == OrderType.HOLD_POSITION || order == OrderType.CEASE_FIRE) {
+                pdata.remove("semcs_heli_land_pos");
+                pdata.remove("semcs_heli_unload");
+                pdata.remove("semcs_plane_land_pos");
+                pdata.remove("semcs_park_depot");
+                pdata.remove("semcs_depot_queue");
+                pdata.remove("semcs_depot_rtb");
+                pdata.remove("semcs_park_field");
+                pdata.putInt("semcs_heli_order_seq", pdata.getInt("semcs_heli_order_seq") + 1);
+                pdata.putInt("semcs_plane_order_seq", pdata.getInt("semcs_plane_order_seq") + 1);
+            }
+            if (order == OrderType.MOVE_TO_POSITION || order == OrderType.FOLLOW_COMMANDER
+                    || order == OrderType.FORM_WEDGE || order == OrderType.FORM_COLUMN
+                    || order == OrderType.ATTACK_THAT_TARGET) {
+                pdata.putBoolean("semcs_heli_parked", false);
+                pdata.putBoolean("semcs_plane_parked", false);
+            }
+            if (order != OrderType.ATTACK_THAT_TARGET) {
+                pdata.remove(com.poseidon.sem_classsystem.compat.TurretAllyCompat.NBT_ATTACK_VEHICLE_ID);
+            }
+            if (order == OrderType.HOLD_POSITION || order == OrderType.MOVE_TO_POSITION
+                    || order == OrderType.CEASE_FIRE) {
+                self.setTarget(null);
+                self.setAttackTargetId(-1);
+            }
+            com.poseidon.sem_classsystem.compat.sbw.SbwCompat.onUnitOrderChanged(self, order.ordinal());
         }
     }
 }

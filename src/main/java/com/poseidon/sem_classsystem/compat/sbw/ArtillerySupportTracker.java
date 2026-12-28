@@ -39,6 +39,7 @@ public final class ArtillerySupportTracker {
             int shellMode,
             int arcMode,
             int patternMode,
+            int airWeaponMode,
             boolean autoY,
             long expiresAtTick
     ) {}
@@ -50,6 +51,7 @@ public final class ArtillerySupportTracker {
 
     private static final Map<String, List<PendingMission>> PENDING = new HashMap<>();
     private static final Map<String, Map<UUID, ActiveMissionChunks>> ACTIVE = new HashMap<>();
+    private static final Map<UUID, Long> COUNTER_BATTERY_COOLDOWN = new HashMap<>();
 
     private ArtillerySupportTracker() {}
 
@@ -57,6 +59,95 @@ public final class ArtillerySupportTracker {
         synchronized (ArtillerySupportTracker.class) {
             PENDING.clear();
             ACTIVE.clear();
+            COUNTER_BATTERY_COOLDOWN.clear();
+        }
+    }
+
+    // Counter-Battery Radar (#7): when an artillery vehicle fires, any opposing deployed mobile radar
+    // within 650m triangulates its firing position, alerts its owner, and tasks the nearest idle
+    // in-range friendly artillery battery with a 4-round counter-battery salvo!
+    public static void onArtilleryFired(ServerLevel level,
+                                        com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity shooterVeh,
+                                        Mob shooterCrew) {
+        long now = level.getGameTime();
+        synchronized (ArtillerySupportTracker.class) {
+            Long nextAllowed = COUNTER_BATTERY_COOLDOWN.get(shooterVeh.getUUID());
+            if (nextAllowed != null && now < nextAllowed) {
+                return;
+            }
+            COUNTER_BATTERY_COOLDOWN.put(shooterVeh.getUUID(), now + 140L);
+            if (COUNTER_BATTERY_COOLDOWN.size() > 128) {
+                COUNTER_BATTERY_COOLDOWN.entrySet().removeIf(e -> now >= e.getValue());
+            }
+        }
+        BlockPos origin = shooterVeh.blockPosition();
+        net.minecraft.world.phys.Vec3 originVec = shooterVeh.position();
+        double detectRangeSq = 650.0D * 650.0D;
+
+        List<com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity> radars = new ArrayList<>();
+        List<com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity> artys = new ArrayList<>();
+        for (Entity e : level.getAllEntities()) {
+            if (!(e instanceof com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity v)) continue;
+            if (!v.isAlive() || v.isWreck() || v == shooterVeh) continue;
+            if (UltimaRatioCompat.isRadarVehicle(v) && UltimaRatioCompat.isRadarDeployed(v)
+                    && v.distanceToSqr(originVec) <= detectRangeSq) {
+                radars.add(v);
+            } else if (HullClassifier.roleOf(v) == HullClassifier.Role.ARTILLERY && !v.getPassengers().isEmpty()) {
+                artys.add(v);
+            }
+        }
+        if (radars.isEmpty()) return;
+
+        java.util.Set<UUID> alertedOwners = new java.util.HashSet<>();
+        for (var radar : radars) {
+            Mob radarCrew = radar.getFirstPassenger() instanceof Mob m ? m : null;
+            if (radarCrew == null || UnitCrewAdapter.isAllied(radarCrew, shooterCrew)) continue;
+            UUID ownerId = UnitCrewAdapter.getOwnerUuid(radarCrew);
+            if (ownerId == null || !alertedOwners.add(ownerId)) continue;
+
+            // Find nearest idle friendly artillery battery owned by this player that can reach origin
+            com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity bestBattery = null;
+            Mob bestBatteryCrew = null;
+            double bestDistSq = Double.MAX_VALUE;
+            for (var bat : artys) {
+                Mob bCrew = bat.getFirstPassenger() instanceof Mob m ? m : null;
+                if (bCrew == null || !ownerId.equals(UnitCrewAdapter.getOwnerUuid(bCrew))) continue;
+                if (bCrew instanceof net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity pmc) {
+                    var ord = pmc.getOrder();
+                    if (ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.CEASE_FIRE
+                            || ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.HOLD_POSITION) {
+                        continue;
+                    }
+                }
+                if (MortarSupport.getActiveFireMission(bCrew) != null) continue;
+                double dSq = bat.distanceToSqr(originVec);
+                double minR = VehicleWeapons.computeArtilleryMinRange(bat);
+                double maxR = VehicleWeapons.computeArtilleryMaxRange(bat);
+                if (dSq < minR * minR || dSq > maxR * maxR) continue;
+                if (dSq < bestDistSq) {
+                    bestDistSq = dSq;
+                    bestBattery = bat;
+                    bestBatteryCrew = bCrew;
+                }
+            }
+
+            boolean tasked = false;
+            if (bestBattery != null && bestBatteryCrew != null) {
+                long expiry = now + 20L * 45L;
+                SbwAiHooks.assignCounterBatteryMission(level, bestBattery, ownerId, originVec, expiry, 4);
+                trackActive(level, bestBatteryCrew.getUUID(), bestBattery.blockPosition(), origin);
+                tasked = true;
+            }
+
+            ServerPlayer owner = level.getServer().getPlayerList().getPlayer(ownerId);
+            if (owner != null) {
+                String msg = tasked
+                        ? String.format("Counter-Battery Radar: Enemy artillery at [%d, %d] — engaging!",
+                                origin.getX(), origin.getZ())
+                        : String.format("Counter-Battery Radar: Enemy artillery detected at [%d, %d]!",
+                                origin.getX(), origin.getZ());
+                owner.displayClientMessage(Component.literal(msg).withStyle(ChatFormatting.RED), true);
+            }
         }
     }
 
@@ -65,21 +156,16 @@ public final class ArtillerySupportTracker {
         level.getChunkSource().addRegionTicket(ARTY_TICKET, cp, TICKET_RADIUS, cp);
     }
 
-    public static void wakeAreaNow(ServerLevel level, BlockPos center) {
-        ChunkPos cp = new ChunkPos(center);
-        // Add region ticket asynchronously instead of blocking server thread with synchronous getChunk().
-        level.getChunkSource().addRegionTicket(ARTY_TICKET, cp, TICKET_RADIUS, cp);
-    }
-
     public static void queuePending(ServerLevel level, UUID ownerUuid, BatteryRecord rec,
                                     BlockPos targetPos, int salvoCount,
-                                    int shellMode, int arcMode, int patternMode, boolean autoY) {
-        wakeAreaNow(level, rec.pos());
+                                    int shellMode, int arcMode, int patternMode,
+                                    int airWeaponMode, boolean autoY) {
+        keepAreaEntityTicking(level, rec.pos());
         keepAreaEntityTicking(level, targetPos);
         String dim = level.dimension().location().toString();
         long expires = level.getGameTime() + 100L;
         PendingMission pm = new PendingMission(ownerUuid, rec.unitUuid(), rec.pos(), targetPos,
-                salvoCount, shellMode, arcMode, patternMode, autoY, expires);
+                salvoCount, shellMode, arcMode, patternMode, airWeaponMode, autoY, expires);
         synchronized (ArtillerySupportTracker.class) {
             List<PendingMission> list = PENDING.computeIfAbsent(dim, k -> new ArrayList<>());
             list.removeIf(existing -> existing.batteryUuid().equals(rec.unitUuid()));
@@ -163,12 +249,14 @@ public final class ArtillerySupportTracker {
 
     private static void processPending(ServerLevel level, String dim, long now, List<PendingMission> pendingCopy) {
         ArtilleryBatterySavedData data = ArtilleryBatterySavedData.get(level);
+        boolean refreshTickets = (now % 20L) == 0L;
         for (PendingMission pm : pendingCopy) {
-            keepAreaEntityTicking(level, pm.lastKnownPos());
-            keepAreaEntityTicking(level, pm.targetPos());
+            if (refreshTickets) {
+                keepAreaEntityTicking(level, pm.lastKnownPos());
+                keepAreaEntityTicking(level, pm.targetPos());
+            }
             Entity e = level.getEntity(pm.batteryUuid());
             if (e instanceof Mob mob && mob.isAlive()) {
-                removePending(dim, pm);
                 BlockPos resolvedTarget = pm.targetPos();
                 boolean stillAutoY = pm.autoY();
                 if (stillAutoY && level.hasChunkAt(resolvedTarget)) {
@@ -177,9 +265,15 @@ public final class ArtillerySupportTracker {
                     resolvedTarget = new BlockPos(resolvedTarget.getX(), sy, resolvedTarget.getZ());
                     stillAutoY = false;
                 }
-                ServerPlayer owner = level.getServer().getPlayerList().getPlayer(pm.ownerUuid());
                 int status = SbwAiHooks.applyRadioFireMissionLoaded(level, pm.ownerUuid(), mob, resolvedTarget,
-                        pm.salvoCount(), pm.shellMode(), pm.arcMode(), pm.patternMode(), stillAutoY);
+                        pm.salvoCount(), pm.shellMode(), pm.arcMode(), pm.patternMode(),
+                        pm.airWeaponMode(), stillAutoY);
+                if (status == 0 && now < pm.expiresAtTick()) {
+                    // Gun/mortar entity in adjacent chunk may not have finished loading yet — retry until expiry
+                    continue;
+                }
+                removePending(dim, pm);
+                ServerPlayer owner = level.getServer().getPlayerList().getPlayer(pm.ownerUuid());
                 if (owner != null) {
                     if (status == 1) {
                         owner.displayClientMessage(Component.literal(String.format(

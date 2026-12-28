@@ -7,6 +7,9 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.DustParticleOptions;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.StringTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -32,7 +35,9 @@ import net.minecraftforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3f;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 // Artillery Support Radio:
 //   - Sneak + Right-Click (or Right-Click when untuned): lists available owned artillery
@@ -54,6 +59,12 @@ public class ArtilleryRadioItem extends Item {
     public static final int PATTERN_SPREAD = 1;
     public static final int PATTERN_BOX = 2;
 
+    public static final int AIR_AUTO = 0;
+    public static final int AIR_GUN = 1;
+    public static final int AIR_ROCKET = 2;
+    public static final int AIR_BOMB = 3;
+    public static final int AIR_MISSILE = 4;
+
     public static final int PRESET_COUNT = 3;
 
     public record CoordSlot(boolean set, int x, int y, int z, boolean autoY) {
@@ -62,11 +73,13 @@ public class ArtilleryRadioItem extends Item {
 
     private static final String NBT_UNIT_ID = "semcs_arty_id";
     private static final String NBT_UNIT_UUID = "semcs_arty_uuid";
+    private static final String NBT_UNIT_UUIDS = "semcs_arty_uuids";
     private static final String NBT_UNIT_LABEL = "semcs_arty_label";
     private static final String NBT_SALVO_COUNT = "semcs_arty_salvo";
     private static final String NBT_SHELL_MODE = "semcs_arty_shell";
     private static final String NBT_ARC_MODE = "semcs_arty_arc";
     private static final String NBT_PATTERN_MODE = "semcs_arty_pat";
+    private static final String NBT_AIR_WEAPON_MODE = "semcs_arty_air_wpn";
     private static final String NBT_LAST_PREFIX = "semcs_arty_last_";
     private static final String NBT_PRESET_PREFIX = "semcs_arty_p";
     private static final double TARGET_RANGE = 1200.0D;
@@ -85,7 +98,50 @@ public class ArtilleryRadioItem extends Item {
         } else {
             tag.remove(NBT_UNIT_UUID);
         }
+        tag.remove(NBT_UNIT_UUIDS);
         tag.putString(NBT_UNIT_LABEL, label != null ? label : "");
+    }
+
+    public static void setTunedMulti(ItemStack stack, List<UUID> uuids, String label) {
+        CompoundTag tag = stack.getOrCreateTag();
+        if (uuids == null || uuids.isEmpty()) {
+            setTuned(stack, -2, null, "ALL IN RANGE");
+            return;
+        }
+        if (uuids.size() == 1) {
+            setTuned(stack, -1, uuids.get(0), label);
+            return;
+        }
+        tag.putInt(NBT_UNIT_ID, -3);
+        tag.remove(NBT_UNIT_UUID);
+        ListTag list = new ListTag();
+        int cap = Math.min(uuids.size(), 128);
+        for (int i = 0; i < cap; i++) {
+            UUID u = uuids.get(i);
+            if (u != null) list.add(StringTag.valueOf(u.toString()));
+        }
+        tag.put(NBT_UNIT_UUIDS, list);
+        tag.putString(NBT_UNIT_LABEL, (label != null && !label.isEmpty()) ? label : ("SELECTED (" + list.size() + ")"));
+    }
+
+    public static List<UUID> getTunedUuids(ItemStack stack) {
+        CompoundTag tag = stack.getTag();
+        if (tag == null) return List.of();
+        if (tag.contains(NBT_UNIT_UUIDS, Tag.TAG_LIST)) {
+            ListTag list = tag.getList(NBT_UNIT_UUIDS, Tag.TAG_STRING);
+            List<UUID> out = new ArrayList<>(list.size());
+            for (int i = 0; i < list.size(); i++) {
+                try {
+                    out.add(UUID.fromString(list.getString(i)));
+                } catch (IllegalArgumentException ignored) {
+                }
+            }
+            return out;
+        }
+        if (tag.hasUUID(NBT_UNIT_UUID)) {
+            return List.of(tag.getUUID(NBT_UNIT_UUID));
+        }
+        return List.of();
     }
 
     public static int getTunedId(ItemStack stack) {
@@ -142,6 +198,26 @@ public class ArtilleryRadioItem extends Item {
 
     public static void setPatternMode(ItemStack stack, int mode) {
         stack.getOrCreateTag().putInt(NBT_PATTERN_MODE, Math.max(PATTERN_POINT, Math.min(PATTERN_BOX, mode)));
+    }
+
+    public static int getAirWeaponMode(ItemStack stack) {
+        CompoundTag tag = stack.getTag();
+        int v = tag != null ? tag.getInt(NBT_AIR_WEAPON_MODE) : AIR_AUTO;
+        return Math.max(AIR_AUTO, Math.min(AIR_MISSILE, v));
+    }
+
+    public static void setAirWeaponMode(ItemStack stack, int mode) {
+        stack.getOrCreateTag().putInt(NBT_AIR_WEAPON_MODE, Math.max(AIR_AUTO, Math.min(AIR_MISSILE, mode)));
+    }
+
+    public static String airWeaponLabel(int mode) {
+        return switch (mode) {
+            case AIR_GUN -> "MG/GUN";
+            case AIR_ROCKET -> "ROCKETS";
+            case AIR_BOMB -> "BOMB";
+            case AIR_MISSILE -> "MISSILE";
+            default -> "AUTO";
+        };
     }
 
     public static String shellLabel(int mode) {
@@ -202,6 +278,18 @@ public class ArtilleryRadioItem extends Item {
         writeCoordSlot(stack, NBT_PRESET_PREFIX + slot + "_", x, y, z, autoY);
     }
 
+    public static void clearPreset(ItemStack stack, int slot) {
+        if (slot < 0 || slot >= PRESET_COUNT) return;
+        CompoundTag tag = stack.getTag();
+        if (tag == null) return;
+        String prefix = NBT_PRESET_PREFIX + slot + "_";
+        tag.remove(prefix + "set");
+        tag.remove(prefix + "x");
+        tag.remove(prefix + "y");
+        tag.remove(prefix + "z");
+        tag.remove(prefix + "ay");
+    }
+
     public static CoordSlot[] getAllPresets(ItemStack stack) {
         CoordSlot[] arr = new CoordSlot[PRESET_COUNT];
         for (int i = 0; i < PRESET_COUNT; i++) {
@@ -227,42 +315,46 @@ public class ArtilleryRadioItem extends Item {
 
         int tunedId = getTunedId(stack);
         java.util.UUID tunedUuid = getTunedUuid(stack);
+        List<UUID> tunedUuids = getTunedUuids(stack);
         int salvoCount = getSalvoCount(stack);
         int shellMode = getShellMode(stack);
         int arcMode = getArcMode(stack);
         int patternMode = getPatternMode(stack);
-        if (sp.isShiftKeyDown() || (tunedId == -1 && tunedUuid == null)) {
+        int airWeaponMode = getAirWeaponMode(stack);
+        if (sp.isShiftKeyDown() || (tunedId == -1 && tunedUuid == null && tunedUuids.isEmpty())) {
             List<PacketOpenArtilleryRadio.BatteryEntry> batteries = SbwCompat.collectArtilleryBatteries(sp);
+            List<PacketOpenArtilleryRadio.TargetEntry> targets = SbwCompat.collectRadioTargets(sp);
             SemcsNetwork.CHANNEL.send(
                     PacketDistributor.PLAYER.with(() -> sp),
-                    new PacketOpenArtilleryRadio(batteries, tunedId, tunedUuid, salvoCount,
-                            shellMode, arcMode, patternMode, getLastCoord(stack), getAllPresets(stack)));
+                    new PacketOpenArtilleryRadio(batteries, targets, tunedId, tunedUuid, tunedUuids, salvoCount,
+                            shellMode, arcMode, patternMode, airWeaponMode, getLastCoord(stack), getAllPresets(stack)));
             return InteractionResultHolder.consume(stack);
         }
 
-        Vec3 hitPos = raycastCrosshair(sp, TARGET_RANGE);
-        if (hitPos == null) {
+        CrosshairHit hit = raycastCrosshair(sp, TARGET_RANGE);
+        if (hit == null) {
             sp.displayClientMessage(Component.literal("No valid target under crosshair (max 1200m).")
                     .withStyle(ChatFormatting.YELLOW), true);
             return InteractionResultHolder.fail(stack);
         }
 
+        Vec3 hitPos = hit.pos();
         if (level instanceof ServerLevel sl) {
-            for (int i = 0; i < 10; i++) {
-                sl.sendParticles(SMOKE_MARKER,
-                        hitPos.x + (sl.random.nextDouble() - 0.5D) * 0.6D,
-                        hitPos.y + 0.4D + sl.random.nextDouble() * 1.4D,
-                        hitPos.z + (sl.random.nextDouble() - 0.5D) * 0.6D,
-                        1, 0.0D, 0.04D, 0.0D, 0.01D);
-            }
+            sl.sendParticles(SMOKE_MARKER,
+                    hitPos.x, hitPos.y + 1.0D, hitPos.z,
+                    10, 0.3D, 0.5D, 0.3D, 0.02D);
             sl.playSound(null, sp.blockPosition(), SoundEvents.UI_BUTTON_CLICK.value(),
                     SoundSource.PLAYERS, 0.7F, 1.45F);
         }
 
         BlockPos targetBlock = BlockPos.containing(hitPos);
         setLastCoord(stack, targetBlock.getX(), targetBlock.getY(), targetBlock.getZ(), false);
-        boolean ok = SbwCompat.orderArtilleryRadioFire(sp, tunedId, tunedUuid, targetBlock,
-                salvoCount, shellMode, arcMode, patternMode, false);
+        boolean ok = hit.entity() != null
+                ? SbwCompat.orderArtilleryRadioFireEntity(sp, tunedId, tunedUuid, tunedUuids,
+                        hit.entity().getId(), hit.entity().getUUID(),
+                        salvoCount, shellMode, arcMode, patternMode, airWeaponMode)
+                : SbwCompat.orderArtilleryRadioFire(sp, tunedId, tunedUuid, tunedUuids, targetBlock,
+                        salvoCount, shellMode, arcMode, patternMode, airWeaponMode, false);
         sp.getCooldowns().addCooldown(this, 10);
         return ok ? InteractionResultHolder.consume(stack) : InteractionResultHolder.fail(stack);
     }
@@ -273,8 +365,9 @@ public class ArtilleryRadioItem extends Item {
                 && SbwCompat.isLoaded() && !sp.getCooldowns().isOnCooldown(this)) {
             int tunedId = getTunedId(stack);
             java.util.UUID tunedUuid = getTunedUuid(stack);
-            if (tunedId != -1 || tunedUuid != null) {
-                SbwCompat.cancelArtilleryRadioFire(sp, tunedId, tunedUuid);
+            List<UUID> tunedUuids = getTunedUuids(stack);
+            if (tunedId != -1 || tunedUuid != null || !tunedUuids.isEmpty()) {
+                SbwCompat.cancelArtilleryRadioFire(sp, tunedId, tunedUuid, tunedUuids);
                 if (sp.level() instanceof ServerLevel sl) {
                     sl.playSound(null, sp.blockPosition(), SoundEvents.UI_BUTTON_CLICK.value(),
                             SoundSource.PLAYERS, 0.65F, 0.85F);
@@ -286,8 +379,10 @@ public class ArtilleryRadioItem extends Item {
         return false;
     }
 
+    private record CrosshairHit(Vec3 pos, @Nullable Entity entity) {}
+
     @Nullable
-    private static Vec3 raycastCrosshair(ServerPlayer sp, double range) {
+    private static CrosshairHit raycastCrosshair(ServerPlayer sp, double range) {
         Vec3 eye = sp.getEyePosition();
         Vec3 look = sp.getViewVector(1.0F);
         Vec3 end = eye.add(look.scale(range));
@@ -297,26 +392,30 @@ public class ArtilleryRadioItem extends Item {
         double maxDistSq = blockHit.getType() == HitResult.Type.MISS
                 ? range * range
                 : blockHit.getLocation().distanceToSqr(eye);
+        Vec3 entEnd = blockHit.getType() == HitResult.Type.MISS ? end : blockHit.getLocation();
 
-        AABB searchBox = sp.getBoundingBox().expandTowards(look.scale(range)).inflate(2.0D);
+        AABB searchBox = sp.getBoundingBox().expandTowards(entEnd.subtract(eye)).inflate(2.0D);
         EntityHitResult entHit = ProjectileUtil.getEntityHitResult(
-                sp, eye, end, searchBox,
+                sp, eye, entEnd, searchBox,
                 e -> !e.isSpectator() && e.isPickable() && (e instanceof LivingEntity || SbwCompat.isVehicle(e)),
                 maxDistSq);
         if (entHit != null) {
-            return entHit.getEntity().getBoundingBox().getCenter();
+            return new CrosshairHit(entHit.getEntity().getBoundingBox().getCenter(), entHit.getEntity());
         }
-        return blockHit.getType() != HitResult.Type.MISS ? blockHit.getLocation() : null;
+        return blockHit.getType() != HitResult.Type.MISS ? new CrosshairHit(blockHit.getLocation(), null) : null;
     }
 
     @Override
     public void appendHoverText(ItemStack stack, @Nullable Level level, List<Component> tip, TooltipFlag flag) {
         int id = getTunedId(stack);
         java.util.UUID uuid = getTunedUuid(stack);
+        List<UUID> multi = getTunedUuids(stack);
         String label = getTunedLabel(stack);
         if (id == -2) {
             tip.add(Component.literal("Tuned: ALL IN RANGE").withStyle(ChatFormatting.GOLD));
-        } else if (id >= 0 || uuid != null) {
+        } else if (multi.size() > 1) {
+            tip.add(Component.literal("Tuned: " + multi.size() + " batteries").withStyle(ChatFormatting.GOLD));
+        } else if (id >= 0 || uuid != null || !multi.isEmpty()) {
             tip.add(Component.literal("Tuned: " + (label.isEmpty() ? ("#" + id) : label))
                     .withStyle(ChatFormatting.GOLD));
         } else {
@@ -327,7 +426,7 @@ public class ArtilleryRadioItem extends Item {
         tip.add(Component.literal("Salvo: " + (salvo > 0 ? (salvo + " rds") : "MAX")
                         + " | Shell: " + shellLabel(getShellMode(stack))
                         + " | Arc: " + arcLabel(getArcMode(stack))
-                        + " | " + patternLabel(getPatternMode(stack)))
+                        + " | Air: " + airWeaponLabel(getAirWeaponMode(stack)))
                 .withStyle(ChatFormatting.YELLOW));
         tip.add(Component.literal("Right-Click: Call Fire Mission at crosshair").withStyle(ChatFormatting.AQUA));
         tip.add(Component.literal("Left-Click: Cancel active Fire Mission").withStyle(ChatFormatting.YELLOW));

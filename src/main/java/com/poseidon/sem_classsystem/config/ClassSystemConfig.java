@@ -128,14 +128,23 @@ public class ClassSystemConfig {
     private static ForgeConfigSpec.DoubleValue SBW_TYPE63_MAX_RANGE;
     private static ForgeConfigSpec.DoubleValue SBW_ARTILLERY_MAX_RANGE;
     private static ForgeConfigSpec.BooleanValue SBW_AUTO_PARK_AT_DEPOT;
+    private static ForgeConfigSpec.BooleanValue SBW_DEPOT_PARK_QUEUE_WHEN_BUSY;
     private static ForgeConfigSpec.BooleanValue SBW_HOSTILE_DRONES_ENABLED;
     private static ForgeConfigSpec.DoubleValue SBW_DRONE_MAX_RANGE;
     private static ForgeConfigSpec.BooleanValue SBW_HOSTILE_HELICOPTERS_ENABLED;
     private static ForgeConfigSpec.DoubleValue SBW_HELI_CRUISE_AGL;
     private static ForgeConfigSpec.DoubleValue SBW_HELI_ENGAGE_RANGE;
     private static ForgeConfigSpec.IntValue SBW_HELI_IDLE_LAND_SECONDS;
+    private static ForgeConfigSpec.BooleanValue SBW_HOSTILE_AIRPLANES_ENABLED;
+    private static ForgeConfigSpec.BooleanValue SBW_HOSTILE_SHIPS_ENABLED;
+    private static ForgeConfigSpec.BooleanValue SBW_HOSTILE_COMBINED_ARMS_ENABLED;
+    private static ForgeConfigSpec.DoubleValue SBW_PLANE_CRUISE_AGL;
+    private static ForgeConfigSpec.DoubleValue SBW_PLANE_ENGAGE_RANGE;
+    private static ForgeConfigSpec.DoubleValue SBW_PLANE_CAS_RANGE;
     private static ForgeConfigSpec.DoubleValue SBW_HOSTILE_VEHICLE_CHANCE;
     private static ForgeConfigSpec.DoubleValue SBW_HOSTILE_HELI_CHANCE;
+    private static ForgeConfigSpec.DoubleValue SBW_HOSTILE_PLANE_CHANCE;
+    private static ForgeConfigSpec.DoubleValue SBW_HOSTILE_SHIP_CHANCE;
     private static ForgeConfigSpec.DoubleValue SBW_HOSTILE_MORTAR_CHANCE;
     private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_POOL_RU_GROUND;
     private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_POOL_US_GROUND;
@@ -143,6 +152,12 @@ public class ClassSystemConfig {
     private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_POOL_RU_HELI;
     private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_POOL_US_HELI;
     private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_POOL_TERRORIST_HELI;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_POOL_RU_PLANE;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_POOL_US_PLANE;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_POOL_TERRORIST_PLANE;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_POOL_RU_SHIP;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_POOL_US_SHIP;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_POOL_TERRORIST_SHIP;
     private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_POOL_MORTAR;
     private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_ROLE_TANK;
     private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_ROLE_ARTILLERY;
@@ -150,6 +165,11 @@ public class ClassSystemConfig {
     private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_ROLE_IFV;
     private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_ROLE_ATTACK_HELI;
     private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_ROLE_TRANSPORT_HELI;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_ROLE_PLANE_ATTACK;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_ROLE_PLANE_FIGHTER;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_ROLE_PLANE_GUNSHIP;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_ROLE_PLANE_TRANSPORT;
+    private static ForgeConfigSpec.ConfigValue<List<? extends String>> SBW_ROLE_SHIP;
 
     // static {} runs once at class load - defines ALL keys before register()
     static {
@@ -549,7 +569,7 @@ public class ClassSystemConfig {
                 .comment("Allow hostile units (RU, US, Terrorists) to spawn crewed in Night Raid ground vehicles (default false).")
                 .define("hostileVehiclesEnabled", false);
         SBW_HOSTILE_BOARD_ABANDONED = BUILDER
-                .comment("Allow hostile units (RU, US, Terrorists) to board nearby abandoned ground vehicles even when not spawning with them (default true).")
+                .comment("Allow autonomous/hostile units (RU, US, Terrorists, VDF) to board nearby abandoned ground vehicles, helicopters, and fixed-wing airplanes even when not spawning with them (default true).")
                 .define("hostileBoardAbandonedVehicles", true);
         SBW_LAUNCHER_LOCK_TICKS = BUILDER
                 .comment("Lock-on dwell ticks before Javelin/Igla fires (30 = 1.5s telegraph).")
@@ -578,6 +598,9 @@ public class ClassSystemConfig {
         SBW_AUTO_PARK_AT_DEPOT = BUILDER
                 .comment("If true, idle owned vehicles low on HP/power/ammo automatically drive to the nearest Vehicle Depot pad.")
                 .define("autoParkAtDepot", true);
+        SBW_DEPOT_PARK_QUEUE_WHEN_BUSY = BUILDER
+                .comment("When true, idle vehicles/helicopters whose nearest Vehicle Depot pad is occupied will queue in a staging hold nearby and dock as soon as a pad opens. When false, idle vehicles skip busy depots.")
+                .define("depotParkQueueWhenBusy", true);
         SBW_HOSTILE_DRONES_ENABLED = BUILDER
                 .comment("Allow hostile units (RU, US, Terrorists) to deploy or operate drones in raids (default false).")
                 .define("hostileDronesEnabled", false);
@@ -596,6 +619,24 @@ public class ClassSystemConfig {
         SBW_HELI_IDLE_LAND_SECONDS = BUILDER
                 .comment("Seconds an idle airborne PMC helicopter hovers with no orders before auto-landing safely.")
                 .defineInRange("heliIdleLandSeconds", 15, 5, 180);
+        SBW_HOSTILE_AIRPLANES_ENABLED = BUILDER
+                .comment("Allow hostile units (RU, US, Terrorists) to spawn/fly fixed-wing aircraft in raids (default false).")
+                .define("hostileAirplanesEnabled", false);
+        SBW_HOSTILE_SHIPS_ENABLED = BUILDER
+                .comment("Allow hostile units to spawn naval patrol boats in nearby open water during raids.")
+                .define("hostileShipsEnabled", true);
+        SBW_HOSTILE_COMBINED_ARMS_ENABLED = BUILDER
+                .comment("Allow hostile AI commanders to coordinate artillery fire missions and SEAD/CAS strikes against spotted player assets.")
+                .define("hostileCombinedArmsEnabled", true);
+        SBW_PLANE_CRUISE_AGL = BUILDER
+                .comment("Default cruise altitude in blocks above terrain for AI-flown fixed-wing aircraft.")
+                .defineInRange("planeCruiseAgl", 72.0, 32.0, 180.0);
+        SBW_PLANE_ENGAGE_RANGE = BUILDER
+                .comment("Max combat acquisition radius in blocks for AI fixed-wing aircraft.")
+                .defineInRange("planeEngageRange", 240.0, 96.0, 480.0);
+        SBW_PLANE_CAS_RANGE = BUILDER
+                .comment("Max radio CAS / airstrike call-in radius in blocks for AI fixed-wing aircraft.")
+                .defineInRange("planeCasRange", 640.0, 160.0, 1200.0);
 
         BUILDER.push("pools");
         BUILDER.comment("Per-faction vehicle spawn pools (SBW / FCP 2.0 / Ultima Ratio entity IDs). Uninstalled IDs are skipped.");
@@ -605,6 +646,12 @@ public class ClassSystemConfig {
         SBW_HOSTILE_HELI_CHANCE = BUILDER
                 .comment("Probability (0.0-1.0) a hostile raid commander spawns with an attack helicopter from that faction's pool.")
                 .defineInRange("hostileHelicopterSpawnChance", 0.25, 0.0, 1.0);
+        SBW_HOSTILE_PLANE_CHANCE = BUILDER
+                .comment("Probability (0.0-1.0) a hostile raid commander spawns with a fixed-wing aircraft when hostileAirplanesEnabled=true.")
+                .defineInRange("hostileAirplaneSpawnChance", 0.18, 0.0, 1.0);
+        SBW_HOSTILE_SHIP_CHANCE = BUILDER
+                .comment("Probability (0.0-1.0) a hostile raid commander spawns a patrol boat when open water is nearby.")
+                .defineInRange("hostileShipSpawnChance", 0.20, 0.0, 1.0);
         SBW_HOSTILE_MORTAR_CHANCE = BUILDER
                 .comment("Probability (0.0-1.0) a hostile raid unit deploys with an indirect launcher from the mortar pool.")
                 .defineInRange("hostileMortarSpawnChance", 0.25, 0.0, 1.0);
@@ -638,6 +685,36 @@ public class ClassSystemConfig {
                 .defineListAllowEmpty("terroristHeliPool",
                         () -> List.of("superbwarfare:ah_6"),
                         o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_POOL_RU_PLANE = BUILDER
+                .comment("RU faction fixed-wing aircraft entity IDs.")
+                .defineListAllowEmpty("ruPlanePool",
+                        () -> List.of("superbwarfare:ju_87", "superbwarfare:j_16"),
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_POOL_US_PLANE = BUILDER
+                .comment("US faction fixed-wing aircraft entity IDs.")
+                .defineListAllowEmpty("usPlanePool",
+                        () -> List.of("superbwarfare:a_10a"),
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_POOL_TERRORIST_PLANE = BUILDER
+                .comment("Terrorist / Insurgent faction fixed-wing aircraft entity IDs.")
+                .defineListAllowEmpty("terroristPlanePool",
+                        () -> List.of("superbwarfare:ju_87"),
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_POOL_RU_SHIP = BUILDER
+                .comment("RU faction naval vessel entity IDs.")
+                .defineListAllowEmpty("ruShipPool",
+                        () -> List.of("superbwarfare:speedboat", "superbwarfare:tiny_speedboat"),
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_POOL_US_SHIP = BUILDER
+                .comment("US faction naval vessel entity IDs.")
+                .defineListAllowEmpty("usShipPool",
+                        () -> List.of("superbwarfare:speedboat"),
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_POOL_TERRORIST_SHIP = BUILDER
+                .comment("Terrorist / Insurgent faction naval vessel entity IDs.")
+                .defineListAllowEmpty("terroristShipPool",
+                        () -> List.of("superbwarfare:tiny_speedboat"),
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
         SBW_POOL_MORTAR = BUILDER
                 .comment("Indirect mortar / rocket launcher entity IDs for hostile raids.")
                 .defineListAllowEmpty("mortarPool",
@@ -666,6 +743,26 @@ public class ClassSystemConfig {
         SBW_ROLE_TRANSPORT_HELI = BUILDER
                 .comment("Default entity ID overrides treated explicitly as Role.TRANSPORT_HELI (fast-rope / troop LZ).")
                 .defineListAllowEmpty("roleTransportHeliIds", List::of,
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_ROLE_PLANE_ATTACK = BUILDER
+                .comment("Default entity ID overrides treated explicitly as Role.PLANE_ATTACK (CAS / dive-bomber).")
+                .defineListAllowEmpty("rolePlaneAttackIds", List::of,
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_ROLE_PLANE_FIGHTER = BUILDER
+                .comment("Default entity ID overrides treated explicitly as Role.PLANE_FIGHTER (air superiority / multirole).")
+                .defineListAllowEmpty("rolePlaneFighterIds", List::of,
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_ROLE_PLANE_GUNSHIP = BUILDER
+                .comment("Default entity ID overrides treated explicitly as Role.PLANE_GUNSHIP (left-pylon orbit gunship).")
+                .defineListAllowEmpty("rolePlaneGunshipIds", List::of,
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_ROLE_PLANE_TRANSPORT = BUILDER
+                .comment("Default entity ID overrides treated explicitly as Role.PLANE_TRANSPORT (paradrop transport).")
+                .defineListAllowEmpty("rolePlaneTransportIds", List::of,
+                        o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
+        SBW_ROLE_SHIP = BUILDER
+                .comment("Default entity ID overrides treated explicitly as Role.SHIP (surface vessels & submarines).")
+                .defineListAllowEmpty("roleShipIds", List::of,
                         o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
         BUILDER.pop();   // close [superbwarfare.pools]
         BUILDER.pop();   // close [superbwarfare]
@@ -1507,6 +1604,14 @@ public class ClassSystemConfig {
         }
     }
 
+    public static boolean sbwDepotParkQueueWhenBusy() {
+        try {
+            return SBW_DEPOT_PARK_QUEUE_WHEN_BUSY.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return true;
+        }
+    }
+
     public static boolean sbwHostileDronesEnabled() {
         try {
             return SBW_HOSTILE_DRONES_ENABLED.get();
@@ -1539,12 +1644,56 @@ public class ClassSystemConfig {
         return safeInt(SBW_HELI_IDLE_LAND_SECONDS, 15) * 20;
     }
 
+    public static boolean sbwHostileAirplanesEnabled() {
+        try {
+            return SBW_HOSTILE_AIRPLANES_ENABLED.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return false;
+        }
+    }
+
+    public static boolean sbwHostileShipsEnabled() {
+        try {
+            return SBW_HOSTILE_SHIPS_ENABLED.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return true;
+        }
+    }
+
+    public static boolean sbwHostileCombinedArmsEnabled() {
+        try {
+            return SBW_HOSTILE_COMBINED_ARMS_ENABLED.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return true;
+        }
+    }
+
+    public static double sbwPlaneCruiseAgl() {
+        return safeGet(SBW_PLANE_CRUISE_AGL, 72.0);
+    }
+
+    public static double sbwPlaneEngageRange() {
+        return safeGet(SBW_PLANE_ENGAGE_RANGE, 240.0);
+    }
+
+    public static double sbwPlaneCasRange() {
+        return safeGet(SBW_PLANE_CAS_RANGE, 640.0);
+    }
+
     public static double sbwHostileVehicleChance() {
         return safeGet(SBW_HOSTILE_VEHICLE_CHANCE, 0.35);
     }
 
     public static double sbwHostileHeliChance() {
         return safeGet(SBW_HOSTILE_HELI_CHANCE, 0.25);
+    }
+
+    public static double sbwHostilePlaneChance() {
+        return safeGet(SBW_HOSTILE_PLANE_CHANCE, 0.18);
+    }
+
+    public static double sbwHostileShipChance() {
+        return safeGet(SBW_HOSTILE_SHIP_CHANCE, 0.20);
     }
 
     public static double sbwHostileMortarChance() {
@@ -1567,6 +1716,22 @@ public class ClassSystemConfig {
         };
     }
 
+    public static List<String> sbwPlanePool(String faction) {
+        return switch (faction) {
+            case "RU" -> safeStringList(SBW_POOL_RU_PLANE, List.of("superbwarfare:ju_87", "superbwarfare:j_16"));
+            case "US" -> safeStringList(SBW_POOL_US_PLANE, List.of("superbwarfare:a_10a"));
+            default -> safeStringList(SBW_POOL_TERRORIST_PLANE, List.of("superbwarfare:ju_87"));
+        };
+    }
+
+    public static List<String> sbwShipPool(String faction) {
+        return switch (faction) {
+            case "RU" -> safeStringList(SBW_POOL_RU_SHIP, List.of("superbwarfare:speedboat", "superbwarfare:tiny_speedboat"));
+            case "US" -> safeStringList(SBW_POOL_US_SHIP, List.of("superbwarfare:speedboat"));
+            default -> safeStringList(SBW_POOL_TERRORIST_SHIP, List.of("superbwarfare:tiny_speedboat"));
+        };
+    }
+
     public static List<String> sbwMortarPool() {
         return safeStringList(SBW_POOL_MORTAR, List.of("superbwarfare:mortar", "superbwarfare:type_63"));
     }
@@ -1579,6 +1744,11 @@ public class ClassSystemConfig {
             case "IFV_APC" -> safeStringList(SBW_ROLE_IFV, List.of());
             case "ATTACK_HELI" -> safeStringList(SBW_ROLE_ATTACK_HELI, List.of());
             case "TRANSPORT_HELI" -> safeStringList(SBW_ROLE_TRANSPORT_HELI, List.of());
+            case "PLANE_ATTACK" -> safeStringList(SBW_ROLE_PLANE_ATTACK, List.of());
+            case "PLANE_FIGHTER" -> safeStringList(SBW_ROLE_PLANE_FIGHTER, List.of());
+            case "PLANE_GUNSHIP" -> safeStringList(SBW_ROLE_PLANE_GUNSHIP, List.of());
+            case "PLANE_TRANSPORT" -> safeStringList(SBW_ROLE_PLANE_TRANSPORT, List.of());
+            case "SHIP" -> safeStringList(SBW_ROLE_SHIP, List.of());
             default -> List.of();
         };
     }

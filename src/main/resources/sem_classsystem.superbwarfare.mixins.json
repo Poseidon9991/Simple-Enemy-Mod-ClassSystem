@@ -8,20 +8,27 @@
   "mixins": [
     "MixinSbwAutoAimableEntity",
     "MixinSbwSeekToolBuilder",
+    "MixinSbwSeekToolFriendly",
     "MixinSbwTowerAITeamResolver",
     "MixinVehicleTurretNaN",
     "MixinVehicleMissileAim",
     "MixinVehicleAiEngine",
+    "MixinArtilleryAiTurret",
     "MixinVehicleTurretLockConsume",
     "MixinVehicleFactionEnergy",
+    "MixinVehicleFactionAmmo",
     "MixinVehicleDamageRedirect",
     "MixinPtkm1rTarget",
     "MixinDroneAiControl",
     "MixinHeliEngine",
-    "MixinSbwProjectileChunkLoad"
+    "MixinPlaneEngine",
+    "MixinShipEngine",
+    "MixinSbwProjectileChunkLoad",
+    "MixinSeekingWeaponWarning"
   ],
   "client": [
-    "MixinSbwUnitRenderer"
+    "MixinSbwUnitRenderer",
+    "MixinSbwPassengerRender"
   ],
   "server": [],
   "injectors": {

@@ -37,6 +37,8 @@ import net.minecraftforge.items.ItemHandlerHelper;
 import net.minecraftforge.registries.ForgeRegistries;
 
 import javax.annotation.Nullable;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -58,6 +60,89 @@ public final class DroneSupport {
 
     private DroneSupport() {}
 
+    private static volatile boolean droneFieldsResolved = false;
+    private static volatile Method mDroneGetFire;
+    private static volatile Method mDroneSetFire;
+    private static volatile Field fDroneFire;
+    private static volatile Method mDroneGetCurrentItem;
+    private static volatile Method mDroneSetCurrentItem;
+    private static volatile Field fDroneCurrentItem;
+
+    private static void resolveDroneFieldApi() {
+        if (droneFieldsResolved) return;
+        synchronized (DroneSupport.class) {
+            if (droneFieldsResolved) return;
+            try {
+                mDroneGetFire = DroneEntity.class.getMethod("getFire");
+                mDroneSetFire = DroneEntity.class.getMethod("setFire", boolean.class);
+            } catch (NoSuchMethodException ignored) {
+                try {
+                    fDroneFire = DroneEntity.class.getField("fire");
+                } catch (NoSuchFieldException ignored2) {
+                }
+            }
+            try {
+                mDroneGetCurrentItem = DroneEntity.class.getMethod("getCurrentItem");
+                mDroneSetCurrentItem = DroneEntity.class.getMethod("setCurrentItem", ItemStack.class);
+            } catch (NoSuchMethodException ignored) {
+                try {
+                    fDroneCurrentItem = DroneEntity.class.getField("currentItem");
+                } catch (NoSuchFieldException ignored2) {
+                }
+            }
+            droneFieldsResolved = true;
+        }
+    }
+
+    public static boolean isDroneFire(DroneEntity drone) {
+        resolveDroneFieldApi();
+        try {
+            if (mDroneGetFire != null) return Boolean.TRUE.equals(mDroneGetFire.invoke(drone));
+            if (fDroneFire != null) return fDroneFire.getBoolean(drone);
+        } catch (ReflectiveOperationException ignored) {
+        }
+        return false;
+    }
+
+    public static void setDroneFire(DroneEntity drone, boolean fire) {
+        resolveDroneFieldApi();
+        try {
+            if (mDroneSetFire != null) {
+                mDroneSetFire.invoke(drone, fire);
+            } else if (fDroneFire != null) {
+                fDroneFire.setBoolean(drone, fire);
+            }
+        } catch (ReflectiveOperationException ignored) {
+        }
+    }
+
+    private static ItemStack getDroneCurrentItem(DroneEntity drone) {
+        resolveDroneFieldApi();
+        try {
+            Object val = null;
+            if (mDroneGetCurrentItem != null) {
+                val = mDroneGetCurrentItem.invoke(drone);
+            } else if (fDroneCurrentItem != null) {
+                val = fDroneCurrentItem.get(drone);
+            }
+            return val instanceof ItemStack stack ? stack : ItemStack.EMPTY;
+        } catch (ReflectiveOperationException ignored) {
+            return ItemStack.EMPTY;
+        }
+    }
+
+    private static void setDroneCurrentItem(DroneEntity drone, ItemStack stack) {
+        resolveDroneFieldApi();
+        try {
+            if (mDroneSetCurrentItem != null) {
+                mDroneSetCurrentItem.invoke(drone, stack);
+            } else if (fDroneCurrentItem != null) {
+                fDroneCurrentItem.set(drone, stack);
+            }
+        } catch (ReflectiveOperationException ignored) {
+        }
+    }
+
     public static void zeroDroneInputs(DroneEntity drone) {
         drone.setForwardInputDown(false);
         drone.setBackInputDown(false);
@@ -65,7 +150,7 @@ public final class DroneSupport {
         drone.setRightInputDown(false);
         drone.setUpInputDown(false);
         drone.setDownInputDown(false);
-        drone.fire = false;
+        setDroneFire(drone, false);
     }
 
     public static boolean hasClaim(Mob mob) {
@@ -213,8 +298,8 @@ public final class DroneSupport {
             }
             if (e != null && !e.isAlive()) {
                 releaseClaim(pilot);
-                return null;
             }
+            return null;
         }
         BlockPos pos = getClaimPos(pilot);
         BlockPos center = pos != null ? pos : pilot.blockPosition();
@@ -313,12 +398,23 @@ public final class DroneSupport {
 
     public static boolean tryPackUpDrone(Mob pilot, DroneEntity drone) {
         if (!(pilot.level() instanceof ServerLevel sl)) return false;
+        if (!drone.isAlive() || drone.isRemoved() || drone.isWreck()) return false;
+        if (EntityFindUtil.findPlayer(sl, drone.getEntityData().get(DroneEntity.CONTROLLER)) != null) {
+            return false;
+        }
         IItemHandler inv = UnitCrewAdapter.getInventory(pilot);
-        if (drone.getAmmo() > 0 && !drone.currentItem.isEmpty()) {
-            ItemStack leftover = drone.currentItem.copyWithCount(drone.getAmmo());
-            ItemStack rem = inv != null ? ItemHandlerHelper.insertItemStacked(inv, leftover, false) : leftover;
-            if (!rem.isEmpty()) {
-                sl.addFreshEntity(new ItemEntity(sl, pilot.getX(), pilot.getY() + 0.6D, pilot.getZ(), rem));
+        int left = drone.getAmmo();
+        ItemStack curItem = getDroneCurrentItem(drone);
+        if (left > 0 && !curItem.isEmpty()) {
+            int maxStack = Math.max(1, curItem.getMaxStackSize());
+            while (left > 0) {
+                int take = Math.min(left, maxStack);
+                left -= take;
+                ItemStack leftover = curItem.copyWithCount(take);
+                ItemStack rem = inv != null ? ItemHandlerHelper.insertItemStacked(inv, leftover, false) : leftover;
+                if (!rem.isEmpty()) {
+                    sl.addFreshEntity(new ItemEntity(sl, pilot.getX(), pilot.getY() + 0.6D, pilot.getZ(), rem));
+                }
             }
         }
         ItemStack droneItem = new ItemStack(ModItems.DRONE.get());
@@ -332,8 +428,9 @@ public final class DroneSupport {
     }
 
     public static double getKamikazeBlastRadius(DroneEntity drone) {
-        if (CustomData.DRONE_ATTACHMENT != null && !drone.currentItem.isEmpty()) {
-            DroneAttachmentData data = CustomData.DRONE_ATTACHMENT.get(itemId(drone.currentItem));
+        ItemStack curItem = getDroneCurrentItem(drone);
+        if (CustomData.DRONE_ATTACHMENT != null && !curItem.isEmpty()) {
+            DroneAttachmentData data = CustomData.DRONE_ATTACHMENT.get(itemId(curItem));
             if (data != null && data.explosionRadius > 0.0F) {
                 return data.explosionRadius;
             }
@@ -343,7 +440,7 @@ public final class DroneSupport {
 
     public static boolean hasCompatibleMunitionAvailable(Mob pilot, DroneEntity drone) {
         if (CustomData.DRONE_ATTACHMENT == null) return false;
-        DroneAttachmentData existing = CustomData.DRONE_ATTACHMENT.get(itemId(drone.currentItem));
+        DroneAttachmentData existing = CustomData.DRONE_ATTACHMENT.get(itemId(getDroneCurrentItem(drone)));
         if (existing != null && drone.getAmmo() >= existing.count()) {
             return false;
         }
@@ -371,7 +468,7 @@ public final class DroneSupport {
         boolean loadedAny = false;
         int maxPasses = 16;
         for (int pass = 0; pass < maxPasses; pass++) {
-            DroneAttachmentData existing = CustomData.DRONE_ATTACHMENT.get(itemId(drone.currentItem));
+            DroneAttachmentData existing = CustomData.DRONE_ATTACHMENT.get(itemId(getDroneCurrentItem(drone)));
             if (existing != null && drone.getAmmo() >= existing.count()) {
                 break;
             }
@@ -435,7 +532,7 @@ public final class DroneSupport {
             DroneAttachmentData data = CustomData.DRONE_ATTACHMENT.get(id);
             if (data == null || curAmmo >= data.count()) continue;
             if (curAmmo == 0 || (existingDisplay.equals(data.displayEntity())
-                    && ItemStack.isSameItem(drone.currentItem, s))) {
+                    && ItemStack.isSameItem(getDroneCurrentItem(drone), s))) {
                 return handler.extractItem(i, 1, simulate);
             }
         }
@@ -447,14 +544,14 @@ public final class DroneSupport {
         if (data == null || drone.getAmmo() >= data.count()) return false;
 
         if (drone.getAmmo() > 0) {
-            if (!ItemStack.isSameItem(single, drone.currentItem)) {
+            if (!ItemStack.isSameItem(single, getDroneCurrentItem(drone))) {
                 return false;
             }
             drone.setAmmo(drone.getAmmo() + 1);
             return true;
         }
 
-        drone.currentItem = single.copyWithCount(1);
+        setDroneCurrentItem(drone, single.copyWithCount(1));
         drone.getEntityData().set(DroneEntity.DISPLAY_ENTITY, data.displayEntity());
         drone.setAmmo(1);
         drone.getEntityData().set(DroneEntity.IS_KAMIKAZE, data.isKamikaze);
@@ -510,7 +607,7 @@ public final class DroneSupport {
 
     public static void aiDropMunition(DroneEntity drone, Mob pilot) {
         if (!(drone.level() instanceof ServerLevel sl) || CustomData.DRONE_ATTACHMENT == null) return;
-        DroneAttachmentData data = CustomData.DRONE_ATTACHMENT.get(itemId(drone.currentItem));
+        DroneAttachmentData data = CustomData.DRONE_ATTACHMENT.get(itemId(getDroneCurrentItem(drone)));
         if (data == null || data.isKamikaze) return;
 
         Entity drop = EntityType.byString(data.dropEntity()).map(t -> t.create(sl)).orElse(null);
@@ -542,7 +639,7 @@ public final class DroneSupport {
             drone.getEntityData().set(DroneEntity.DISPLAY_ENTITY_TAG, new CompoundTag());
             drone.getEntityData().set(DroneEntity.MAX_AMMO, 1);
             drone.getEntityData().set(DroneEntity.IS_KAMIKAZE, false);
-            drone.currentItem = ItemStack.EMPTY;
+            setDroneCurrentItem(drone, ItemStack.EMPTY);
         }
     }
 
@@ -554,7 +651,7 @@ public final class DroneSupport {
         String attached = drone.getEntityData().get(DroneEntity.DISPLAY_ENTITY);
         if (attached.isEmpty()) return true;
 
-        DroneAttachmentData data = CustomData.DRONE_ATTACHMENT.get(itemId(drone.currentItem));
+        DroneAttachmentData data = CustomData.DRONE_ATTACHMENT.get(itemId(getDroneCurrentItem(drone)));
         if (data == null) return true;
 
         Entity bomb = EntityType.byString(attached).map(t -> t.create(sl)).orElse(null);
@@ -581,6 +678,9 @@ public final class DroneSupport {
             builder.attacker(attacker);
         }
         builder.explode();
+        if (pilot != null) {
+            releaseClaim(pilot);
+        }
         drone.discard();
         return true;
     }

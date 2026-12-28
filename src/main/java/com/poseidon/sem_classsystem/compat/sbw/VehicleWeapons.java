@@ -7,12 +7,20 @@ import com.atsuishio.superbwarfare.data.gun.GunProp;
 import com.atsuishio.superbwarfare.data.gun.ProjectileInfo;
 import com.atsuishio.superbwarfare.data.gun.SeekWeaponInfo;
 import com.atsuishio.superbwarfare.data.vehicle.subdata.SeatInfo;
+import com.atsuishio.superbwarfare.entity.projectile.MissileProjectile;
+import com.atsuishio.superbwarfare.entity.projectile.SwarmDroneEntity;
 import com.atsuishio.superbwarfare.entity.vehicle.DroneEntity;
+import com.atsuishio.superbwarfare.entity.vehicle.SodayoPickUpRocketEntity;
 import com.atsuishio.superbwarfare.entity.vehicle.base.ArtilleryEntity;
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
+import com.atsuishio.superbwarfare.init.ModSounds;
+import com.atsuishio.superbwarfare.item.projectile.MediumRocketItem;
+import com.atsuishio.superbwarfare.tools.OBB;
+import com.poseidon.sem_classsystem.item.ArtilleryRadioItem;
 import com.poseidon.sem_classsystem.world.DepotSavedData;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.FlyingMob;
 import net.minecraft.world.entity.LivingEntity;
@@ -22,10 +30,15 @@ import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
 import net.minecraft.world.entity.boss.wither.WitherBoss;
 import net.minecraft.world.entity.monster.Blaze;
 import net.minecraft.world.entity.monster.Vex;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.minecraftforge.items.IItemHandler;
+import net.minecraftforge.items.ItemHandlerHelper;
 
 import javax.annotation.Nullable;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -46,20 +59,35 @@ public final class VehicleWeapons {
     private VehicleWeapons() {}
 
     private static final class GunMapCache {
-        private int vehicleId = Integer.MIN_VALUE;
         private long gameTime = Long.MIN_VALUE;
-        private Map<String, GunData> map;
+        private final java.util.HashMap<Integer, Map<String, GunData>> byVehicle = new java.util.HashMap<>(16);
 
         Map<String, GunData> mapFor(VehicleEntity vehicle) {
-            int id = vehicle.getId();
             long time = vehicle.level().getGameTime();
-            if (map == null || id != vehicleId || time != gameTime) {
-                vehicleId = id;
+            if (time != gameTime) {
                 gameTime = time;
-                map = vehicle.getGunDataMap();
+                byVehicle.clear();
             }
-            return map;
+            return byVehicle.computeIfAbsent(vehicle.getId(), id -> vehicle.getGunDataMap());
         }
+
+        void clear() {
+            gameTime = Long.MIN_VALUE;
+            byVehicle.clear();
+        }
+    }
+
+    public static void clearThreadCaches() {
+        GUN_MAP.get().clear();
+        ARTY_STATS_CACHE.get().clear();
+    }
+
+    public static boolean isCriticalHull(VehicleEntity v) {
+        float hpFrac = v.getMaxHealth() > 0.0F ? v.getHealth() / v.getMaxHealth() : 1.0F;
+        if (hpFrac <= com.poseidon.sem_classsystem.config.ClassSystemConfig.sbwVehicleBailoutHpFrac()) {
+            return true;
+        }
+        return v.isOnFire() && hpFrac <= 0.35F;
     }
 
     @Nullable
@@ -108,13 +136,39 @@ public final class VehicleWeapons {
 
         if (projId.contains("missile") || projId.contains("tow") || projId.contains("javelin")
                 || projId.contains("igla") || projId.contains("kornet") || projId.contains("at3")
-                || key.contains("atgm") || key.contains("tow") || key.contains("missile")) {
+                || projId.contains("aster") || projId.contains("fim_92") || projId.contains("9m336")
+                || projId.contains("9m100") || projId.contains("sidewinder") || projId.contains("mica")
+                || projId.contains("meteor") || projId.contains("agm") || projId.contains("hellfire")
+                || projId.contains("kh_39") || projId.contains("kh39") || projId.contains("malyutka")
+                || projId.contains("wire_guide") || projId.contains("scalp")
+                || key.contains("atgm") || key.contains("tow") || key.contains("hellfire")
+                || key.contains("missile") || key.contains("stinger") || key.contains("mistral")
+                || key.contains("igla") || key.contains("sidewinder") || key.contains("scalp")) {
             return WEAPON_SPECIAL;
+        }
+
+        // Counter-drone / AA cannons that default to small_shell_gs (projId=superbwarfare:projectile)
+        // but carry AA shell consumers (e.g. Ultima Ratio Serval LAD ARX30) stay WEAPON_CANNON.
+        if (UltimaRatioCompat.isServalLad(vehicle) && key.contains("cannon")) {
+            return WEAPON_CANNON;
+        }
+
+        // Check standard kinetic bullet MGs BEFORE generic "cannon" key fallback
+        // (e.g. Littlebird minigun is named "Cannon" with projectile "superbwarfare:projectile",
+        //  Huey door guns are "M134Left"/"M60Right" with "@HeavyAmmo").
+        if (projId.equals("superbwarfare:projectile")
+                || MG_WORD.matcher(key).find() || key.contains("coax") || key.contains("machinegun")
+                || key.contains("hmg") || key.contains("minigun") || key.contains("m134")
+                || key.contains("m60") || key.contains("dshk") || key.contains("pkt")
+                || key.contains("kord") || key.contains("m240") || key.contains("m249")
+                || key.contains("pkm") || key.contains("fn_mag")) {
+            return WEAPON_MG;
         }
 
         if (key.contains("cannon") || key.contains("autocannon") || key.contains("main")
                 || projId.contains("cannon") || projId.contains("shell") || projId.contains("ap")
-                || projId.contains("he")) {
+                || projId.contains("he") || projId.contains("rocket") || projId.contains("bomb")
+                || projId.contains("mk_8")) {
             return WEAPON_CANNON;
         }
 
@@ -127,8 +181,7 @@ public final class VehicleWeapons {
         } catch (Throwable ignored) {
         }
         if (ammoClass == Ammo.RIFLE || ammoClass == Ammo.HANDGUN || ammoClass == Ammo.SHOTGUN
-                || MG_WORD.matcher(key).find() || key.contains("coax") || key.contains("machinegun")
-                || key.contains("hmg") || key.contains("minigun")) {
+                || ammoClass == Ammo.HEAVY) {
             return WEAPON_MG;
         }
         return WEAPON_CANNON;
@@ -145,12 +198,18 @@ public final class VehicleWeapons {
         if (seat == null || seat.weapons().isEmpty()) return UNCLASSIFIED;
 
         boolean isAir = isAirEntity(target);
+        boolean isIncomingMissile = target instanceof MissileProjectile && !(target instanceof SwarmDroneEntity);
         boolean targetArmored = isArmoredTarget(target);
         double distSq = vehicle.distanceToSqr(target);
+        double targetAlt = isAir ? heightAboveGround(target) : 0.0D;
 
         int desiredRole;
-        if (isAir) {
+        if (isIncomingMissile) {
             desiredRole = WEAPON_SPECIAL;
+        } else if (isAir) {
+            // Prefer SPAAG autocannon on close/low-altitude drones & helicopters; SAMs on high/distant aircraft.
+            desiredRole = (distSq < 42.0D * 42.0D && !isSamOnlyVehicle(vehicle))
+                    ? WEAPON_CANNON : WEAPON_SPECIAL;
         } else if (targetArmored) {
             desiredRole = WEAPON_SPECIAL;
         } else if (distSq <= 32.0D * 32.0D) {
@@ -169,6 +228,12 @@ public final class VehicleWeapons {
             if (isAir && role == WEAPON_SPECIAL && isGroundOnlyMissile(vehicle, seatIndex, i)) {
                 continue;
             }
+            if (role == WEAPON_SPECIAL && isAaMissileSlot(vehicle, seatIndex, i)) {
+                if (!isAir) continue; // Never waste SAM missiles on ground infantry/tanks
+                if (!isIncomingMissile && !meetsSamMinHeight(gunData(vehicle, seatIndex, i), targetAlt)) {
+                    continue;
+                }
+            }
             if (fallbackSlot < 0) {
                 fallbackSlot = i;
                 fallbackRole = role;
@@ -181,6 +246,7 @@ public final class VehicleWeapons {
             }
             if (bestSlot < 0
                     || (isAir && role == WEAPON_CANNON && bestRole == WEAPON_MG)
+                    || (isAir && role == WEAPON_SPECIAL && bestRole == WEAPON_MG)
                     || (targetArmored && role == WEAPON_CANNON && bestRole == WEAPON_MG)
                     || (!targetArmored && !isAir && role == WEAPON_CANNON && bestRole == WEAPON_SPECIAL)) {
                 bestSlot = i;
@@ -195,10 +261,13 @@ public final class VehicleWeapons {
         if (bestSlot >= 0 && vehicle.getSelectedWeapon(seatIndex) != bestSlot) {
             vehicle.changeWeapon(seatIndex, bestSlot, false);
         }
+        if (bestSlot >= 0 && isAir && bestRole == WEAPON_CANNON) {
+            selectAaShellIfAvailable(vehicle, gunData(vehicle, seatIndex, bestSlot));
+        }
         return bestRole;
     }
 
-    private static boolean hasAmmoForSlot(VehicleEntity vehicle, int seatIndex, int weaponIndex) {
+    public static boolean hasAmmoForSlot(VehicleEntity vehicle, int seatIndex, int weaponIndex) {
         GunData gun = gunData(vehicle, seatIndex, weaponIndex);
         if (gun == null) return false;
         try {
@@ -210,10 +279,6 @@ public final class VehicleWeapons {
         } catch (Throwable ignored) {
             return true;
         }
-    }
-
-    public static int selectArtilleryWeapon(VehicleEntity vehicle, int seatIndex) {
-        return selectArtilleryWeapon(vehicle, seatIndex, null, null, true);
     }
 
     public static int selectArtilleryWeapon(VehicleEntity vehicle, int seatIndex,
@@ -238,9 +303,14 @@ public final class VehicleWeapons {
             boolean hasAmmo = hasAmmoForSlot(vehicle, seatIndex, i);
             boolean coordGuided = findCoordGuidedAmmoIndex(gun) >= 0 || hasSetCoordTargetMethod(vehicle);
             if (coordGuided) {
-                bestSlot = i;
-                bestRole = role;
-                break;
+                int tier = hasAmmo ? 6 : 1;
+                if (bestSlot < 0 || tier > bestTier) {
+                    bestSlot = i;
+                    bestRole = role;
+                    bestTier = tier;
+                }
+                if (hasAmmo) break;
+                continue;
             }
             int tier = hasAmmo ? 1 : 0;
             double elevScore = -Double.MAX_VALUE;
@@ -296,14 +366,15 @@ public final class VehicleWeapons {
         };
     }
 
-    private static void selectShellTypeForMission(VehicleEntity vehicle, @Nullable GunData gun, int shellMode) {
+    private static void selectShellTypeForMission(VehicleEntity vehicle, @Nullable GunData gun,
+                                                  int shellMode, @Nullable Vec3 shootPos,
+                                                  @Nullable Vec3 shotPos, boolean preferHighArc) {
         if (gun == null) return;
         try {
             List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
             if (consumers == null || consumers.size() <= 1) return;
-            int want = shellMode == com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_AUTO
-                    ? com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_HE
-                    : shellMode;
+            boolean explicitShell = shellMode != com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_AUTO;
+            int want = explicitShell ? shellMode : com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_HE;
             int orig = gun.selectedAmmoType.get();
             net.minecraftforge.items.IItemHandler fcpHold = null;
             if (FcpCompat.hasHold(vehicle)) {
@@ -312,37 +383,74 @@ public final class VehicleWeapons {
                     fcpHold = new net.minecraftforge.items.wrapper.InvWrapper(hold);
                 }
             }
-            int targetIdx = -1;
+            boolean hasPitchBounds = vehicle.getTurretMaxPitch() > vehicle.getTurretMinPitch();
+            float minPitch = hasPitchBounds ? vehicle.getTurretMinPitch() : -89.0F;
+            float maxPitch = hasPitchBounds ? vehicle.getTurretMaxPitch() : 89.0F;
+
+            int bestIdx = -1;
+            int bestTier = -1;
+            double bestElevScore = -Double.MAX_VALUE;
+
             for (int i = 0; i < consumers.size(); i++) {
                 AmmoConsumer c = consumers.get(i);
                 String ammoStr = c != null && c.getAmmo() != null ? c.getAmmo() : "";
-                if (!matchesShellMode(ammoStr, want)) continue;
+                boolean matchesWant = matchesShellMode(ammoStr, want);
+                if (explicitShell && !matchesWant) continue;
+
                 boolean stocked = false;
-                if (i == orig && (gun.ammo.get() > 0 || gun.virtualAmmo.get() > 0)) {
-                    stocked = true;
-                } else {
-                    boolean switched = false;
-                    try {
-                        if (i != orig) {
-                            gun.selectedAmmoType.set(i);
-                            switched = true;
-                        }
+                double vel = 0.0D;
+                double grav = 0.05D;
+                boolean switched = false;
+                try {
+                    if (i != orig) {
+                        gun.selectedAmmoType.set(i);
+                        switched = true;
+                    }
+                    if (i == orig && (gun.ammo.get() > 0 || gun.virtualAmmo.get() > 0)) {
+                        stocked = true;
+                    } else {
                         stocked = gun.hasInfiniteBackupAmmo(vehicle)
                                 || gun.countBackupAmmo(vehicle) > 0
                                 || (fcpHold != null && gun.countBackupAmmo(fcpHold) > 0);
-                    } finally {
-                        if (switched) {
-                            gun.selectedAmmoType.set(orig);
+                    }
+                    Double v = gun.get(GunProp.VELOCITY);
+                    if (v != null && v > 0.0D) vel = v;
+                    Double g = gun.get(GunProp.GRAVITY);
+                    if (g != null && g > 0.0D) grav = g;
+                } finally {
+                    if (switched) {
+                        gun.selectedAmmoType.set(orig);
+                    }
+                }
+                if (!stocked) continue;
+
+                // Tier prioritizes: preferred shell match > reachable preferred arc > reachable any arc > stocked
+                int shellBonus = matchesWant ? 10 : 0;
+                int tier = shellBonus + 1;
+                double elevScore = -Double.MAX_VALUE;
+                if (shootPos != null && shotPos != null && vel > 0.0D) {
+                    Vec3 sol = VehicleMissileAim.computeArtilleryAimVector(
+                            vehicle, shootPos, shotPos, vel, grav, preferHighArc);
+                    if (sol != null && sol.lengthSqr() > 1.0E-8D) {
+                        double elevDeg = Math.toDegrees(Math.atan2(sol.y, Math.hypot(sol.x, sol.z)));
+                        boolean reachable = elevDeg >= minPitch - 0.25D && elevDeg <= maxPitch + 0.25D;
+                        boolean preferredArc = preferHighArc ? (elevDeg >= 45.0D) : (elevDeg < 45.0D);
+                        elevScore = preferHighArc ? elevDeg : -elevDeg;
+                        if (reachable && preferredArc) {
+                            tier = shellBonus + 5;
+                        } else if (reachable) {
+                            tier = shellBonus + 3;
                         }
                     }
                 }
-                if (stocked) {
-                    targetIdx = i;
-                    break;
+                if (bestIdx < 0 || tier > bestTier || (tier == bestTier && elevScore > bestElevScore)) {
+                    bestIdx = i;
+                    bestTier = tier;
+                    bestElevScore = elevScore;
                 }
             }
-            if (targetIdx >= 0 && targetIdx != orig) {
-                gun.changeAmmoConsumer(targetIdx, vehicle);
+            if (bestIdx >= 0 && bestIdx != orig) {
+                gun.changeAmmoConsumer(bestIdx, vehicle);
             }
         } catch (Throwable ignored) {
         }
@@ -364,6 +472,240 @@ public final class VehicleWeapons {
     }
 
     private static final String NBT_NEXT_ARTY_SHOT = "semcs_next_arty_shot";
+    private static final String NBT_NEXT_SAM_SHOT = "semcs_next_sam_shot";
+    private static final String NBT_NEXT_MG_SHOT = "semcs_next_mg_shot";
+    private static final String NBT_SODAYO_RELOAD_AT = "semcs_sodayo_reload_at";
+    private static final String NBT_TURRET_SETTLE_TICKS = "semcs_turret_settle";
+    private static final int ARTILLERY_BARREL_SETTLE_TICKS = 4;
+    private static final double AI_MG_FIRE_RATE_SCALE = 0.35D; // 65% fire-rate reduction for AI vehicle/heli MGs
+    private static final double MAX_ARTILLERY_RANGE = 5000.0D;
+
+    public static boolean isAaMissileSlot(VehicleEntity vehicle, int seatIndex, int weaponIndex) {
+        SeatInfo seat = vehicle.getSeat(seatIndex);
+        if (seat == null || weaponIndex < 0 || weaponIndex >= seat.weapons().size()) return false;
+        String key = seat.weapons().get(weaponIndex).toLowerCase(Locale.ROOT);
+        if (key.contains("stinger") || key.contains("mistral") || key.contains("igla")
+                || key.contains("sidewinder") || key.contains("fim") || key.contains("aamissile")
+                || key.equals("aam") || key.contains("aim9") || key.contains("aim_9")
+                || key.contains("aim120") || key.contains("aim_120") || key.contains("amraam")
+                || key.contains("mica") || key.contains("meteor") || key.contains("iris")
+                || key.contains("pl10") || key.contains("pl_10") || key.contains("pl12")
+                || key.contains("pl_12") || key.contains("pl15") || key.contains("pl_15")
+                || key.contains("r73") || key.contains("r_73") || key.contains("r77")
+                || key.contains("r_77") || key.contains("r27") || key.contains("r_27")
+                || key.contains("aa_missile") || key.contains("magic") || key.contains("sparrow")) {
+            return true;
+        }
+        GunData gun = gunData(vehicle, seatIndex, weaponIndex);
+        if (gun == null) return false;
+        try {
+            ProjectileInfo pi = gun.get(GunProp.PROJECTILE);
+            if (pi != null && pi.getId() != null) {
+                String pid = pi.getId().toString().toLowerCase(Locale.ROOT);
+                if (pid.contains("fim_92") || pid.contains("igla") || pid.contains("9m336")
+                        || pid.contains("9m100") || pid.contains("aster_30") || pid.contains("sidewinder")
+                        || pid.contains("mica") || pid.contains("meteor") || pid.contains("aim_9")
+                        || pid.contains("aim9") || pid.contains("aim_120") || pid.contains("amraam")
+                        || pid.contains("pl_10") || pid.contains("pl_12") || pid.contains("pl_15")
+                        || pid.contains("r_73") || pid.contains("r_77") || pid.contains("iris_t")
+                        || pid.contains("stinger") || pid.contains("mistral")) {
+                    return true;
+                }
+            }
+            List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
+            if (consumers != null) {
+                for (AmmoConsumer c : consumers) {
+                    if (c != null && c.getAmmo() != null
+                            && c.getAmmo().toLowerCase(Locale.ROOT).contains("anti_air_missile")) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    public static boolean isSamOnlyVehicle(VehicleEntity vehicle) {
+        if (UltimaRatioCompat.isVlsSam(vehicle)) return true;
+        int maxSeats = Math.max(1, vehicle.getMaxPassengers());
+        boolean hasAnyWeapon = false;
+        for (int s = 0; s < maxSeats; s++) {
+            SeatInfo seat = vehicle.getSeat(s);
+            if (seat == null || seat.weapons().isEmpty()) continue;
+            for (int w = 0; w < seat.weapons().size(); w++) {
+                int role = classifySlot(vehicle, s, w);
+                if (role == UNCLASSIFIED) continue;
+                hasAnyWeapon = true;
+                if (!isAaMissileSlot(vehicle, s, w)) {
+                    return false;
+                }
+            }
+        }
+        return hasAnyWeapon;
+    }
+
+    public static double computeAaEngageRange(VehicleEntity vehicle) {
+        double base = com.poseidon.sem_classsystem.config.ClassSystemConfig.sbwAaRange();
+        double bestSeek = 0.0D;
+        int maxSeats = Math.max(1, vehicle.getMaxPassengers());
+        for (int s = 0; s < maxSeats; s++) {
+            SeatInfo seat = vehicle.getSeat(s);
+            if (seat == null || seat.weapons().isEmpty()) continue;
+            for (int w = 0; w < seat.weapons().size(); w++) {
+                if (!isAaMissileSlot(vehicle, s, w)) continue;
+                GunData gun = gunData(vehicle, s, w);
+                if (gun == null) continue;
+                try {
+                    SeekWeaponInfo sw = gun.get(GunProp.SEEK_WEAPON_INFO);
+                    if (sw != null && sw.getSeekRange() > bestSeek) {
+                        bestSeek = sw.getSeekRange();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        if (bestSeek <= 0.0D) return base;
+        double cap = UltimaRatioCompat.isVlsSam(vehicle) ? 640.0D : 384.0D;
+        return Math.max(base, Math.min(cap, bestSeek));
+    }
+
+    public static double heightAboveGround(Entity entity) {
+        if (entity == null || entity.onGround()) return 0.0D;
+        BlockPos base = entity.blockPosition();
+        net.minecraft.world.level.Level lvl = entity.level();
+        int minY = lvl.getMinBuildHeight();
+        for (int dy = 1; dy <= 64; dy++) {
+            int y = base.getY() - dy;
+            if (y < minY) return dy;
+            if (!lvl.getBlockState(base.below(dy)).isAir()) {
+                return dy;
+            }
+        }
+        return 64.0D;
+    }
+
+    private static boolean meetsSamMinHeight(@Nullable GunData gun, double heightAboveGround) {
+        if (gun == null) return true;
+        try {
+            SeekWeaponInfo sw = gun.get(GunProp.SEEK_WEAPON_INFO);
+            if (sw != null) {
+                double minH = sw.getMinTargetHeight();
+                if (minH > 0.0D) {
+                    // Slight 2-block margin matches low-hovering helicopters engaging near threshold
+                    return heightAboveGround >= Math.max(4.0D, minH - 2.0D);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return true;
+    }
+
+    public static boolean canPitchReachTarget(VehicleEntity vehicle, int seatIndex, Vec3 targetPos) {
+        if (UltimaRatioCompat.isVlsSam(vehicle)) return true;
+        SeatInfo seat = vehicle.getSeat(seatIndex);
+        float minP = -89.0F;
+        float maxP = 89.0F;
+        if (seat != null && seat.getMaxPitch() > seat.getMinPitch()) {
+            minP = seat.getMinPitch();
+            maxP = seat.getMaxPitch();
+        } else if (vehicle.getTurretMaxPitch() > vehicle.getTurretMinPitch()) {
+            minP = vehicle.getTurretMinPitch();
+            maxP = vehicle.getTurretMaxPitch();
+        }
+        Vec3 from = vehicle.position().add(0.0D, vehicle.getBbHeight() * 0.75D, 0.0D);
+        Vec3 diff = targetPos.subtract(from);
+        double horiz = Math.hypot(diff.x, diff.z);
+        if (horiz < 1.0E-3D) return maxP >= 80.0F;
+        double elevDeg = Math.toDegrees(Math.atan2(diff.y, horiz));
+        return elevDeg >= (minP - 2.0D) && elevDeg <= (maxP + 2.0D);
+    }
+
+    private static void selectAaShellIfAvailable(VehicleEntity vehicle, @Nullable GunData gun) {
+        if (gun == null) return;
+        try {
+            List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
+            if (consumers == null || consumers.size() <= 1) return;
+            int orig = gun.selectedAmmoType.get();
+            AmmoConsumer cur = orig >= 0 && orig < consumers.size() ? consumers.get(orig) : null;
+            if (cur != null && cur.getAmmo() != null
+                    && cur.getAmmo().toLowerCase(Locale.ROOT).contains("shell_aa")) {
+                return;
+            }
+            for (int i = 0; i < consumers.size(); i++) {
+                AmmoConsumer c = consumers.get(i);
+                if (c == null || c.getAmmo() == null) continue;
+                if (!c.getAmmo().toLowerCase(Locale.ROOT).contains("shell_aa")) continue;
+                boolean stocked;
+                if (i == orig) {
+                    stocked = true;
+                } else {
+                    gun.selectedAmmoType.set(i);
+                    try {
+                        stocked = gun.hasInfiniteBackupAmmo(vehicle)
+                                || gun.countBackupAmmo(vehicle) > 0;
+                    } finally {
+                        gun.selectedAmmoType.set(orig);
+                    }
+                }
+                if (stocked) {
+                    gun.changeAmmoConsumer(i, vehicle);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static boolean hasCoordTargetSupport(VehicleEntity vehicle) {
+        return hasSetCoordTargetMethod(vehicle);
+    }
+
+    // Throttles AI-controlled vehicle/helicopter machine guns by 65% (35% effective RPM).
+    // Tank cannons, autocannons, artillery, rockets, missiles, and human players are never throttled.
+    public static boolean shouldThrottleAiMgShot(VehicleEntity vehicle, @Nullable LivingEntity shooter,
+                                                 @Nullable String weaponName) {
+        if (!(shooter instanceof Mob mob) || !UnitCrewAdapter.isCrewCapable(mob)) return false;
+        // Fixed-wing aircraft have short 1-2s strafing windows: keep aircraft nose guns at full RPM
+        if (HullClassifier.isAirplaneHull(vehicle)) return false;
+        int seat = vehicle.getSeatIndex(mob);
+        if (seat < 0) return false;
+        SeatInfo info = vehicle.getSeat(seat);
+        if (info == null || info.weapons().isEmpty()) return false;
+
+        int weaponIdx = -1;
+        if (weaponName != null && !weaponName.isEmpty()) {
+            for (int i = 0; i < info.weapons().size(); i++) {
+                if (weaponName.equals(info.weapons().get(i))) {
+                    weaponIdx = i;
+                    break;
+                }
+            }
+        } else {
+            weaponIdx = Math.max(0, vehicle.getSelectedWeapon(seat));
+        }
+        if (weaponIdx < 0 || weaponIdx >= info.weapons().size()) return false;
+        if (classifySlot(vehicle, seat, weaponIdx) != WEAPON_MG) return false;
+
+        GunData gun = gunData(vehicle, seat, weaponIdx);
+        double rpm = 600.0D;
+        if (gun != null) {
+            try {
+                Integer r = gun.get(GunProp.RPM);
+                if (r != null && r > 0) rpm = r.doubleValue();
+            } catch (Throwable ignored) {
+            }
+        }
+        double baseTicks = 1200.0D / Math.max(60.0D, rpm);
+        long nerfedInterval = Math.max(3L, Math.round(baseTicks / AI_MG_FIRE_RATE_SCALE));
+        long now = vehicle.level().getGameTime();
+        long nextAllowed = UnitCrewAdapter.data(mob).getLong(NBT_NEXT_MG_SHOT);
+        if (now < nextAllowed) {
+            return true;
+        }
+        UnitCrewAdapter.data(mob).putLong(NBT_NEXT_MG_SHOT, now + nerfedInterval);
+        return false;
+    }
 
     private static volatile java.lang.reflect.Method mInputBlockPos;
     private static volatile boolean inputBlockPosChecked = false;
@@ -425,15 +767,18 @@ public final class VehicleWeapons {
             if (consumers != null && consumers.size() > 1) {
                 int orig = gun.selectedAmmoType.get();
                 int found = -1;
-                for (int i = 0; i < consumers.size(); i++) {
-                    if (i == orig) continue;
-                    gun.selectedAmmoType.set(i);
-                    if (isInputBlockPos(gun.get(GunProp.SEEK_WEAPON_INFO))) {
-                        found = i;
-                        break;
+                try {
+                    for (int i = 0; i < consumers.size(); i++) {
+                        if (i == orig) continue;
+                        gun.selectedAmmoType.set(i);
+                        if (isInputBlockPos(gun.get(GunProp.SEEK_WEAPON_INFO))) {
+                            found = i;
+                            break;
+                        }
                     }
+                } finally {
+                    gun.selectedAmmoType.set(orig);
                 }
-                gun.selectedAmmoType.set(orig);
                 return found;
             }
         } catch (Throwable ignored) {
@@ -537,19 +882,33 @@ public final class VehicleWeapons {
     public static boolean tryAiFireArtillery(VehicleEntity vehicle, Mob crew, Vec3 launchDir,
                                              Vec3 targetPos, @Nullable java.util.UUID targetId,
                                              double coneDeg, double maxPitchErrDeg) {
-        if (!vehicle.canShoot(crew)) return false;
-        Vec3 actual = vehicle.getShootVec(crew, 1.0F);
+        if (launchDir.lengthSqr() < 1.0E-6D) return false;
+        // Always check the physical turret/launcher barrel vector FIRST on rotating turrets so
+        // Passenger-look weapons never fire sideways before the visual turret finishes slewing.
+        boolean rotatingTurret = vehicle.hasTurret()
+                && (vehicle.getTurretTurnYSpeed() > 0.01F || vehicle.getTurretTurnXSpeed() > 0.01F);
+        Vec3 actual = rotatingTurret ? vehicle.getBarrelVector(1.0F) : vehicle.getShootVec(crew, 1.0F);
         if (actual == null || actual.lengthSqr() < 1.0E-6D) {
-            actual = vehicle.getBarrelVector(1.0F);
+            actual = rotatingTurret ? vehicle.getShootVec(crew, 1.0F) : vehicle.getBarrelVector(1.0F);
         }
-        if (launchDir.lengthSqr() < 1.0E-6D || actual.lengthSqr() < 1.0E-6D) return false;
+        if (actual == null || actual.lengthSqr() < 1.0E-6D) return false;
         Vec3 actualNorm = actual.normalize();
         Vec3 launchNorm = launchDir.normalize();
         double cos3d = actualNorm.dot(launchNorm);
-        if (cos3d < Math.cos(Math.toRadians(coneDeg))) return false;
         double actualPitch = Math.toDegrees(Math.atan2(actualNorm.y, Math.hypot(actualNorm.x, actualNorm.z)));
         double launchPitch = Math.toDegrees(Math.atan2(launchNorm.y, Math.hypot(launchNorm.x, launchNorm.z)));
-        if (Math.abs(actualPitch - launchPitch) > maxPitchErrDeg) return false;
+        boolean aligned = cos3d >= Math.cos(Math.toRadians(coneDeg))
+                && Math.abs(actualPitch - launchPitch) <= maxPitchErrDeg;
+        if (!aligned) {
+            UnitCrewAdapter.data(crew).putInt(NBT_TURRET_SETTLE_TICKS, 0);
+            return false;
+        }
+        int settled = UnitCrewAdapter.data(crew).getInt(NBT_TURRET_SETTLE_TICKS) + 1;
+        UnitCrewAdapter.data(crew).putInt(NBT_TURRET_SETTLE_TICKS, Math.min(20, settled));
+        if (rotatingTurret && settled < ARTILLERY_BARREL_SETTLE_TICKS) {
+            return false;
+        }
+        if (!vehicle.canShoot(crew)) return false;
         vehicle.vehicleShoot(crew, targetId, targetPos);
         return true;
     }
@@ -558,9 +917,12 @@ public final class VehicleWeapons {
     public static boolean aimAndFireArtilleryMission(VehicleEntity vehicle, Mob crew, Vec3 missionPos) {
         int seat = vehicle.getSeatIndex(crew);
         if (seat < 0) return false;
+        if (vehicle instanceof SodayoPickUpRocketEntity sodayo) {
+            return aimAndFireSodayoMission(sodayo, crew, seat, missionPos);
+        }
         int turretCtrl = vehicle.getTurretControllerIndex();
         if (turretCtrl >= 0 && turretCtrl < vehicle.getMaxPassengers()
-                && seat != turretCtrl && isSeatOccupied(vehicle, turretCtrl)) {
+                && seat != turretCtrl && seatHasWeapon(vehicle, turretCtrl) && isSeatOccupied(vehicle, turretCtrl)) {
             return false;
         }
         if (!controlsVehicleWeapon(crew)) return false;
@@ -596,18 +958,25 @@ public final class VehicleWeapons {
                 Vec3 layDir = new Vec3(horiz.x, Math.tan(Math.toRadians(20.0D)) * hLen, horiz.z).normalize();
                 Vec3 lookPt = vehicle.position().add(layDir.scale(64.0D));
                 crew.getLookControl().setLookAt(lookPt.x, lookPt.y, lookPt.z, 60.0F, 60.0F);
-                if (now < nextShotTick || !vehicle.canShoot(crew)) return false;
                 Vec3 barrel = vehicle.getBarrelVector(1.0F);
                 if (barrel.lengthSqr() < 1.0E-6D) return false;
                 double cos = barrel.normalize().dot(layDir);
-                if (cos >= Math.cos(Math.toRadians(2.2D))) {
-                    vehicle.vehicleShoot(crew, (java.util.UUID) null, shotPos);
-                    UnitCrewAdapter.data(crew).putLong(NBT_NEXT_ARTY_SHOT, now + 60L);
-                    MortarSupport.clearVehicleCachedShotTargets(crew);
-                    MortarSupport.consumeFireMissionRound(crew);
-                    return true;
+                if (cos < Math.cos(Math.toRadians(2.2D))) {
+                    UnitCrewAdapter.data(crew).putInt(NBT_TURRET_SETTLE_TICKS, 0);
+                    return false;
                 }
-                return false;
+                int settled = UnitCrewAdapter.data(crew).getInt(NBT_TURRET_SETTLE_TICKS) + 1;
+                UnitCrewAdapter.data(crew).putInt(NBT_TURRET_SETTLE_TICKS, Math.min(20, settled));
+                if (settled < ARTILLERY_BARREL_SETTLE_TICKS) return false;
+                if (now < nextShotTick || !vehicle.canShoot(crew)) return false;
+                vehicle.vehicleShoot(crew, (java.util.UUID) null, shotPos);
+                UnitCrewAdapter.data(crew).putLong(NBT_NEXT_ARTY_SHOT, now + 60L);
+                MortarSupport.clearVehicleCachedShotTargets(crew);
+                MortarSupport.consumeFireMissionRound(crew);
+                if (vehicle.level() instanceof ServerLevel sl) {
+                    ArtillerySupportTracker.onArtilleryFired(sl, vehicle, crew);
+                }
+                return true;
             }
 
             // Fixed VLS (Hades) or rotating coordinate launcher without HimarsEntity lay logic
@@ -626,6 +995,9 @@ public final class VehicleWeapons {
                     UnitCrewAdapter.data(crew).putLong(NBT_NEXT_ARTY_SHOT, now + Math.max(24L, delay + 14L));
                     MortarSupport.clearVehicleCachedShotTargets(crew);
                     MortarSupport.consumeFireMissionRound(crew);
+                    if (vehicle.level() instanceof ServerLevel sl) {
+                        ArtillerySupportTracker.onArtilleryFired(sl, vehicle, crew);
+                    }
                     return true;
                 }
                 return false;
@@ -638,12 +1010,26 @@ public final class VehicleWeapons {
             UnitCrewAdapter.data(crew).putLong(NBT_NEXT_ARTY_SHOT, now + Math.max(24L, delay + 14L));
             MortarSupport.clearVehicleCachedShotTargets(crew);
             MortarSupport.consumeFireMissionRound(crew);
+            if (vehicle.level() instanceof ServerLevel sl) {
+                ArtillerySupportTracker.onArtilleryFired(sl, vehicle, crew);
+            }
             return true;
         }
 
         // Path 2: Ballistic indirect artillery (PLZ-05, Caesar, Thunder Dart, Ural Grad, M109, Msta, 2S31, Mortar vehicles)
-        selectShellTypeForMission(vehicle, gun, shellMode);
+        if (UltimaRatioCompat.isCaesar(vehicle)) {
+            if (needsHullFacingForArtillery(vehicle, shotPos)) {
+                return false;
+            }
+            if (!UltimaRatioCompat.isCaesarStabilized(vehicle)) {
+                if (vehicle.getDeltaMovement().horizontalDistanceSqr() < 0.01D) {
+                    UltimaRatioCompat.ensureCaesarStabilized(vehicle);
+                }
+                return false;
+            }
+        }
         Vec3 shootPos = vehicle.getShootPos(crew, 1.0F);
+        selectShellTypeForMission(vehicle, gun, shellMode, shootPos, shotPos, preferHighArc);
         double vel = vehicle.getProjectileVelocity(crew);
         double grav = vehicle.getProjectileGravity(crew);
         if (gun != null) {
@@ -655,28 +1041,697 @@ public final class VehicleWeapons {
         }
         if (grav <= 0.0D) grav = 0.05D;
         Vec3 launch = VehicleMissileAim.computeArtilleryAimVector(vehicle, shootPos, shotPos, vel, grav, preferHighArc);
+        if (launch == null && !shotPos.equals(baseMission)) {
+            MortarSupport.clearVehicleCachedShotTargets(crew);
+            shotPos = baseMission;
+            launch = VehicleMissileAim.computeArtilleryAimVector(vehicle, shootPos, shotPos, vel, grav, preferHighArc);
+        }
         if (launch == null) return false;
 
         if (vehicle instanceof ArtilleryEntity arty) {
             arty.setLockTurret(false);
             arty.setTargetPos(BlockPos.containing(shotPos));
+            arty.setShootVec(launch.normalize().toVector3f());
         }
         vehicle.turretAutoAimFromVector(launch);
-        Vec3 lookPt = shootPos.add(launch.normalize().scale(64.0D));
+        Vec3 launchNorm = launch.normalize();
+        Vec3 barrelNow = vehicle.getBarrelVector(1.0F);
+        Vec3 visualDir = (barrelNow != null && barrelNow.lengthSqr() > 1.0E-6D) ? barrelNow.normalize() : launchNorm;
+        Vec3 lookPt = shootPos.add(visualDir.scale(64.0D));
         crew.getLookControl().setLookAt(lookPt.x, lookPt.y, lookPt.z, 60.0F, 60.0F);
+        // Keep crew head aligned with actual barrel direction so Passenger-direction weapons never shoot
+        // sideways ahead of the rotating turret.
+        float crewYaw = (float) (net.minecraft.util.Mth.atan2(visualDir.z, visualDir.x) * net.minecraft.util.Mth.RAD_TO_DEG) - 90.0F;
+        float crewPitch = (float) -(net.minecraft.util.Mth.atan2(visualDir.y, Math.hypot(visualDir.x, visualDir.z)) * net.minecraft.util.Mth.RAD_TO_DEG);
+        crew.setYRot(crewYaw);
+        crew.setYHeadRot(crewYaw);
+        crew.setXRot(crewPitch);
 
-        if (now < nextShotTick) return false;
-        // Tight 1.5 deg 3D / 1.0 deg pitch cone ensures slow launchers finish elevating to the exact arc
+        if (now < nextShotTick) {
+            // Still track barrel settle during inter-shot cooldown so follow-up salvo rounds don't stall
+            Vec3 bNorm = visualDir;
+            double bp = Math.toDegrees(Math.atan2(bNorm.y, Math.hypot(bNorm.x, bNorm.z)));
+            double lp = Math.toDegrees(Math.atan2(launchNorm.y, Math.hypot(launchNorm.x, launchNorm.z)));
+            if (bNorm.dot(launchNorm) < Math.cos(Math.toRadians(1.5D)) || Math.abs(bp - lp) > 1.0D) {
+                UnitCrewAdapter.data(crew).putInt(NBT_TURRET_SETTLE_TICKS, 0);
+            }
+            return false;
+        }
+        // Tight 1.5 deg 3D / 1.0 deg pitch cone + 4-tick settle guarantees visible turret has finished slewing
         if (tryAiFireArtillery(vehicle, crew, launch, shotPos, null, 1.5D, 1.0D)) {
             int delay = readShootDelayTicks(gun);
-            if (delay > 0) {
-                UnitCrewAdapter.data(crew).putLong(NBT_NEXT_ARTY_SHOT, now + delay + 2L);
+            long mlrsInterval = HullClassifier.isMlrs(vehicle) ? 20L : 0L;
+            long wait = Math.max(mlrsInterval, delay > 0 ? (delay + 2L) : 0L);
+            if (wait > 0L) {
+                UnitCrewAdapter.data(crew).putLong(NBT_NEXT_ARTY_SHOT, now + wait);
             }
             MortarSupport.clearVehicleCachedShotTargets(crew);
             MortarSupport.consumeFireMissionRound(crew);
+            if (vehicle.level() instanceof ServerLevel sl) {
+                ArtillerySupportTracker.onArtilleryFired(sl, vehicle, crew);
+            }
             return true;
         }
         return false;
+    }
+
+    private static volatile boolean decoyApiResolved = false;
+    private static volatile Method mGetDecoyReady;
+    private static volatile Method mGetDecoyCount;
+    private static volatile boolean sodayoBarrelResolved = false;
+    private static volatile Method mGetBarrelObbs;
+    private static volatile Field fSodayoBarrel;
+    private static volatile boolean missileLostResolved = false;
+    private static volatile Method mIsLostTarget;
+    private static volatile Field fLostTarget;
+    private static volatile Field fDistracted;
+    private static volatile boolean sodayoCooldownResolved = false;
+    private static volatile Method mSodayoGetCooldown;
+    private static volatile Method mSodayoSetCooldown;
+    private static volatile Field fSodayoCooldown;
+
+    private static boolean isMissileDefeated(MissileProjectile m) {
+        if (!missileLostResolved) {
+            synchronized (VehicleWeapons.class) {
+                if (!missileLostResolved) {
+                    try {
+                        mIsLostTarget = MissileProjectile.class.getMethod("isLostTarget");
+                    } catch (NoSuchMethodException ignored) {
+                        try {
+                            fLostTarget = MissileProjectile.class.getField("lostTarget");
+                        } catch (NoSuchFieldException ignored2) {
+                        }
+                    }
+                    try {
+                        fDistracted = MissileProjectile.class.getField("distracted");
+                    } catch (NoSuchFieldException ignored) {
+                    }
+                    missileLostResolved = true;
+                }
+            }
+        }
+        try {
+            if (fDistracted != null && fDistracted.getBoolean(m)) return true;
+            if (mIsLostTarget != null && Boolean.TRUE.equals(mIsLostTarget.invoke(m))) return true;
+            if (fLostTarget != null && fLostTarget.getBoolean(m)) return true;
+        } catch (ReflectiveOperationException ignored) {
+        }
+        return false;
+    }
+
+    private static void resolveSodayoCooldownApi() {
+        if (sodayoCooldownResolved) return;
+        synchronized (VehicleWeapons.class) {
+            if (sodayoCooldownResolved) return;
+            try {
+                mSodayoGetCooldown = SodayoPickUpRocketEntity.class.getMethod("getCooldown");
+                mSodayoSetCooldown = SodayoPickUpRocketEntity.class.getMethod("setCooldown", int.class);
+            } catch (NoSuchMethodException ignored) {
+                try {
+                    fSodayoCooldown = SodayoPickUpRocketEntity.class.getField("cooldown");
+                } catch (NoSuchFieldException ignored2) {
+                }
+            }
+            sodayoCooldownResolved = true;
+        }
+    }
+
+    private static int getSodayoCooldown(SodayoPickUpRocketEntity sodayo) {
+        resolveSodayoCooldownApi();
+        try {
+            if (mSodayoGetCooldown != null) return ((Number) mSodayoGetCooldown.invoke(sodayo)).intValue();
+            if (fSodayoCooldown != null) return fSodayoCooldown.getInt(sodayo);
+        } catch (ReflectiveOperationException ignored) {
+        }
+        return 0;
+    }
+
+    private static void setSodayoCooldown(SodayoPickUpRocketEntity sodayo, int value) {
+        resolveSodayoCooldownApi();
+        try {
+            if (mSodayoSetCooldown != null) {
+                mSodayoSetCooldown.invoke(sodayo, value);
+            } else if (fSodayoCooldown != null) {
+                fSodayoCooldown.setInt(sodayo, value);
+            }
+        } catch (ReflectiveOperationException ignored) {
+        }
+    }
+
+    private static void resolveDecoyApi() {
+        if (decoyApiResolved) return;
+        synchronized (VehicleWeapons.class) {
+            if (decoyApiResolved) return;
+            try {
+                mGetDecoyReady = VehicleEntity.class.getMethod("getDecoyReady");
+            } catch (NoSuchMethodException ignored) {
+                try {
+                    mGetDecoyCount = VehicleEntity.class.getMethod("getDecoyCount");
+                } catch (NoSuchMethodException ignored2) {
+                }
+            }
+            decoyApiResolved = true;
+        }
+    }
+
+    public static boolean tryReleaseDecoy(VehicleEntity vehicle) {
+        if (!vehicle.hasDecoy()) return false;
+        resolveDecoyApi();
+        try {
+            if (mGetDecoyReady != null) {
+                if (!Boolean.TRUE.equals(mGetDecoyReady.invoke(vehicle))) return false;
+                // SBW VehicleWeaponUtils.releaseDecoy checks decoyInputDown() BEFORE spawning flares!
+                vehicle.setDecoyInputDown(true);
+                try {
+                    vehicle.releaseDecoy();
+                } finally {
+                    vehicle.setDecoyInputDown(false);
+                }
+                return true;
+            }
+            if (mGetDecoyCount != null) {
+                if (((Number) mGetDecoyCount.invoke(vehicle)).intValue() <= 0) return false;
+                vehicle.setDecoyInputDown(true);
+                try {
+                    vehicle.releaseDecoy();
+                } finally {
+                    vehicle.setDecoyInputDown(false);
+                }
+                return true;
+            }
+        } catch (ReflectiveOperationException ignored) {
+        }
+        return false;
+    }
+
+    public record IncomingMissileThreat(
+            MissileProjectile missile,
+            Vec3 missilePos,
+            double distance,
+            double ttiTicks,
+            boolean inFlareWindow,
+            boolean critical
+    ) {}
+
+    // Finds the most urgent active hostile homing missile tracking this aircraft or its crew.
+    // Ignores already-distracted or lost-target missiles so pilots stop evading defeated missiles.
+    @Nullable
+    public static IncomingMissileThreat findNearestIncomingMissile(VehicleEntity aircraft, Mob pilot) {
+        if (aircraft.onGround()) return null;
+        String vehUuid = aircraft.getStringUUID();
+        AABB scanBox = aircraft.getBoundingBox().inflate(260.0D, 190.0D, 260.0D);
+        List<MissileProjectile> missiles = aircraft.level().getEntitiesOfClass(
+                MissileProjectile.class, scanBox,
+                m -> m.isAlive() && !m.isRemoved() && !isMissileDefeated(m) && !(m instanceof SwarmDroneEntity));
+        Vec3 airPos = aircraft.getBoundingBox().getCenter();
+        Vec3 airVel = aircraft.getDeltaMovement();
+        IncomingMissileThreat mostUrgent = null;
+        for (MissileProjectile m : missiles) {
+            if (SbwAllyCompat.isFriendlyForSbw(pilot, m)) continue;
+            String tgt = m.getTargetUUID();
+            if (tgt == null || tgt.isEmpty() || "none".equalsIgnoreCase(tgt)) continue;
+            boolean tracksUs = vehUuid.equals(tgt);
+            if (!tracksUs) {
+                for (Entity p : aircraft.getPassengers()) {
+                    if (p.getStringUUID().equals(tgt)) {
+                        tracksUs = true;
+                        break;
+                    }
+                }
+            }
+            if (!tracksUs) continue;
+
+            Vec3 mPos = m.position();
+            Vec3 toAir = airPos.subtract(mPos);
+            double dist = toAir.length();
+            if (dist < 0.5D) dist = 0.5D;
+            Vec3 toAirDir = toAir.scale(1.0D / dist);
+            Vec3 relVel = m.getDeltaMovement().subtract(airVel);
+            double closing = Math.max(0.5D, relVel.dot(toAirDir));
+            // If missile is flying well past us already (>35m and opening fast), skip
+            if (relVel.dot(toAirDir) < -0.45D && dist > 35.0D) continue;
+            double tti = dist / closing;
+            // Optimal flare window: SBW missiles scan decoys within 32 blocks ahead while flare stream lasts 54 ticks
+            boolean inFlareWindow = dist <= 96.0D || tti <= 42.0D;
+            boolean critical = dist <= 62.0D || tti <= 26.0D;
+            if (mostUrgent == null || tti < mostUrgent.ttiTicks()) {
+                mostUrgent = new IncomingMissileThreat(m, mPos, dist, tti, inFlareWindow, critical);
+            }
+        }
+        return mostUrgent;
+    }
+
+    // Returns true when an active lock-on warning is present or a hostile homing missile is inbound.
+    public static boolean hasIncomingMissileThreat(VehicleEntity aircraft, Mob pilot) {
+        if (aircraft.onGround() || !aircraft.hasDecoy()) return false;
+        if (findNearestIncomingMissile(aircraft, pilot) != null) return true;
+        return VehicleCrewCoordinator.hasActiveLockWarning(aircraft);
+    }
+
+    public static boolean hasAirToAirCapability(VehicleEntity plane) {
+        if (isTom6(plane)) return false;
+        SeatInfo seat0 = plane.getSeat(0);
+        if (seat0 == null || seat0.weapons().isEmpty()) return false;
+        for (int i = 0; i < seat0.weapons().size(); i++) {
+            if (isLaserSlot(plane, 0, i) || isBombSlot(plane, 0, i)
+                    || isScalpSlot(plane, 0, i) || isHarmSlot(plane, 0, i)) {
+                continue;
+            }
+            int role = classifySlot(plane, 0, i);
+            if (role == UNCLASSIFIED || !hasAmmoForSlot(plane, 0, i)) continue;
+            if (isAaMissileSlot(plane, 0, i) || role == WEAPON_CANNON || role == WEAPON_MG) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean planeHasAamAmmo(VehicleEntity plane, int seat) {
+        SeatInfo info = plane.getSeat(seat);
+        if (info == null || info.weapons().isEmpty()) return false;
+        for (int i = 0; i < info.weapons().size(); i++) {
+            if (isAaMissileSlot(plane, seat, i) && hasAmmoForSlot(plane, seat, i)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean planeHasHarmAmmo(VehicleEntity plane, int seat) {
+        SeatInfo info = plane.getSeat(seat);
+        if (info == null || info.weapons().isEmpty()) return false;
+        for (int i = 0; i < info.weapons().size(); i++) {
+            if (isHarmSlot(plane, seat, i) && hasAmmoForSlot(plane, seat, i)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Returns true when an aircraft has ZERO remaining munitions across all pilot weapons (Winchester).
+    public static boolean isAircraftWinchester(VehicleEntity plane) {
+        if (isTom6(plane)) {
+            return !tom6HasMelon(plane);
+        }
+        SeatInfo seat0 = plane.getSeat(0);
+        if (seat0 == null || seat0.weapons().isEmpty()) return false;
+        boolean hasWeaponSlot = false;
+        for (int i = 0; i < seat0.weapons().size(); i++) {
+            if (isLaserSlot(plane, 0, i)) continue;
+            if (classifySlot(plane, 0, i) == UNCLASSIFIED) continue;
+            hasWeaponSlot = true;
+            if (hasAmmoForSlot(plane, 0, i)) {
+                return false;
+            }
+        }
+        return hasWeaponSlot;
+    }
+
+    // Friendly-fire danger-close veto for aircraft/helicopter explosive strikes (bombs, rockets, missiles).
+    // Allows hitting an explicitly commanded target even if allied (via TurretAllyCompat.isExplicitAttackTarget).
+    public static boolean isAirStrikeDangerClose(VehicleEntity aircraft, Mob pilot,
+                                                 Vec3 impactPos, double radius) {
+        if (radius <= 0.5D) return false;
+        double rSq = radius * radius;
+        AABB box = new AABB(
+                impactPos.x - radius, impactPos.y - Math.min(10.0D, radius), impactPos.z - radius,
+                impactPos.x + radius, impactPos.y + Math.min(12.0D, radius), impactPos.z + radius);
+        for (LivingEntity e : aircraft.level().getEntitiesOfClass(LivingEntity.class, box)) {
+            if (!e.isAlive() || e == pilot || e.getVehicle() == aircraft) continue;
+            if (!UnitCrewAdapter.isAllied(pilot, e)) continue;
+            if (com.poseidon.sem_classsystem.compat.TurretAllyCompat.isExplicitAttackTarget(pilot, e)) continue;
+            if (e.position().distanceToSqr(impactPos) <= rSq) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Reactive smoke trigger for ground vehicles (tanks / IFVs): true on missile lock warning or inbound ATGM/missile.
+    public static boolean hasIncomingGroundMissileThreat(VehicleEntity groundVeh, Mob crew) {
+        if (VehicleCrewCoordinator.hasActiveLockWarning(groundVeh)) {
+            return true;
+        }
+        String vehUuid = groundVeh.getStringUUID();
+        AABB box = groundVeh.getBoundingBox().inflate(150.0D, 90.0D, 150.0D);
+        for (MissileProjectile m : groundVeh.level().getEntitiesOfClass(
+                MissileProjectile.class, box,
+                mp -> mp.isAlive() && !mp.isRemoved() && !isMissileDefeated(mp) && !(mp instanceof SwarmDroneEntity))) {
+            if (SbwAllyCompat.isFriendlyForSbw(crew, m)) continue;
+            String tgt = m.getTargetUUID();
+            if (tgt != null && !tgt.isEmpty() && !"none".equalsIgnoreCase(tgt)) {
+                if (vehUuid.equals(tgt)) return true;
+                for (Entity p : groundVeh.getPassengers()) {
+                    if (p.getStringUUID().equals(tgt)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    public static int computeRadioCapabilities(VehicleEntity vehicle) {
+        int caps = 0;
+        if (HullClassifier.isAirplaneHull(vehicle)) {
+            HullClassifier.Role role = HullClassifier.roleOf(vehicle);
+            if (role == HullClassifier.Role.PLANE_TRANSPORT) {
+                return 0;
+            }
+            if (role == HullClassifier.Role.PLANE_GUNSHIP) {
+                return com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_PATTERN
+                        | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SALVO;
+            }
+            caps |= com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SALVO;
+            if (isTom6(vehicle)) {
+                caps |= com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_AIR_BOMB;
+                return caps;
+            }
+            SeatInfo seat0 = vehicle.getSeat(0);
+            if (seat0 != null) {
+                for (int i = 0; i < seat0.weapons().size(); i++) {
+                    if (isLaserSlot(vehicle, 0, i)) continue;
+                    int cls = classifySlot(vehicle, 0, i);
+                    if (cls == UNCLASSIFIED) continue;
+                    if (isBombSlot(vehicle, 0, i)) {
+                        caps |= com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_AIR_BOMB;
+                    } else if (isRocketSlot(vehicle, 0, i)) {
+                        caps |= com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_AIR_ROCKET;
+                    } else if (isScalpSlot(vehicle, 0, i) || isHarmSlot(vehicle, 0, i)
+                            || (cls == WEAPON_SPECIAL && !isAaMissileSlot(vehicle, 0, i))) {
+                        caps |= com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_AIR_MISSILE;
+                    } else if (cls == WEAPON_CANNON || cls == WEAPON_MG) {
+                        caps |= com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_AIR_GUN;
+                    }
+                }
+            }
+            return caps;
+        }
+        if (vehicle instanceof SodayoPickUpRocketEntity) {
+            return com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SHELL_HE
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SHELL_AP
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SHELL_CM
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_ARC
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_PATTERN
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SALVO;
+        }
+        if (HullClassifier.roleOf(vehicle) == HullClassifier.Role.ARTILLERY) {
+            caps = com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_ARC
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_PATTERN
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SALVO;
+            int seat = resolvePrimaryArtillerySeat(vehicle);
+            SeatInfo info = seat >= 0 ? vehicle.getSeat(seat) : null;
+            if (info != null) {
+                for (int w = 0; w < info.weapons().size(); w++) {
+                    int role = classifySlot(vehicle, seat, w);
+                    if (role == UNCLASSIFIED || role == WEAPON_MG) continue;
+                    GunData gun = gunData(vehicle, seat, w);
+                    if (gun == null) continue;
+                    try {
+                        List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
+                        if (consumers != null && consumers.size() > 1) {
+                            for (AmmoConsumer c : consumers) {
+                                String s = String.valueOf(c).toLowerCase(Locale.ROOT);
+                                if (s.contains("he")) caps |= com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SHELL_HE;
+                                if (s.contains("ap")) caps |= com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SHELL_AP;
+                                if (s.contains("cm") || s.contains("cluster")) caps |= com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SHELL_CM;
+                                if (s.contains("wp") || s.contains("phosph")) caps |= com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SHELL_WP;
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            return caps;
+        }
+        return com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_PATTERN
+                | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SALVO;
+    }
+
+    @Nullable
+    private static Object getSodayoBarrelContainer(SodayoPickUpRocketEntity sodayo) {
+        if (!sodayoBarrelResolved) {
+            synchronized (VehicleWeapons.class) {
+                if (!sodayoBarrelResolved) {
+                    try {
+                        mGetBarrelObbs = SodayoPickUpRocketEntity.class.getMethod("getBarrelObbs");
+                    } catch (NoSuchMethodException ignored) {
+                        try {
+                            fSodayoBarrel = SodayoPickUpRocketEntity.class.getField("barrel");
+                        } catch (NoSuchFieldException ignored2) {
+                        }
+                    }
+                    sodayoBarrelResolved = true;
+                }
+            }
+        }
+        try {
+            if (mGetBarrelObbs != null) return mGetBarrelObbs.invoke(sodayo);
+            if (fSodayoBarrel != null) return fSodayoBarrel.get(sodayo);
+        } catch (ReflectiveOperationException ignored) {
+        }
+        return null;
+    }
+
+    private static int sodayoBarrelCount(SodayoPickUpRocketEntity sodayo) {
+        Object barrels = getSodayoBarrelContainer(sodayo);
+        int obbLen = barrels instanceof List<?> list ? list.size()
+                : (barrels instanceof OBB[] arr ? arr.length : 0);
+        return Math.min(obbLen, sodayo.getItems().size());
+    }
+
+    private static int countSodayoLoadedBarrels(SodayoPickUpRocketEntity sodayo) {
+        int count = sodayoBarrelCount(sodayo);
+        var items = sodayo.getItems();
+        int loaded = 0;
+        for (int i = 0; i < count; i++) {
+            if (items.get(i).getItem() instanceof MediumRocketItem) {
+                loaded++;
+            }
+        }
+        return loaded;
+    }
+
+    private static int findSodayoLoadedBarrel(SodayoPickUpRocketEntity sodayo, Mob crew, int shellMode) {
+        int count = sodayoBarrelCount(sodayo);
+        var items = sodayo.getItems();
+        int fallback = -1;
+        boolean hasEmpty = false;
+        for (int i = 0; i < count; i++) {
+            ItemStack s = items.get(i);
+            if (s.isEmpty()) {
+                hasEmpty = true;
+                continue;
+            }
+            if (!(s.getItem() instanceof MediumRocketItem)) continue;
+            if (MortarSupport.matchesRocketShellMode(s, shellMode)) {
+                return i;
+            }
+            if (fallback < 0) {
+                fallback = i;
+            }
+        }
+        if (hasEmpty
+                && (shellMode == ArtilleryRadioItem.SHELL_HE
+                || shellMode == ArtilleryRadioItem.SHELL_AP
+                || shellMode == ArtilleryRadioItem.SHELL_CM)
+                && MortarSupport.hasMatchingMediumRocket(crew, sodayo, shellMode)) {
+            return -2;
+        }
+        return fallback;
+    }
+
+    private static int reloadSodayoBarrels(SodayoPickUpRocketEntity sodayo, Mob crew, int shellMode, int maxToLoad) {
+        int count = sodayoBarrelCount(sodayo);
+        var items = sodayo.getItems();
+        int loaded = 0;
+        for (int i = 0; i < count && loaded < maxToLoad; i++) {
+            if (!items.get(i).isEmpty()) continue;
+            ItemStack rocket = MortarSupport.takeMediumRocket(crew, sodayo, shellMode);
+            if (rocket.isEmpty()) break;
+            items.set(i, rocket.copyWithCount(1));
+            loaded++;
+        }
+        if (loaded > 0) {
+            sodayo.setChanged();
+            sodayo.level().playSound(null, sodayo.getX(), sodayo.getY(), sodayo.getZ(),
+                    ModSounds.TYPE_63_RELOAD.get(), SoundSource.BLOCKS, 1.0F,
+                    0.95F + sodayo.getRandom().nextFloat() * 0.1F);
+        }
+        return loaded;
+    }
+
+    private static int trySwapMismatchedSodayoBarrel(SodayoPickUpRocketEntity sodayo, Mob crew, int shellMode) {
+        if (!UnitCrewAdapter.isOwned(crew)) return -1;
+        int count = sodayoBarrelCount(sodayo);
+        if (count <= 0) return -1;
+        IItemHandler crewInv = UnitCrewAdapter.getInventory(crew);
+        if (crewInv == null) return -1;
+        var items = sodayo.getItems();
+        for (int i = 0; i < count; i++) {
+            ItemStack cur = items.get(i);
+            if (!(cur.getItem() instanceof MediumRocketItem)) continue;
+            if (MortarSupport.matchesRocketShellMode(cur, shellMode)) return i;
+            if (!ItemHandlerHelper.insertItemStacked(crewInv, cur.copyWithCount(1), true).isEmpty()) {
+                return -1;
+            }
+            ItemStack replacement = MortarSupport.takeMediumRocket(crew, sodayo, shellMode);
+            if (replacement.isEmpty() || !MortarSupport.matchesRocketShellMode(replacement, shellMode)) {
+                if (!replacement.isEmpty()) {
+                    ItemHandlerHelper.insertItemStacked(crewInv, replacement, false);
+                }
+                return -1;
+            }
+            ItemHandlerHelper.insertItemStacked(crewInv, cur.copyWithCount(1), false);
+            items.set(i, replacement.copyWithCount(1));
+            sodayo.setChanged();
+            sodayo.level().playSound(null, sodayo.getX(), sodayo.getY(), sodayo.getZ(),
+                    ModSounds.TYPE_63_RELOAD.get(), SoundSource.BLOCKS, 1.0F,
+                    0.95F + sodayo.getRandom().nextFloat() * 0.1F);
+            return i;
+        }
+        return -1;
+    }
+
+    public static void tickSodayoIdleReload(VehicleEntity vehicle, Mob crew) {
+        if (!(vehicle instanceof SodayoPickUpRocketEntity sodayo)) return;
+        if (sodayo.getDeltaMovement().horizontalDistanceSqr() > 0.01D) return;
+        int cap = sodayoBarrelCount(sodayo);
+        if (cap <= 0 || countSodayoLoadedBarrels(sodayo) >= cap) return;
+        long now = sodayo.level().getGameTime();
+        long nextReload = sodayo.getPersistentData().getLong(NBT_SODAYO_RELOAD_AT);
+        if (now < nextReload) return;
+        int loaded = reloadSodayoBarrels(sodayo, crew, ArtilleryRadioItem.SHELL_AUTO, 1);
+        sodayo.getPersistentData().putLong(NBT_SODAYO_RELOAD_AT, now + (loaded > 0 ? 18L : 40L));
+    }
+
+    private static Vec3 sodayoBarrelPos(SodayoPickUpRocketEntity sodayo, int barrelIdx) {
+        Object barrels = getSodayoBarrelContainer(sodayo);
+        OBB obb = null;
+        if (barrelIdx >= 0) {
+            if (barrels instanceof List<?> list && barrelIdx < list.size() && list.get(barrelIdx) instanceof OBB o) {
+                obb = o;
+            } else if (barrels instanceof OBB[] arr && barrelIdx < arr.length) {
+                obb = arr[barrelIdx];
+            }
+        }
+        if (obb != null) {
+            Vec3 c = OBB.vector3dToVec3(obb.center);
+            if (c.lengthSqr() > 1.0E-4D && c.distanceToSqr(sodayo.position()) < 100.0D) {
+                return c;
+            }
+        }
+        return sodayo.position().add(0.0D, 2.5D, 0.0D);
+    }
+
+    private static boolean aimAndFireSodayoMission(SodayoPickUpRocketEntity sodayo, Mob crew,
+                                                   int seat, Vec3 missionPos) {
+        if (seat != 0 && isSeatOccupied(sodayo, 0)) {
+            return false;
+        }
+        int barrelCount = sodayoBarrelCount(sodayo);
+        if (barrelCount <= 0) return false;
+
+        Vec3 snapped = MortarSupport.snapMissionAutoYIfLoaded(crew);
+        Vec3 baseMission = snapped != null ? snapped : missionPos;
+        int shellMode = MortarSupport.getMissionShellMode(crew);
+        boolean preferHighArc = MortarSupport.getMissionArcMode(crew) != ArtilleryRadioItem.ARC_FLAT;
+        Vec3 shotPos = MortarSupport.getOrRollMissionShotTarget(crew, baseMission);
+        long now = sodayo.level().getGameTime();
+
+        int loadedBarrel = findSodayoLoadedBarrel(sodayo, crew, shellMode);
+        boolean stationary = sodayo.getDeltaMovement().horizontalDistanceSqr() <= 0.02D;
+        long nextReload = sodayo.getPersistentData().getLong(NBT_SODAYO_RELOAD_AT);
+
+        if (loadedBarrel < 0) {
+            if (stationary && now >= nextReload) {
+                int loaded = reloadSodayoBarrels(sodayo, crew, shellMode, 4);
+                sodayo.getPersistentData().putLong(NBT_SODAYO_RELOAD_AT, now + (loaded > 0 ? 24L : 20L));
+                if (loaded > 0) {
+                    loadedBarrel = findSodayoLoadedBarrel(sodayo, crew, shellMode);
+                }
+            }
+            if (loadedBarrel < 0 && !MortarSupport.hasMediumRocket(crew, sodayo)) {
+                return false;
+            }
+        } else if ((shellMode == ArtilleryRadioItem.SHELL_HE
+                || shellMode == ArtilleryRadioItem.SHELL_AP
+                || shellMode == ArtilleryRadioItem.SHELL_CM)
+                && !MortarSupport.matchesRocketShellMode(sodayo.getItems().get(loadedBarrel), shellMode)
+                && stationary && now >= nextReload
+                && MortarSupport.hasMatchingMediumRocket(crew, sodayo, shellMode)) {
+            int swapped = trySwapMismatchedSodayoBarrel(sodayo, crew, shellMode);
+            if (swapped >= 0) {
+                loadedBarrel = swapped;
+                sodayo.getPersistentData().putLong(NBT_SODAYO_RELOAD_AT, now + 20L);
+            }
+        }
+
+        GunData gun = null;
+        if (loadedBarrel >= 0 && sodayo.getItems().get(loadedBarrel).getItem() instanceof MediumRocketItem rocketItem) {
+            gun = sodayo.getGunData(rocketItem.type.toString());
+        }
+        if (gun == null) {
+            gun = sodayo.getGunData("Main");
+        }
+        double vel = gun != null ? sodayo.getProjectileVelocity(gun) : 10.0D;
+        double grav = gun != null ? sodayo.getProjectileGravity(gun) : 0.05D;
+        if (vel <= 0.0D) vel = 10.0D;
+        if (grav <= 0.0D) grav = 0.05D;
+
+        Vec3 shootPos = sodayoBarrelPos(sodayo, Math.max(0, loadedBarrel));
+        Vec3 launch = VehicleMissileAim.computeArtilleryAimVector(sodayo, shootPos, shotPos, vel, grav, preferHighArc);
+        if (launch == null && !shotPos.equals(baseMission)) {
+            MortarSupport.clearVehicleCachedShotTargets(crew);
+            shotPos = baseMission;
+            launch = VehicleMissileAim.computeArtilleryAimVector(sodayo, shootPos, shotPos, vel, grav, preferHighArc);
+        }
+        if (launch == null) return false;
+
+        Vec3 launchNorm = launch.normalize();
+        // ArtilleryEntity.baseTick() automatically drives turretAutoAimFromVector(SHOOT_VEC) on
+        // both server and client while !LOCK_TURRET (since Sodayo TurretControllerIndex == 2 -> null).
+        if (sodayo.getDeltaMovement().horizontalDistanceSqr() <= 0.007D) {
+            sodayo.setLockTurret(false);
+            sodayo.setTargetPos(BlockPos.containing(shotPos));
+            sodayo.setShootVec(launchNorm.toVector3f());
+            // ArtilleryEntity.baseTick locks on 3D lengthSqr > 0.007; aim directly if only vertical motion trips it.
+            if (sodayo.getDeltaMovement().lengthSqr() > 0.007D) {
+                sodayo.turretAutoAimFromVector(launch);
+            }
+        }
+        Vec3 lookPt = shootPos.add(launchNorm.scale(64.0D));
+        crew.getLookControl().setLookAt(lookPt.x, lookPt.y, lookPt.z, 40.0F, 40.0F);
+
+        Vec3 barrel = sodayo.getBarrelVector(1.0F);
+        if (barrel == null || barrel.lengthSqr() < 1.0E-6D) return false;
+        Vec3 barrelNorm = barrel.normalize();
+        double barrelPitch = Math.toDegrees(Math.atan2(barrelNorm.y, Math.hypot(barrelNorm.x, barrelNorm.z)));
+        double launchPitch = Math.toDegrees(Math.atan2(launchNorm.y, Math.hypot(launchNorm.x, launchNorm.z)));
+        if (barrelNorm.dot(launchNorm) < Math.cos(Math.toRadians(1.5D))
+                || Math.abs(barrelPitch - launchPitch) > 1.0D) {
+            UnitCrewAdapter.data(crew).putInt(NBT_TURRET_SETTLE_TICKS, 0);
+            return false;
+        }
+        int settled = UnitCrewAdapter.data(crew).getInt(NBT_TURRET_SETTLE_TICKS) + 1;
+        UnitCrewAdapter.data(crew).putInt(NBT_TURRET_SETTLE_TICKS, Math.min(20, settled));
+        if (settled < ARTILLERY_BARREL_SETTLE_TICKS) return false;
+        if (loadedBarrel < 0) return false;
+        if (sodayo.getDeltaMovement().horizontalDistanceSqr() > 0.007D || sodayo.getLockTurret()) {
+            return false;
+        }
+        long nextShotTick = UnitCrewAdapter.data(crew).getLong(NBT_NEXT_ARTY_SHOT);
+        if (now < nextShotTick || getSodayoCooldown(sodayo) > 0) return false;
+
+        sodayo.shoot(null, loadedBarrel);
+        setSodayoCooldown(sodayo, 20);
+        sodayo.getItems().set(loadedBarrel, ItemStack.EMPTY);
+        sodayo.setChanged();
+        UnitCrewAdapter.data(crew).putLong(NBT_NEXT_ARTY_SHOT, now + 20L);
+        MortarSupport.clearVehicleCachedShotTargets(crew);
+        MortarSupport.consumeFireMissionRound(crew);
+        if (sodayo.level() instanceof ServerLevel sl) {
+            ArtillerySupportTracker.onArtilleryFired(sl, sodayo, crew);
+        }
+        return true;
     }
 
     private static volatile boolean shootDelayTimeResolved = false;
@@ -719,28 +1774,57 @@ public final class VehicleWeapons {
     public static void tryAiFireAtEntity(VehicleEntity vehicle, Mob crew, Entity target, double coneDeg) {
         Entity aimTarget = target.getVehicle() != null ? target.getVehicle() : target;
         Vec3 targetPos = aimTarget.getBoundingBox().getCenter();
+        int seat = vehicle.getSeatIndex(crew);
+        int selected = seat >= 0 ? vehicle.getSelectedWeapon(seat) : -1;
+        boolean aaMissile = seat >= 0 && selected >= 0 && isAaMissileSlot(vehicle, seat, selected);
+
+        if (UltimaRatioCompat.isVlsSam(vehicle)) {
+            UltimaRatioCompat.syncVlsOwner(vehicle, crew);
+            if (!UltimaRatioCompat.isVlsDeployed(vehicle) || !vehicle.canShoot(crew)) return;
+            long now = vehicle.level().getGameTime();
+            long nextSam = UnitCrewAdapter.data(crew).getLong(NBT_NEXT_SAM_SHOT);
+            if (now < nextSam) return;
+            boolean isMissile = aimTarget instanceof MissileProjectile && !(aimTarget instanceof SwarmDroneEntity);
+            if (!isMissile && !meetsSamMinHeight(gunData(vehicle, seat, selected), heightAboveGround(aimTarget))) {
+                return;
+            }
+            VehicleCrewCoordinator.recordLockWarning(aimTarget, true, vehicle.position());
+            vehicle.vehicleShoot(crew, aimTarget.getUUID(), targetPos);
+            UnitCrewAdapter.data(crew).putLong(NBT_NEXT_SAM_SHOT, now + 48L);
+            return;
+        }
+
+        if (aaMissile) {
+            long now = vehicle.level().getGameTime();
+            long nextSam = UnitCrewAdapter.data(crew).getLong(NBT_NEXT_SAM_SHOT);
+            if (now < nextSam) return;
+            boolean isMissile = aimTarget instanceof MissileProjectile && !(aimTarget instanceof SwarmDroneEntity);
+            if (!isMissile && !meetsSamMinHeight(gunData(vehicle, seat, selected), heightAboveGround(aimTarget))) {
+                return;
+            }
+            VehicleCrewCoordinator.recordLockWarning(aimTarget, true, vehicle.position());
+        }
+
         Vec3 lead = VehicleMissileAim.aimOverride(vehicle, crew, aimTarget);
         Vec3 alignDir = (lead != null && lead.lengthSqr() > 1.0E-4D)
                 ? lead
                 : targetPos.subtract(vehicle.getShootPos(crew, 1.0F));
-        double effectiveCone = isAirEntity(aimTarget) ? Math.max(coneDeg, 14.0D) : coneDeg;
-        tryAiFireAtPos(vehicle, crew, targetPos, alignDir, aimTarget.getUUID(), effectiveCone);
-    }
-
-    public static boolean tryAiFireAtPos(VehicleEntity vehicle, Mob crew, Vec3 targetPos,
-                                         java.util.UUID targetId, double coneDeg) {
-        Vec3 shootPos = vehicle.getShootPos(crew, 1.0F);
-        return tryAiFireAtPos(vehicle, crew, targetPos, targetPos.subtract(shootPos), targetId, coneDeg);
+        double effectiveCone = aaMissile ? Math.max(coneDeg, 18.0D)
+                : (isAirEntity(aimTarget) ? Math.max(coneDeg, 14.0D) : coneDeg);
+        if (tryAiFireAtPos(vehicle, crew, targetPos, alignDir, aimTarget.getUUID(), effectiveCone) && aaMissile) {
+            UnitCrewAdapter.data(crew).putLong(NBT_NEXT_SAM_SHOT, vehicle.level().getGameTime() + 28L);
+        }
     }
 
     private static boolean tryAiFireAtPos(VehicleEntity vehicle, Mob crew, Vec3 targetPos, Vec3 alignDir,
                                           java.util.UUID targetId, double coneDeg) {
         if (!vehicle.canShoot(crew)) return false;
-        Vec3 barrel = vehicle.getShootVec(crew, 1.0F);
-        if (alignDir.lengthSqr() < 1.0E-6D || barrel.lengthSqr() < 1.0E-6D) return false;
+        Vec3 shootVec = vehicle.getShootVec(crew, 1.0F);
+        if (alignDir.lengthSqr() < 1.0E-6D || shootVec == null || shootVec.lengthSqr() < 1.0E-6D) return false;
         if (HullClassifier.roleOf(vehicle) == HullClassifier.Role.ARTILLERY) {
-            // Artillery fires on an elevated indirect arc: check horizontal azimuth alignment
-            Vec3 bHoriz = new Vec3(barrel.x, 0.0D, barrel.z);
+            Vec3 phys = vehicle.getBarrelVector(1.0F);
+            Vec3 check = (phys != null && phys.lengthSqr() > 1.0E-6D) ? phys : shootVec;
+            Vec3 bHoriz = new Vec3(check.x, 0.0D, check.z);
             Vec3 tHoriz = new Vec3(alignDir.x, 0.0D, alignDir.z);
             if (bHoriz.lengthSqr() < 1.0E-6D || tHoriz.lengthSqr() < 1.0E-6D) return false;
             double cosAz = bHoriz.normalize().dot(tHoriz.normalize());
@@ -750,12 +1834,24 @@ public final class VehicleWeapons {
             }
             return false;
         }
-        double cos = barrel.normalize().dot(alignDir.normalize());
-        if (cos >= Math.cos(Math.toRadians(coneDeg))) {
-            vehicle.vehicleShoot(crew, targetId, targetPos);
-            return true;
+        Vec3 alignNorm = alignDir.normalize();
+        double minCos = Math.cos(Math.toRadians(coneDeg));
+        if (shootVec.normalize().dot(alignNorm) < minCos) {
+            return false;
         }
-        return false;
+        // For turreted hulls controlled by this seat, also require the physical turret barrel to face the target
+        // so Passenger-direction guns never shoot out of an unrotated turret.
+        if (vehicle.hasTurret() && vehicle.getTurretTurnYSpeed() > 0.01F
+                && vehicle.getSeatIndex(crew) == vehicle.getTurretControllerIndex()) {
+            Vec3 physBarrel = vehicle.getBarrelVector(1.0F);
+            if (physBarrel != null && physBarrel.lengthSqr() > 1.0E-6D) {
+                if (physBarrel.normalize().dot(alignNorm) < Math.cos(Math.toRadians(Math.max(coneDeg, 10.0D)))) {
+                    return false;
+                }
+            }
+        }
+        vehicle.vehicleShoot(crew, targetId, targetPos);
+        return true;
     }
 
     public static boolean isArmoredTarget(@Nullable Entity target) {
@@ -766,11 +1862,14 @@ public final class VehicleWeapons {
 
     public static boolean isAirEntity(@Nullable Entity target) {
         if (target == null) return false;
+        if (target instanceof SwarmDroneEntity || target instanceof MissileProjectile) {
+            return target.isAlive() && !target.isRemoved();
+        }
         Entity root = target.getVehicle() != null ? target.getVehicle() : target;
         if (root instanceof DroneEntity) {
             return !root.isRemoved();
         }
-        if (root instanceof VehicleEntity veh && !HullClassifier.isGroundHull(veh)) {
+        if (root instanceof VehicleEntity veh && HullClassifier.isAirHull(veh)) {
             return !veh.isWreck();
         }
         if (root instanceof LivingEntity le && SbwWeaponSupport.isAirTarget(le)) {
@@ -786,11 +1885,19 @@ public final class VehicleWeapons {
 
     public static boolean isValidAirDefenseTarget(Mob gunner, @Nullable Entity target) {
         if (target == null || !target.isAlive() || target.isSpectator()) return false;
+        boolean explicitOrder = com.poseidon.sem_classsystem.compat.TurretAllyCompat.isExplicitAttackTarget(gunner, target);
         if (target instanceof LivingEntity le) {
             return UnitCrewAdapter.isValidTarget(gunner, le);
         }
+        if (target instanceof MissileProjectile missile) {
+            Entity owner = missile.getOwner();
+            if (owner == gunner || owner == gunner.getVehicle()) return false;
+            return owner == null || !SbwAllyCompat.isFriendlyForSbw(gunner, missile);
+        }
         if (target instanceof DroneEntity d) {
             if (d.isWreck()) return false;
+            if (explicitOrder) return true;
+            if (SbwAllyCompat.isFriendlyForSbw(gunner, d)) return false;
             Mob pilot = DroneSupport.getAiPilot(d);
             if (pilot != null) {
                 return UnitCrewAdapter.isValidTarget(gunner, pilot);
@@ -801,17 +1908,23 @@ public final class VehicleWeapons {
                 try {
                     java.util.UUID ctrlUuid = java.util.UUID.fromString(ctrlStr);
                     java.util.UUID gunnerOwner = UnitCrewAdapter.getOwnerUuid(gunner);
-                    if (gunnerOwner == null) return true;
+                    if (gunnerOwner == null) return !UnitCrewAdapter.isFriendlyNpcFaction(gunner);
                     return !DepotSavedData.canAccess(sl, gunnerOwner, ctrlUuid);
                 } catch (IllegalArgumentException ignored) {
                 }
             }
             return false;
         }
-        if (target instanceof VehicleEntity airVeh && !HullClassifier.isGroundHull(airVeh) && !airVeh.isWreck()) {
-            for (Entity p : airVeh.getPassengers()) {
-                if (p instanceof LivingEntity le && UnitCrewAdapter.isValidTarget(gunner, le)) {
-                    return true;
+        if (target instanceof VehicleEntity airVeh && !airVeh.isWreck()) {
+            if (explicitOrder && airVeh != gunner.getVehicle()) {
+                return true;
+            }
+            if (!HullClassifier.isGroundHull(airVeh)) {
+                if (SbwAllyCompat.isFriendlyForSbw(gunner, airVeh)) return false;
+                for (Entity p : airVeh.getPassengers()) {
+                    if (p instanceof LivingEntity le && UnitCrewAdapter.isValidTarget(gunner, le)) {
+                        return true;
+                    }
                 }
             }
             return false;
@@ -822,25 +1935,46 @@ public final class VehicleWeapons {
     @Nullable
     public static Entity resolveAirDefenseTarget(VehicleEntity vehicle, Mob gunner, double range,
                                                  @Nullable Entity currentTarget) {
+        int seat = vehicle.getSeatIndex(gunner);
+        boolean samOnly = isSamOnlyVehicle(vehicle);
+        boolean isVls = UltimaRatioCompat.isVlsSam(vehicle);
+        double effRange = Math.max(range, computeAaEngageRange(vehicle));
+
         if (currentTarget != null && isValidAirDefenseTarget(gunner, currentTarget)
-                && vehicle.distanceToSqr(currentTarget) <= range * range) {
-            // Keep locked on air targets; yield ground targets immediately if aircraft enter range
-            if (isAirEntity(currentTarget)) {
+                && vehicle.distanceToSqr(currentTarget) <= effRange * effRange) {
+            if (isAirEntity(currentTarget) && isTargetEngageableByAa(vehicle, seat, samOnly, isVls, currentTarget)) {
                 return currentTarget;
             }
         }
-        AABB box = vehicle.getBoundingBox().inflate(range, Math.max(96.0D, range * 0.75D), range);
+        double vertRange = isVls
+                ? Math.max(320.0D, Math.min(640.0D, effRange))
+                : Math.max(192.0D, Math.min(384.0D, effRange * 0.85D));
+        AABB box = vehicle.getBoundingBox().inflate(effRange, vertRange, effRange);
         List<Entity> candidates = vehicle.level().getEntities((Entity) null, box,
                 e -> e != vehicle && isValidAirDefenseTarget(gunner, e));
         Entity best = null;
         double bestScore = Double.MAX_VALUE;
         for (Entity cand : candidates) {
             double dSq = vehicle.distanceToSqr(cand);
+            if (dSq > effRange * effRange) continue;
             boolean air = isAirEntity(cand);
-            if (!air && dSq > 64.0D * 64.0D) continue;
-            double score = air
-                    ? dSq * ((cand instanceof VehicleEntity || cand.getVehicle() instanceof VehicleEntity) ? 0.02D : 0.05D)
-                    : dSq;
+            if (!air) {
+                if (samOnly || dSq > 64.0D * 64.0D) continue;
+                if (seat >= 0 && !canPitchReachTarget(vehicle, seat, cand.getBoundingBox().getCenter())) {
+                    continue;
+                }
+            } else if (!isTargetEngageableByAa(vehicle, seat, samOnly, isVls, cand)) {
+                continue;
+            }
+            double mult;
+            if (cand instanceof MissileProjectile && !(cand instanceof SwarmDroneEntity)) {
+                mult = 0.015D;
+            } else if (air) {
+                mult = (cand instanceof VehicleEntity || cand.getVehicle() instanceof VehicleEntity) ? 0.02D : 0.05D;
+            } else {
+                mult = 1.0D;
+            }
+            double score = dSq * mult;
             if (score < bestScore) {
                 bestScore = score;
                 best = cand;
@@ -850,6 +1984,34 @@ public final class VehicleWeapons {
             gunner.setTarget(le);
         }
         return best;
+    }
+
+    private static boolean isTargetEngageableByAa(VehicleEntity vehicle, int seat,
+                                                  boolean samOnly, boolean isVls, Entity target) {
+        if (target instanceof MissileProjectile && !(target instanceof SwarmDroneEntity)) {
+            return isVls; // Only VLS SAMs (Mamba / VL MICA) intercept inbound ballistic/cruise missiles
+        }
+        if (!isVls && seat >= 0 && !canPitchReachTarget(vehicle, seat, target.getBoundingBox().getCenter())) {
+            return false;
+        }
+        if (samOnly) {
+            GunData primary = findPrimarySamGun(vehicle, seat);
+            return meetsSamMinHeight(primary, heightAboveGround(target));
+        }
+        return true;
+    }
+
+    @Nullable
+    private static GunData findPrimarySamGun(VehicleEntity vehicle, int seat) {
+        if (seat < 0) return null;
+        SeatInfo info = vehicle.getSeat(seat);
+        if (info == null || info.weapons().isEmpty()) return null;
+        for (int w = 0; w < info.weapons().size(); w++) {
+            if (isAaMissileSlot(vehicle, seat, w)) {
+                return gunData(vehicle, seat, w);
+            }
+        }
+        return gunData(vehicle, seat, Math.max(0, vehicle.getSelectedWeapon(seat)));
     }
 
     public static boolean needsDepotResupply(VehicleEntity vehicle, float hpThresh, float powerThresh) {
@@ -864,6 +2026,11 @@ public final class VehicleWeapons {
     }
 
     public static boolean isVehicleLowAmmo(VehicleEntity vehicle) {
+        if (vehicle instanceof SodayoPickUpRocketEntity sodayo) {
+            int crewReserve = MortarSupport.countMediumRocketsInCrewInventories(sodayo);
+            if (crewReserve < 0) return false;
+            return (countSodayoLoadedBarrels(sodayo) + crewReserve) <= 4;
+        }
         int maxSeats = Math.max(1, vehicle.getMaxPassengers());
         for (int s = 0; s < maxSeats; s++) {
             SeatInfo seat = vehicle.getSeat(s);
@@ -924,23 +2091,42 @@ public final class VehicleWeapons {
             float maxPitch = vehicle.getTurretMaxPitch();
             double slotMin = baseMin;
             if (minPitch > 0.5F && maxPitch > minPitch) {
-                double vel = vehicle.getProjectileVelocity(gun);
-                double grav = vehicle.getProjectileGravity(gun);
-                if (vel <= 0.0D) {
-                    try { Double v = gun.get(GunProp.VELOCITY); if (v != null) vel = v; } catch (Throwable ignored) {}
-                }
-                if (grav <= 0.0D) {
-                    try { Double g = gun.get(GunProp.GRAVITY); if (g != null) grav = g; } catch (Throwable ignored) {}
-                }
-                if (vel > 0.0D && grav > 0.001D) {
-                    double rMinPitch = (vel * vel * Math.sin(Math.toRadians(2.0D * minPitch))) / grav;
-                    double rMaxPitch = maxPitch >= 45.0F
-                            ? (vel * vel * Math.sin(Math.toRadians(2.0D * maxPitch))) / grav
-                            : rMinPitch;
-                    double physicalMin = Math.min(rMinPitch, rMaxPitch);
-                    if (physicalMin > baseMin) {
-                        slotMin = Math.min(maxRange - 10.0D, physicalMin * 0.96D);
+                int orig = gun.selectedAmmoType.get();
+                List<AmmoConsumer> consumers = null;
+                try { consumers = gun.get(GunProp.AMMO_CONSUMER); } catch (Throwable ignored) {}
+                int count = (consumers != null && !consumers.isEmpty()) ? consumers.size() : 1;
+                double bestPhysMin = Double.MAX_VALUE;
+                for (int ci = 0; ci < count; ci++) {
+                    boolean switched = false;
+                    try {
+                        if (count > 1 && ci != orig) {
+                            gun.selectedAmmoType.set(ci);
+                            switched = true;
+                        }
+                        double vel = 0.0D;
+                        double grav = 0.0D;
+                        try { Double v = gun.get(GunProp.VELOCITY); if (v != null) vel = v; } catch (Throwable ignored) {}
+                        try { Double g = gun.get(GunProp.GRAVITY); if (g != null) grav = g; } catch (Throwable ignored) {}
+                        if (vel <= 0.0D) vel = vehicle.getProjectileVelocity(gun);
+                        if (grav <= 0.0D) grav = vehicle.getProjectileGravity(gun);
+                        if (vel > 0.0D && grav > 0.001D) {
+                            double rMinPitch = (vel * vel * Math.sin(Math.toRadians(2.0D * minPitch))) / grav;
+                            double rMaxPitch = maxPitch >= 45.0F
+                                    ? (vel * vel * Math.sin(Math.toRadians(2.0D * maxPitch))) / grav
+                                    : rMinPitch;
+                            double physicalMin = Math.min(rMinPitch, rMaxPitch);
+                            if (physicalMin < bestPhysMin) {
+                                bestPhysMin = physicalMin;
+                            }
+                        }
+                    } finally {
+                        if (switched) {
+                            gun.selectedAmmoType.set(orig);
+                        }
                     }
+                }
+                if (bestPhysMin < Double.MAX_VALUE && bestPhysMin > baseMin) {
+                    slotMin = Math.min(maxRange - 10.0D, bestPhysMin * 0.96D);
                 }
             }
             if (slotMin < bestMin) {
@@ -955,9 +2141,25 @@ public final class VehicleWeapons {
     }
 
     private static double computeArtilleryMaxRangeUncached(VehicleEntity vehicle) {
+        if (vehicle instanceof SodayoPickUpRocketEntity sodayo) {
+            GunData gun = sodayo.getGunData("HE");
+            if (gun == null) gun = sodayo.getGunData("Main");
+            double vel = gun != null ? sodayo.getProjectileVelocity(gun) : 10.0D;
+            double grav = gun != null ? sodayo.getProjectileGravity(gun) : 0.05D;
+            if (vel <= 0.0D) vel = 10.0D;
+            if (grav <= 0.0D) grav = 0.05D;
+            double effGrav = Math.max(0.005D, grav);
+            double maxElevSin = 1.0D;
+            float maxP = sodayo.getTurretMaxPitch();
+            float minP = sodayo.getTurretMinPitch();
+            if (maxP > minP && maxP < 45.0F) {
+                maxElevSin = Math.max(0.1D, Math.sin(Math.toRadians(2.0D * maxP)));
+            }
+            double range = ((vel * vel) / effGrav) * maxElevSin * 0.92D;
+            return Math.max(80.0D, Math.min(MAX_ARTILLERY_RANGE, range));
+        }
         double fallback = com.poseidon.sem_classsystem.config.ClassSystemConfig.sbwArtilleryMaxRange();
-        double bestVel = 0.0D;
-        double bestGrav = 0.05D;
+        double bestBallistic = 0.0D;
         double bestGuidedRange = 0.0D;
 
         int maxSeats = Math.max(1, vehicle.getMaxPassengers());
@@ -1000,27 +2202,41 @@ public final class VehicleWeapons {
                             }
                         }
                         double gr = sw != null && sw.getMaxGuidedRange() > 0.0D ? sw.getMaxGuidedRange() : 2000.0D;
-                        bestGuidedRange = Math.max(bestGuidedRange, Math.min(2000.0D, Math.max(800.0D, gr)));
+                        bestGuidedRange = Math.max(bestGuidedRange, Math.min(MAX_ARTILLERY_RANGE, Math.max(800.0D, gr)));
                         continue;
                     }
-                    double vel = vehicle.getProjectileVelocity(gun);
-                    double grav = vehicle.getProjectileGravity(gun);
-                    if (vel <= 0.0D) {
-                        Double velObj = gun.get(GunProp.VELOCITY);
-                        vel = velObj != null ? velObj : 0.0D;
-                    }
-                    if (grav <= 0.0D) {
-                        Double gravObj = gun.get(GunProp.GRAVITY);
-                        grav = gravObj != null ? gravObj : 0.05D;
-                    }
-                    if (vel > bestVel) {
-                        bestVel = vel;
-                        bestGrav = grav;
+                    int orig = gun.selectedAmmoType.get();
+                    List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
+                    int count = (consumers != null && !consumers.isEmpty()) ? consumers.size() : 1;
+                    for (int ci = 0; ci < count; ci++) {
+                        boolean switched = false;
+                        try {
+                            if (count > 1 && ci != orig) {
+                                gun.selectedAmmoType.set(ci);
+                                switched = true;
+                            }
+                            Double velObj = gun.get(GunProp.VELOCITY);
+                            Double gravObj = gun.get(GunProp.GRAVITY);
+                            double vel = velObj != null && velObj > 0.0D ? velObj : vehicle.getProjectileVelocity(gun);
+                            double grav = gravObj != null && gravObj > 0.0D ? gravObj : vehicle.getProjectileGravity(gun);
+                            if (grav <= 0.0D) grav = 0.05D;
+                            if (vel > 0.0D) {
+                                double effG = Math.max(0.005D, grav);
+                                double ballistic = (vel * vel) / effG;
+                                if (ballistic > bestBallistic) {
+                                    bestBallistic = ballistic;
+                                }
+                            }
+                        } finally {
+                            if (switched) {
+                                gun.selectedAmmoType.set(orig);
+                            }
+                        }
                     }
                 } catch (Throwable ignored) {
                 }
             }
-            if ((bestVel > 0.0D || bestGuidedRange > 0.0D) && s == turretSeat) {
+            if ((bestBallistic > 0.0D || bestGuidedRange > 0.0D) && s == turretSeat) {
                 break;
             }
         }
@@ -1028,24 +2244,30 @@ public final class VehicleWeapons {
         if (bestGuidedRange > 0.0D) {
             return bestGuidedRange;
         }
-        if (bestVel <= 0.0D) {
+        if (bestBallistic <= 0.0D) {
             return fallback;
         }
-        double effGrav = Math.max(0.005D, bestGrav);
         double maxElevSin = 1.0D;
         float maxP = vehicle.getTurretMaxPitch();
         float minP = vehicle.getTurretMinPitch();
-        if (maxP > minP && maxP < 45.0F) {
-            maxElevSin = Math.max(0.1D, Math.sin(Math.toRadians(2.0D * maxP)));
+        if (maxP > minP) {
+            if (maxP < 45.0F) {
+                maxElevSin = Math.max(0.1D, Math.sin(Math.toRadians(2.0D * maxP)));
+            } else if (minP > 45.0F) {
+                maxElevSin = Math.max(0.1D, Math.sin(Math.toRadians(2.0D * minP)));
+            }
         }
-        double ballistic = ((bestVel * bestVel) / effGrav) * maxElevSin;
+        double ballistic = bestBallistic * maxElevSin;
         // 92% of level-ground ballistic limit keeps trajectories solvable over uneven terrain.
         double range = ballistic * 0.92D;
-        return Math.max(80.0D, Math.min(2000.0D, range));
+        return Math.max(80.0D, Math.min(MAX_ARTILLERY_RANGE, range));
     }
 
     // Returns total available artillery ammo (loaded + backup + FCP hold), or -1 if infinite.
     public static int countArtilleryAmmo(VehicleEntity vehicle) {
+        if (vehicle instanceof SodayoPickUpRocketEntity sodayo) {
+            return MortarSupport.countVehicleMediumRockets(sodayo);
+        }
         int maxSeats = Math.max(1, vehicle.getMaxPassengers());
         int turretSeat = vehicle.getTurretControllerIndex();
         int[] checkOrder = new int[maxSeats + 1];
@@ -1107,6 +2329,11 @@ public final class VehicleWeapons {
     public record ArtilleryLoadStatus(int loadedRounds, int magCapacity, boolean readyToFire) {}
 
     public static ArtilleryLoadStatus inspectArtilleryLoadStatus(VehicleEntity vehicle, @Nullable Mob rep) {
+        if (vehicle instanceof SodayoPickUpRocketEntity sodayo) {
+            int cap = Math.max(1, sodayoBarrelCount(sodayo));
+            int loaded = countSodayoLoadedBarrels(sodayo);
+            return new ArtilleryLoadStatus(loaded, cap, loaded > 0 && getSodayoCooldown(sodayo) <= 0);
+        }
         int seat = resolvePrimaryArtillerySeat(vehicle);
         if (seat < 0) return new ArtilleryLoadStatus(0, 1, false);
         SeatInfo info = vehicle.getSeat(seat);
@@ -1198,10 +2425,12 @@ public final class VehicleWeapons {
         if (explicitSeat >= 0 && explicitSeat < maxSeats && !isSeatOccupied(vehicle, explicitSeat)) {
             return explicitSeat;
         }
-        if (HullClassifier.isHelicopterHull(vehicle)
-                && !isSeatOccupied(vehicle, 0)
-                && UnitCrewAdapter.canFlyHelicopters(unit)) {
-            return 0;
+        if ((HullClassifier.isHelicopterHull(vehicle) && UnitCrewAdapter.canFlyHelicopters(unit))
+                || (HullClassifier.isAirplaneHull(vehicle) && UnitCrewAdapter.canFlyAirplanes(unit))
+                || (HullClassifier.isShipHull(vehicle) && UnitCrewAdapter.canUseVehicles(unit))) {
+            if (!isSeatOccupied(vehicle, 0)) {
+                return 0;
+            }
         }
         int bestSeat = -1;
         int bestTier = Integer.MAX_VALUE;
@@ -1224,5 +2453,516 @@ public final class VehicleWeapons {
             }
         }
         return bestSeat;
+    }
+
+    // ---- Fixed-Wing Aircraft Weapons & Server-Side CCIP Bombing ------------
+
+    public static boolean isBombSlot(VehicleEntity vehicle, int seatIndex, int weaponIndex) {
+        SeatInfo seat = vehicle.getSeat(seatIndex);
+        if (seat == null || weaponIndex < 0 || weaponIndex >= seat.weapons().size()) return false;
+        String key = seat.weapons().get(weaponIndex).toLowerCase(Locale.ROOT);
+        if (key.contains("bomb") || key.equals("bay") || key.contains("gbu")) return true;
+        GunData gun = gunData(vehicle, seatIndex, weaponIndex);
+        if (gun == null) return false;
+        try {
+            ProjectileInfo pi = gun.get(GunProp.PROJECTILE);
+            if (pi != null && pi.getId() != null) {
+                String pid = pi.getId().toString().toLowerCase(Locale.ROOT);
+                return pid.contains("mk_82") || pid.contains("mk_84")
+                        || pid.contains("sc_250") || pid.contains("sc_50")
+                        || pid.contains("melon_bomb") || pid.contains("bomb");
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    public static boolean isRocketSlot(VehicleEntity vehicle, int seatIndex, int weaponIndex) {
+        SeatInfo seat = vehicle.getSeat(seatIndex);
+        if (seat == null || weaponIndex < 0 || weaponIndex >= seat.weapons().size()) return false;
+        String key = seat.weapons().get(weaponIndex).toLowerCase(Locale.ROOT);
+        if (key.contains("rocket")) return true;
+        GunData gun = gunData(vehicle, seatIndex, weaponIndex);
+        if (gun == null) return false;
+        try {
+            ProjectileInfo pi = gun.get(GunProp.PROJECTILE);
+            return pi != null && pi.getId() != null
+                    && pi.getId().toString().toLowerCase(Locale.ROOT).contains("small_rocket");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isScalpSlot(VehicleEntity vehicle, int seatIndex, int weaponIndex) {
+        SeatInfo seat = vehicle.getSeat(seatIndex);
+        if (seat == null || weaponIndex < 0 || weaponIndex >= seat.weapons().size()) return false;
+        String key = seat.weapons().get(weaponIndex).toLowerCase(Locale.ROOT);
+        if (key.contains("scalp")) return true;
+        GunData gun = gunData(vehicle, seatIndex, weaponIndex);
+        if (gun == null) return false;
+        try {
+            ProjectileInfo pi = gun.get(GunProp.PROJECTILE);
+            return pi != null && pi.getId() != null
+                    && pi.getId().toString().toLowerCase(Locale.ROOT).contains("scalp");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isHarmSlot(VehicleEntity vehicle, int seatIndex, int weaponIndex) {
+        SeatInfo seat = vehicle.getSeat(seatIndex);
+        if (seat == null || weaponIndex < 0 || weaponIndex >= seat.weapons().size()) return false;
+        String key = seat.weapons().get(weaponIndex).toLowerCase(Locale.ROOT);
+        if (key.contains("harm") || key.equals("arm")) return true;
+        GunData gun = gunData(vehicle, seatIndex, weaponIndex);
+        if (gun == null) return false;
+        try {
+            ProjectileInfo pi = gun.get(GunProp.PROJECTILE);
+            return pi != null && pi.getId() != null
+                    && pi.getId().toString().toLowerCase(Locale.ROOT).contains("harm");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isLaserSlot(VehicleEntity vehicle, int seatIndex, int weaponIndex) {
+        SeatInfo seat = vehicle.getSeat(seatIndex);
+        if (seat == null || weaponIndex < 0 || weaponIndex >= seat.weapons().size()) return false;
+        String key = seat.weapons().get(weaponIndex).toLowerCase(Locale.ROOT);
+        return key.contains("laser") || key.contains("designator");
+    }
+
+    public static boolean isTom6(VehicleEntity vehicle) {
+        return vehicle instanceof com.atsuishio.superbwarfare.entity.vehicle.Tom6Entity;
+    }
+
+    public static boolean tom6HasMelon(VehicleEntity vehicle) {
+        return vehicle instanceof com.atsuishio.superbwarfare.entity.vehicle.Tom6Entity t6 && t6.getHasMelon();
+    }
+
+    public static boolean tryReloadTom6Melon(VehicleEntity vehicle) {
+        if (!(vehicle instanceof com.atsuishio.superbwarfare.entity.vehicle.Tom6Entity t6) || t6.getHasMelon()) {
+            return false;
+        }
+        t6.modifyGunData("MelonBomb", data -> data.ammo.set(1));
+        return t6.getHasMelon();
+    }
+
+    // Ensures vehicles crewed by non-PMC/BHQ factions (US, RU, Terrorist, VDF) never sit on 0-ammo
+    // magazines when spawned empty, without consuming player ammo items.
+    public static void ensureInfiniteFactionMagazinesLoaded(VehicleEntity vehicle) {
+        if (vehicle.isWreck()) return;
+        if (isTom6(vehicle)) {
+            if (!tom6HasMelon(vehicle)) {
+                tryReloadTom6Melon(vehicle);
+            }
+            return;
+        }
+        int maxSeats = Math.max(1, vehicle.getMaxPassengers());
+        for (int s = 0; s < maxSeats; s++) {
+            SeatInfo info = vehicle.getSeat(s);
+            if (info == null || info.weapons().isEmpty()) continue;
+            for (int w = 0; w < info.weapons().size(); w++) {
+                GunData gun = gunData(vehicle, s, w);
+                if (gun == null) continue;
+                try {
+                    if (gun.useBackpackAmmo() || gun.reloading()) continue;
+                    if (gun.ammo.get() > 0) continue;
+                    Integer magObj = gun.get(GunProp.MAGAZINE);
+                    int mag = (magObj != null && magObj > 0) ? magObj : 1;
+                    gun.ammo.set(mag);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    // Tom6Entity.baseTick only fires MelonBomb when firstPassenger instanceof Player.
+    // Invoke GunData.shoot directly with CCIP release timing so AI pilots can bomb with Tom-6.
+    public static boolean tryAiDropTom6Melon(VehicleEntity vehicle, Mob pilot, Vec3 targetPos, Vec3 targetVel) {
+        if (!(vehicle instanceof com.atsuishio.superbwarfare.entity.vehicle.Tom6Entity t6)) return false;
+        if (!t6.getHasMelon() || t6.onGround() || !(t6.level() instanceof ServerLevel sl)) return false;
+        Vec3 vPlane = t6.getDeltaMovement();
+        if (vPlane.horizontalDistanceSqr() < 0.25D) return false;
+        Vec3 p0 = t6.position().add(0.0D, 0.3D, 0.0D);
+        double dy = p0.y - targetPos.y;
+        if (dy < 16.0D) return false;
+
+        double g = 0.05D;
+        double b = vPlane.y + 0.5D * g;
+        double disc = b * b + 2.0D * g * dy;
+        if (disc <= 0.0D) return false;
+        double tFall = (b + Math.sqrt(disc)) / g;
+        if (tFall <= 1.0D || tFall > 220.0D) return false;
+
+        double impX = p0.x + vPlane.x * tFall;
+        double impZ = p0.z + vPlane.z * tFall;
+        double leadX = targetPos.x + targetVel.x * tFall;
+        double leadZ = targetPos.z + targetVel.z * tFall;
+        if ((impX - leadX) * (impX - leadX) + (impZ - leadZ) * (impZ - leadZ) > 7.5D * 7.5D) {
+            return false;
+        }
+        final boolean[] fired = {false};
+        t6.modifyGunData("MelonBomb", data -> {
+            if (!data.hasEnoughAmmoToShoot(t6)) return;
+            Vec3 dir = vPlane.lengthSqr() > 1.0E-4D ? vPlane.normalize() : t6.getLookAngle();
+            com.atsuishio.superbwarfare.data.gun.ShootParameters params =
+                    new com.atsuishio.superbwarfare.data.gun.ShootParameters(
+                            t6, pilot, sl, p0, dir, data, 0.0D, false, null, targetPos);
+            data.shoot(params);
+            fired[0] = true;
+        });
+        if (fired[0]) {
+            sl.playSound(null, t6.blockPosition(), net.minecraft.sounds.SoundEvents.DISPENSER_DISPENSE,
+                    net.minecraft.sounds.SoundSource.NEUTRAL, 1.0F, 1.0F);
+        }
+        return fired[0];
+    }
+
+    public static double safeBombDropAgl(VehicleEntity plane, int seat, int slot) {
+        GunData gun = gunData(plane, seat, slot);
+        if (gun != null) {
+            try {
+                ProjectileInfo pi = gun.get(GunProp.PROJECTILE);
+                if (pi != null && pi.getId() != null) {
+                    String pid = pi.getId().toString().toLowerCase(Locale.ROOT);
+                    if (pid.contains("mk_84")) return 58.0D;
+                    if (pid.contains("mk_82") || pid.contains("sc_250")) return 38.0D;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return 26.0D;
+    }
+
+    // Selects optimal pilot weapon slot for fixed-wing attack / fighter runs (e.g. A-10A Cannon/Rocket/Bomb/Missile).
+    // Returns slot index or -1 if none usable.
+    public static int selectPlaneAttackWeapon(VehicleEntity plane, int seat, Entity target,
+                                              double distH, double agl, boolean preferBomb) {
+        SeatInfo info = plane.getSeat(seat);
+        if (info == null || info.weapons().isEmpty()) return -1;
+        boolean air = isAirEntity(target);
+        boolean armored = isArmoredTarget(target);
+        int cannonSlot = -1;
+        int rocketSlot = -1;
+        int bombSlot = -1;
+        int agmSlot = -1;
+        int aamSlot = -1;
+        int scalpSlot = -1;
+        int harmSlot = -1;
+        ServerLevel sl = plane.level() instanceof ServerLevel s ? s : null;
+        boolean targetEmitting = sl != null && UltimaRatioCompat.isEmittingRadar(sl, target);
+        for (int i = 0; i < info.weapons().size(); i++) {
+            if (isLaserSlot(plane, seat, i)) continue;
+            int role = classifySlot(plane, seat, i);
+            if (role == UNCLASSIFIED || !hasAmmoForSlot(plane, seat, i)) continue;
+            if (isBombSlot(plane, seat, i)) {
+                if (bombSlot < 0) bombSlot = i;
+            } else if (isRocketSlot(plane, seat, i)) {
+                if (rocketSlot < 0) rocketSlot = i;
+            } else if (isHarmSlot(plane, seat, i)) {
+                if (harmSlot < 0) harmSlot = i;
+            } else if (isScalpSlot(plane, seat, i)) {
+                if (scalpSlot < 0) scalpSlot = i;
+            } else if (role == WEAPON_SPECIAL) {
+                if (isAaMissileSlot(plane, seat, i)) {
+                    if (aamSlot < 0) aamSlot = i;
+                } else if (agmSlot < 0) {
+                    agmSlot = i;
+                }
+            } else if (cannonSlot < 0) {
+                cannonSlot = i;
+            }
+        }
+        int chosen = -1;
+        if (air) {
+            if (aamSlot >= 0) {
+                ensureAaMissileAmmoSelected(plane, gunData(plane, seat, aamSlot));
+            }
+            boolean aamReady = aamSlot >= 0 && isSlotReadyToFire(plane, seat, aamSlot);
+            if (aamReady && distH >= 72.0D) chosen = aamSlot;
+            else if (cannonSlot >= 0 && distH <= 215.0D) chosen = cannonSlot;
+            else if (aamSlot >= 0) chosen = aamSlot;
+            else if (cannonSlot >= 0) chosen = cannonSlot;
+            else if (rocketSlot >= 0 && distH <= 145.0D) chosen = rocketSlot;
+        } else {
+            if (harmSlot >= 0 && targetEmitting && distH >= 100.0D) {
+                chosen = harmSlot;
+            } else if (scalpSlot >= 0 && distH >= 180.0D) {
+                chosen = scalpSlot;
+            } else if (agmSlot >= 0 && armored && distH >= 135.0D) {
+                chosen = agmSlot;
+            } else if (bombSlot >= 0 && preferBomb && agl >= safeBombDropAgl(plane, seat, bombSlot)) {
+                chosen = bombSlot;
+            } else if (rocketSlot >= 0 && distH >= 85.0D && distH <= 165.0D
+                    && (cannonSlot < 0 || plane.getWeaponHeat(seat) >= 65.0F || !armored)) {
+                chosen = rocketSlot;
+            } else if (cannonSlot >= 0) {
+                chosen = cannonSlot;
+            } else if (rocketSlot >= 0) {
+                chosen = rocketSlot;
+            } else if (bombSlot >= 0 && agl >= safeBombDropAgl(plane, seat, bombSlot)) {
+                chosen = bombSlot;
+            } else if (agmSlot >= 0) {
+                chosen = agmSlot;
+            } else if (scalpSlot >= 0) {
+                chosen = scalpSlot;
+            }
+        }
+        if (chosen >= 0 && plane.getSelectedWeapon(seat) != chosen) {
+            plane.changeWeapon(seat, chosen, false);
+        }
+        return chosen;
+    }
+
+    private static boolean isSlotReadyToFire(VehicleEntity vehicle, int seat, int slot) {
+        GunData gun = gunData(vehicle, seat, slot);
+        if (gun == null) return false;
+        try {
+            if (gun.reloading()) return false;
+            return gun.canShoot(vehicle.getAmmoSupplier());
+        } catch (Throwable ignored) {
+            return hasAmmoForSlot(vehicle, seat, slot);
+        }
+    }
+
+    // Dual-purpose AAM/HARM pylons (UR F-35A AAM, Rafale Meteor) can sit on HARM ammo;
+    // switch back to the anti-air missile consumer before air-to-air engagements.
+    private static void ensureAaMissileAmmoSelected(VehicleEntity vehicle, @Nullable GunData gun) {
+        if (gun == null) return;
+        try {
+            List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
+            if (consumers == null || consumers.size() <= 1) return;
+            int orig = gun.selectedAmmoType.get();
+            AmmoConsumer cur = orig >= 0 && orig < consumers.size() ? consumers.get(orig) : null;
+            if (cur != null && cur.getAmmo() != null
+                    && cur.getAmmo().toLowerCase(Locale.ROOT).contains("anti_air_missile")) {
+                return;
+            }
+            for (int i = 0; i < consumers.size(); i++) {
+                AmmoConsumer c = consumers.get(i);
+                if (c != null && c.getAmmo() != null
+                        && c.getAmmo().toLowerCase(Locale.ROOT).contains("anti_air_missile")) {
+                    gun.changeAmmoConsumer(i, vehicle);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // Exact discrete-Euler server-side CCIP bomb drop solver (VehicleEntity.bombHitPos returns ZERO on server).
+    // SBW sets initial bomb velocity v0 = k * vPlane (zero air drag, gravity g = 0.06..0.07).
+    public static boolean tryAiDropBombCcip(VehicleEntity plane, Mob pilot, Vec3 targetPos, Vec3 targetVel) {
+        int seat = plane.getSeatIndex(pilot);
+        if (seat < 0 || !plane.canShoot(pilot)) return false;
+        int slot = plane.getSelectedWeapon(seat);
+        if (!isBombSlot(plane, seat, slot)) return false;
+        if (Math.abs(plane.getRoll()) > 20.0F) return false;
+
+        Vec3 vPlane = plane.getDeltaMovement();
+        if (vPlane.horizontalDistanceSqr() < 0.36D) return false; // need >= 0.6 b/t forward airspeed
+
+        GunData gun = gunData(plane, seat, slot);
+        double k = 0.95D;
+        double g = 0.06D;
+        if (gun != null) {
+            try {
+                Double velObj = gun.get(GunProp.VELOCITY);
+                if (velObj != null && velObj > 0.1D) k = velObj;
+                Double gObj = gun.get(GunProp.GRAVITY);
+                if (gObj != null && gObj > 0.005D) g = gObj;
+            } catch (Throwable ignored) {
+            }
+        }
+        Vec3 p0 = plane.getShootPos(pilot, 1.0F);
+        double dy = p0.y - targetPos.y;
+        if (dy < safeBombDropAgl(plane, seat, slot) - 6.0D) return false;
+
+        Vec3 v0 = vPlane.scale(k);
+        double b = v0.y + 0.5D * g;
+        double disc = b * b + 2.0D * g * dy;
+        if (disc <= 0.0D) return false;
+        double tFall = (b + Math.sqrt(disc)) / g;
+        if (tFall <= 1.0D || tFall > 240.0D) return false;
+
+        double impX = p0.x + v0.x * tFall;
+        double impZ = p0.z + v0.z * tFall;
+        double leadX = targetPos.x + targetVel.x * tFall;
+        double leadZ = targetPos.z + targetVel.z * tFall;
+        double missSq = (impX - leadX) * (impX - leadX) + (impZ - leadZ) * (impZ - leadZ);
+        if (missSq <= 8.0D * 8.0D) {
+            plane.vehicleShoot(pilot, (java.util.UUID) null, targetPos);
+            return true;
+        }
+        return false;
+    }
+
+    // Fixed-forward plane cannon/rocket/missile fire helper with heat discipline and SCALP null-UUID safety.
+    public static boolean tryAiFirePlaneForward(VehicleEntity plane, Mob pilot, Entity target, double coneDeg) {
+        int seat = plane.getSeatIndex(pilot);
+        if (seat < 0 || !plane.canShoot(pilot)) return false;
+        int slot = plane.getSelectedWeapon(seat);
+        if (slot < 0) return false;
+
+        // Heat discipline: never overheat GAU-8 / 30mm / .50 cal to 100 lock
+        if (!isBombSlot(plane, seat, slot) && !isRocketSlot(plane, seat, slot)
+                && classifySlot(plane, seat, slot) != WEAPON_SPECIAL) {
+            if (plane.getWeaponHeat(pilot) >= 75.0F) return false;
+        }
+
+        Entity aimTarget = target.getVehicle() != null ? target.getVehicle() : target;
+        Vec3 targetPos = aimTarget.getBoundingBox().getCenter();
+        Vec3 shootPos = plane.getShootPos(pilot, 1.0F);
+        Vec3 barrel = plane.getShootVec(pilot, 1.0F);
+        if (barrel == null || barrel.lengthSqr() < 1.0E-6D) return false;
+
+        GunData gun = gunData(plane, seat, slot);
+        double projVel = gun != null ? plane.getProjectileVelocity(gun) : 20.0D;
+        double projGrav = gun != null ? plane.getProjectileGravity(gun) : 0.05D;
+        Vec3 alignDir;
+        if (classifySlot(plane, seat, slot) == WEAPON_SPECIAL) {
+            alignDir = targetPos.subtract(shootPos);
+        } else {
+            double dist = shootPos.distanceTo(targetPos);
+            double tFlight = dist / Math.max(4.0D, projVel);
+            Vec3 leadPos = targetPos.add(aimTarget.getDeltaMovement().scale(tFlight))
+                    .add(0.0D, 0.5D * projGrav * tFlight * tFlight, 0.0D);
+            alignDir = leadPos.subtract(shootPos);
+        }
+        if (alignDir.lengthSqr() < 1.0E-6D) return false;
+        double cos = barrel.normalize().dot(alignDir.normalize());
+        if (cos < Math.cos(Math.toRadians(coneDeg))) return false;
+
+        // SCALP-EG reads ONLY targetPos and breaks if targetUUID is non-null.
+        // AGM-88 HARM resolves its emitter target from Rwr.ARM_CHOICE keyed by shooter UUID.
+        if (isHarmSlot(plane, seat, slot)) {
+            UltimaRatioCompat.setHarmTargetChoice(pilot.getUUID(), aimTarget.getStringUUID());
+        }
+        java.util.UUID targetId = isScalpSlot(plane, seat, slot) ? null : aimTarget.getUUID();
+        plane.vehicleShoot(pilot, targetId, targetPos);
+        return true;
+    }
+
+    // Direct gunship side-turret firing (AC-130H seats 1/2/3 using Directions:["Passenger"]).
+    // Aims the gunner mob's look vector directly with ballistic lead so all 3 gunners fire
+    // concurrently without clobbering the shared AI_PASSENGER_WEAPON_TARGET_UUID field.
+    public static boolean tryAiFireAc130Gunner(VehicleEntity gunship, Mob gunner, Vec3 targetPos,
+                                               Vec3 targetVel, @Nullable java.util.UUID targetUuid) {
+        int seat = gunship.getSeatIndex(gunner);
+        if (seat <= 0 || !gunship.canShoot(gunner)) return false;
+        int slot = gunship.getSelectedWeapon(seat);
+        if (slot < 0) return false;
+        if (gunship.getWeaponHeat(gunner) >= 80.0F) return false;
+
+        Vec3 shootPos = gunship.getShootPos(gunner, 1.0F);
+        GunData gun = gunData(gunship, seat, slot);
+        double projVel = gun != null ? Math.max(8.0D, gunship.getProjectileVelocity(gun)) : 16.0D;
+        double projGrav = gun != null ? gunship.getProjectileGravity(gun) : 0.05D;
+        double dist = shootPos.distanceTo(targetPos);
+        if (dist > 260.0D || dist < 15.0D) return false;
+
+        double tFlight = dist / projVel;
+        Vec3 leadPos = targetPos.add(targetVel.scale(tFlight))
+                .add(0.0D, 0.5D * projGrav * tFlight * tFlight, 0.0D);
+        Vec3 aimVec = leadPos.subtract(shootPos);
+        double horiz = Math.hypot(aimVec.x, aimVec.z);
+        if (horiz < 1.0E-3D) return false;
+
+        // Check portside firing arc: target must be roughly on the left beam of the gunship
+        double yawRad = Math.toRadians(gunship.getYRot());
+        double leftX = Math.cos(yawRad);
+        double leftZ = Math.sin(yawRad);
+        double portDot = (aimVec.x * leftX + aimVec.z * leftZ) / horiz;
+        if (portDot < 0.45D) return false; // outside ~63 deg portside beam arc
+
+        float aimYaw = (float) (net.minecraft.util.Mth.atan2(-aimVec.x, aimVec.z) * (180.0D / Math.PI));
+        float aimPitch = (float) (-Math.toDegrees(Math.atan2(aimVec.y, horiz)));
+        if (aimPitch < -5.0F || aimPitch > 68.0F) return false;
+
+        gunner.setYRot(aimYaw);
+        gunner.setYHeadRot(aimYaw);
+        gunner.setXRot(aimPitch);
+        gunship.vehicleShoot(gunner, targetUuid, leadPos);
+        return true;
+    }
+
+    // Unmanned UCAV weapon fire (MQ-9 Reaper / Vsr700Entity where operator does not ride seat 0).
+    public static boolean tryAiFireUcavWeapon(VehicleEntity ucav, Mob operator, int slot,
+                                              Vec3 targetPos, Vec3 targetVel, @Nullable java.util.UUID targetUuid) {
+        if (!(ucav.level() instanceof ServerLevel sl)) return false;
+        SeatInfo seat0 = ucav.getSeat(0);
+        if (seat0 == null || slot < 0 || slot >= seat0.weapons().size()) return false;
+        if (isLaserSlot(ucav, 0, slot)) return false;
+        String weaponName = seat0.weapons().get(slot);
+        GunData gun = gunData(ucav, 0, slot);
+        if (gun == null || !hasAmmoForSlot(ucav, 0, slot)) return false;
+
+        if (ucav.getSelectedWeapon(0) != slot) {
+            ucav.changeWeapon(0, slot, false);
+        }
+
+        Vec3 shootPos = ucav.getShootPos(weaponName, 1.0F);
+        if (shootPos == null || shootPos.lengthSqr() < 1.0E-4D) {
+            shootPos = ucav.position().add(0.0D, -0.5D, 0.0D);
+        }
+
+        if (isBombSlot(ucav, 0, slot)) {
+            if (Math.abs(ucav.getRoll()) > 16.0F) return false;
+            Vec3 vPlane = ucav.getDeltaMovement();
+            if (vPlane.horizontalDistanceSqr() < 0.30D) return false;
+            double dy = shootPos.y - targetPos.y;
+            if (dy < safeBombDropAgl(ucav, 0, slot) - 6.0D) return false;
+            double k = 0.95D;
+            double g = 0.06D;
+            try {
+                Double velObj = gun.get(GunProp.VELOCITY);
+                if (velObj != null && velObj > 0.1D) k = velObj;
+                Double gObj = gun.get(GunProp.GRAVITY);
+                if (gObj != null && gObj > 0.005D) g = gObj;
+            } catch (Throwable ignored) {}
+            Vec3 v0 = vPlane.scale(k);
+            double b = v0.y + 0.5D * g;
+            double disc = b * b + 2.0D * g * dy;
+            if (disc <= 0.0D) return false;
+            double tFall = (b + Math.sqrt(disc)) / g;
+            if (tFall <= 1.0D || tFall > 240.0D) return false;
+            double impX = shootPos.x + v0.x * tFall;
+            double impZ = shootPos.z + v0.z * tFall;
+            double leadX = targetPos.x + targetVel.x * tFall;
+            double leadZ = targetPos.z + targetVel.z * tFall;
+            if ((impX - leadX) * (impX - leadX) + (impZ - leadZ) * (impZ - leadZ) > 6.5D * 6.5D) {
+                return false;
+            }
+            Vec3 dropDir = vPlane.normalize();
+            UltimaRatioCompat.setUcavAim(ucav, shootPos, dropDir);
+            final boolean[] dropped = {false};
+            final Vec3 fPos = shootPos;
+            ucav.modifyGunData(weaponName, data -> {
+                if (!data.hasEnoughAmmoToShoot(ucav)) return;
+                data.shoot(new com.atsuishio.superbwarfare.data.gun.ShootParameters(
+                        ucav, operator, sl, fPos, dropDir, data, 0.0D, false, null, targetPos));
+                ucav.afterShoot(data, fPos);
+                dropped[0] = true;
+            });
+            return dropped[0];
+        }
+
+        // Guided missile (Hellfire): aim sensor turret & launch directly via ShootParameters
+        Vec3 toTarget = targetPos.subtract(shootPos);
+        if (toTarget.lengthSqr() < 25.0D) return false;
+        Vec3 aimDir = toTarget.normalize();
+        UltimaRatioCompat.setUcavAim(ucav, shootPos, aimDir);
+        final boolean[] fired = {false};
+        final Vec3 fPos = shootPos;
+        ucav.modifyGunData(weaponName, data -> {
+            if (!data.hasEnoughAmmoToShoot(ucav)) return;
+            data.shoot(new com.atsuishio.superbwarfare.data.gun.ShootParameters(
+                    ucav, operator, sl, fPos, aimDir, data, 0.0D, false, targetUuid, targetPos));
+            ucav.afterShoot(data, fPos);
+            ucav.playShootSound3p(operator, data, fPos);
+            fired[0] = true;
+        });
+        return fired[0];
     }
 }

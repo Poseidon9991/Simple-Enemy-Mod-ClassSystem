@@ -2,6 +2,7 @@ package com.poseidon.sem_classsystem.compat.sbw.ground;
 
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
 import com.poseidon.sem_classsystem.compat.sbw.HullClassifier;
+import com.poseidon.sem_classsystem.compat.sbw.UnitCrewAdapter;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Mob;
@@ -23,8 +24,8 @@ public final class GroundVehicleNavigator {
 
     private static final int PATH_RANGE = 48;
     private static final int PATH_VERT = 14;
-    private static final int REPATH_INTERVAL_TICKS = 36;
-    private static final int STUCK_WINDOW_TICKS = 24;
+    private static final int REPATH_INTERVAL_TICKS = 40;
+    private static final int STUCK_WINDOW_TICKS = 36;
     private static final int REVERSE_RECOVERY_TICKS = 22;
     private static final int TRAIL_SIZE = 16;
     private static final int MAX_SEARCHES_PER_TICK = 2;
@@ -60,22 +61,39 @@ public final class GroundVehicleNavigator {
 
     private Vec3 stuckAnchor;
     private int stuckTicks = 0;
+    private int turningStuckTicks = 0;
     private int reverseTicks = 0;
     private int convoyYieldTicks = 0;
+    private int convoyCheckCooldown = 0;
+    private int convoySidestepTicks = 0;
+    private int convoySidestepSign = 0;
     private boolean wheelReverseTurnRight = true;
     private boolean waterRecoveryAttempted = false;
+    private boolean kTurnActive = false;
+    private boolean facingPivotActive = false;
 
     public void reset() {
         this.activePath = null;
         this.pathIndex = 0;
         this.lastGoal = null;
+        this.lastSearchTick = Long.MIN_VALUE;
         this.failedSearchCount = 0;
         this.angleCursor = 0;
         this.stuckTicks = 0;
+        this.turningStuckTicks = 0;
         this.reverseTicks = 0;
         this.convoyYieldTicks = 0;
+        this.convoyCheckCooldown = 0;
+        this.convoySidestepTicks = 0;
+        this.convoySidestepSign = 0;
         this.stuckAnchor = null;
         this.waterRecoveryAttempted = false;
+        this.kTurnActive = false;
+        this.facingPivotActive = false;
+        this.trailHead = 0;
+        this.trailCount = 0;
+        this.lastTrailSample = Long.MIN_VALUE;
+        this.badCells.clear();
     }
 
     public static void stop(VehicleEntity vehicle) {
@@ -86,6 +104,11 @@ public final class GroundVehicleNavigator {
     }
 
     public boolean driveToward(VehicleEntity vehicle, Mob driver, Vec3 goalPos) {
+        if (com.poseidon.sem_classsystem.compat.sbw.UltimaRatioCompat.isCaesarDrivingBlocked(vehicle)) {
+            com.poseidon.sem_classsystem.compat.sbw.UltimaRatioCompat.requestCaesarPackUp(vehicle);
+            stop(vehicle);
+            return true;
+        }
         long now = vehicle.level().getGameTime();
         // If spawned or pushed into water, steer back toward the last dry breadcrumb or reverse out
         if (!vehicle.isInWater()) {
@@ -103,16 +126,28 @@ public final class GroundVehicleNavigator {
             return true;
         }
 
-        // Convoy spacing: yield briefly if another ground vehicle is directly ahead in our path
+        // Convoy spacing: yield briefly if bumper-close, or steer laterally around a friendly vehicle ahead
         if (this.convoyYieldTicks > 0) {
             this.convoyYieldTicks--;
             stop(vehicle);
             return true;
         }
-        if ((vehicle.tickCount & 3) == 0 && isVehicleDirectlyAhead(vehicle)) {
-            this.convoyYieldTicks = 6;
-            stop(vehicle);
-            return true;
+        if (this.convoySidestepTicks > 0) {
+            this.convoySidestepTicks--;
+        }
+        if (this.convoyCheckCooldown > 0) {
+            this.convoyCheckCooldown--;
+        } else {
+            this.convoyCheckCooldown = 3;
+            int ahead = isVehicleDirectlyAhead(vehicle, driver);
+            if (ahead == 1) {
+                this.convoyYieldTicks = 4;
+                stop(vehicle);
+                return true;
+            } else if (ahead == 2 || ahead == -2) {
+                this.convoySidestepTicks = 6;
+                this.convoySidestepSign = ahead > 0 ? 1 : -1;
+            }
         }
 
         // Recompute A* path if needed (with backoff on repeated unreachable goals + global per-tick budget)
@@ -125,7 +160,7 @@ public final class GroundVehicleNavigator {
             double ldz = lastNode.z + 0.5D - vehicle.getZ();
             finalNodeReached = (ldx * ldx + ldz * ldz) <= reachSq;
         }
-        boolean goalMoved = this.lastGoal == null || this.lastGoal.distanceToSqr(goalPos) > 36.0D;
+        boolean goalMoved = this.lastGoal == null || this.lastGoal.distanceToSqr(goalPos) > 64.0D;
         boolean pathDone = this.activePath == null
                 || this.pathIndex >= this.activePath.getNodeCount()
                 || finalNodeReached;
@@ -164,18 +199,25 @@ public final class GroundVehicleNavigator {
             }
         }
 
-        int lookIdx = HullClassifier.isWheeled(vehicle)
-                ? Math.min(this.activePath.getNodeCount() - 1, this.pathIndex + 1)
-                : this.pathIndex;
+        // Pure-pursuit lookahead (3-5m ahead along A* path) eliminates block-by-block zig-zagging
+        int lookOffset = HullClassifier.isWheeled(vehicle) ? 4 : 3;
+        int lookIdx = Math.min(this.activePath.getNodeCount() - 1, this.pathIndex + lookOffset);
         Node wp = this.activePath.getNode(lookIdx);
         Vec3 steerTarget = new Vec3(wp.x + 0.5D, wp.y, wp.z + 0.5D);
 
-        // Stuck detection -> penalize current obstacle cell, reverse along safe trail, force reroute
+        // Stuck detection -> penalize current obstacle cell, reverse along safe trail, force reroute.
+        // Allow tracked in-place pivots briefly, but cap pivot grace (~60t) so wall-spinners still recover.
+        boolean turningInPlace = Math.abs(Mth.wrapDegrees(vehicle.getYRot() - vehicle.yRotO)) > 0.45F;
         if (this.stuckAnchor == null) {
             this.stuckAnchor = vehicle.position();
             this.stuckTicks = 0;
-        } else if (vehicle.position().distanceToSqr(this.stuckAnchor) < 0.35D) {
-            this.stuckTicks++;
+            this.turningStuckTicks = 0;
+        } else if (vehicle.position().distanceToSqr(this.stuckAnchor) < 0.25D) {
+            if (!turningInPlace) {
+                this.stuckTicks++;
+            } else if (++this.turningStuckTicks >= 60) {
+                this.stuckTicks++;
+            }
             if (this.stuckTicks >= STUCK_WINDOW_TICKS) {
                 BlockPos blocked = vehicle.blockPosition();
                 this.badCells.put(blocked.asLong(), now + 200L);
@@ -185,6 +227,7 @@ public final class GroundVehicleNavigator {
                 this.activePath = null;
                 this.lastSearchTick = Long.MIN_VALUE;
                 this.stuckTicks = 0;
+                this.turningStuckTicks = 0;
                 this.stuckAnchor = null;
                 steerReverseRecovery(vehicle);
                 return true;
@@ -192,6 +235,17 @@ public final class GroundVehicleNavigator {
         } else {
             this.stuckAnchor = vehicle.position();
             this.stuckTicks = 0;
+            this.turningStuckTicks = 0;
+        }
+
+        if (this.convoySidestepTicks > 0 && this.convoySidestepSign != 0) {
+            Vector3f fwd = vehicle.getForwardDirection();
+            double flen = Math.hypot(fwd.x(), fwd.z());
+            if (flen > 1.0E-4D) {
+                double perpX = -(fwd.z() / flen) * this.convoySidestepSign;
+                double perpZ = (fwd.x() / flen) * this.convoySidestepSign;
+                steerTarget = steerTarget.add(perpX * 5.0D, 0.0D, perpZ * 5.0D);
+            }
         }
 
         steerToPoint(vehicle, steerTarget);
@@ -199,16 +253,48 @@ public final class GroundVehicleNavigator {
     }
 
     public void faceBearing(VehicleEntity vehicle, Vec3 lookTarget) {
-        double bearingErr = bearingErrorRad(vehicle, lookTarget);
-        if (Math.abs(bearingErr) <= Math.toRadians(8.0D)) {
-            vehicle.setForwardInputDown(false);
-            vehicle.setBackInputDown(false);
-            vehicle.setLeftInputDown(false);
-            vehicle.setRightInputDown(false);
+        faceBearing(vehicle, lookTarget, true);
+    }
+
+    public void faceBearing(VehicleEntity vehicle, Vec3 lookTarget, boolean allowWheeledRock) {
+        if (com.poseidon.sem_classsystem.compat.sbw.UltimaRatioCompat.isCaesarDrivingBlocked(vehicle)) {
+            com.poseidon.sem_classsystem.compat.sbw.UltimaRatioCompat.requestCaesarPackUp(vehicle);
+            stop(vehicle);
             return;
         }
+        double bearingErr = bearingErrorRad(vehicle, lookTarget);
+        double absDeg = Math.abs(Math.toDegrees(bearingErr));
+
+        // Wheeled hulls with a full-traverse turret (or on HOLD_POSITION) hold steady instead of rocking
+        float yawSpan = vehicle.getTurretMaxYaw() - vehicle.getTurretMinYaw();
+        boolean fullTurret = vehicle.hasTurret()
+                && (yawSpan >= 340.0F || (vehicle.getTurretMinYaw() <= -175.0F && vehicle.getTurretMaxYaw() >= 175.0F));
+        if (HullClassifier.isWheeled(vehicle) && (!allowWheeledRock || fullTurret)) {
+            this.facingPivotActive = false;
+            stop(vehicle);
+            return;
+        }
+
+        // Hysteresis deadband prevents twitching around the target bearing; tighten for narrow-traverse guns (Caesar +-17 deg)
+        boolean narrowTraverse = vehicle.hasTurret() && yawSpan > 0.0F && yawSpan < 60.0F;
+        double startDeg = narrowTraverse ? 11.0D : (HullClassifier.isWheeled(vehicle) ? 20.0D : 18.0D);
+        double stopDeg = narrowTraverse ? 6.0D : 8.0D;
+        if (this.facingPivotActive) {
+            if (absDeg <= stopDeg) {
+                this.facingPivotActive = false;
+                stop(vehicle);
+                return;
+            }
+        } else {
+            if (absDeg <= startDeg) {
+                stop(vehicle);
+                return;
+            }
+            this.facingPivotActive = true;
+        }
+
         if (HullClassifier.isWheeled(vehicle)) {
-            boolean revPhase = (vehicle.tickCount % 30) >= 15;
+            boolean revPhase = (vehicle.tickCount % 64) >= 32;
             vehicle.setForwardInputDown(!revPhase);
             vehicle.setBackInputDown(revPhase);
             vehicle.setLeftInputDown(revPhase ? (bearingErr > 0.0D) : (bearingErr < 0.0D));
@@ -221,28 +307,89 @@ public final class GroundVehicleNavigator {
         vehicle.setRightInputDown(bearingErr > 0.0D);
     }
 
-    private void steerToPoint(VehicleEntity vehicle, Vec3 target) {
-        double err = bearingErrorRad(vehicle, target);
-        double absErr = Math.abs(err);
-
-        if (HullClassifier.isWheeled(vehicle) && absErr > Math.toRadians(110.0D)) {
-            // Wheeled K-turn: reverse while turning opposite to swing nose onto bearing
-            vehicle.setForwardInputDown(false);
-            vehicle.setBackInputDown(true);
-            vehicle.setLeftInputDown(err > 0.0D);
-            vehicle.setRightInputDown(err < 0.0D);
+    public void reverseAwayFrom(VehicleEntity vehicle, Vec3 threatPos) {
+        this.kTurnActive = false;
+        if (!isRearSafeToReverse(vehicle)) {
+            stop(vehicle);
             return;
         }
+        double err = bearingErrorRad(vehicle, threatPos);
+        double absDeg = Math.abs(Math.toDegrees(err));
+        vehicle.setForwardInputDown(false);
+        vehicle.setBackInputDown(true);
+        if (absDeg > 14.0D && absDeg < 120.0D) {
+            // Keep front armor pointed toward the threat while reversing away
+            vehicle.setLeftInputDown(err > 0.0D);
+            vehicle.setRightInputDown(err < 0.0D);
+        } else {
+            vehicle.setLeftInputDown(false);
+            vehicle.setRightInputDown(false);
+        }
+    }
 
-        boolean needTurn = absErr > Math.toRadians(5.0D);
+    private static boolean isRearSafeToReverse(VehicleEntity vehicle) {
+        Vector3f fwd = vehicle.getForwardDirection();
+        double fx = fwd.x();
+        double fz = fwd.z();
+        double flen = Math.hypot(fx, fz);
+        if (flen < 1.0E-4D) return true;
+        double probeDist = Math.max(2.5D, vehicle.getBbWidth() * 0.65D + 1.5D);
+        int rx = Mth.floor(vehicle.getX() - (fx / flen) * probeDist);
+        int rz = Mth.floor(vehicle.getZ() - (fz / flen) * probeDist);
+        int ry = vehicle.getBlockY();
+        var level = vehicle.level();
+        if (!level.hasChunk(rx >> 4, rz >> 4)) return false;
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        // Reject water at rear
+        m.set(rx, ry, rz);
+        if (!level.getFluidState(m).isEmpty()) return false;
+        m.set(rx, ry - 1, rz);
+        if (!level.getFluidState(m).isEmpty()) return false;
+        // Require solid ground within 2 blocks down so reversing never backs off a cliff
+        for (int dy = 1; dy >= -2; dy--) {
+            m.set(rx, ry + dy - 1, rz);
+            var st = level.getBlockState(m);
+            if (!st.isAir() && st.getFluidState().isEmpty() && !st.getCollisionShape(level, m).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void steerToPoint(VehicleEntity vehicle, Vec3 target) {
+        this.facingPivotActive = false;
+        double err = bearingErrorRad(vehicle, target);
+        double absDeg = Math.abs(Math.toDegrees(err));
+
+        if (HullClassifier.isWheeled(vehicle)) {
+            if (this.kTurnActive) {
+                if (absDeg < 80.0D) {
+                    this.kTurnActive = false;
+                }
+            } else if (absDeg > 132.0D && vehicle.distanceToSqr(target) > 36.0D) {
+                this.kTurnActive = true;
+            }
+            if (this.kTurnActive) {
+                // Committed K-turn with hysteresis so wheels never oscillate across the threshold
+                vehicle.setForwardInputDown(false);
+                vehicle.setBackInputDown(true);
+                vehicle.setLeftInputDown(err > 0.0D);
+                vehicle.setRightInputDown(err < 0.0D);
+                return;
+            }
+        } else {
+            this.kTurnActive = false;
+        }
+
+        boolean needTurn = absDeg > 8.0D;
         vehicle.setLeftInputDown(needTurn && err < 0.0D);
         vehicle.setRightInputDown(needTurn && err > 0.0D);
 
-        if (HullClassifier.isTracked(vehicle) && absErr > Math.toRadians(35.0D)) {
+        if (HullClassifier.isTracked(vehicle) && absDeg > 42.0D) {
             // Tracked pivot in place before driving forward
             vehicle.setForwardInputDown(false);
             vehicle.setBackInputDown(false);
-        } else if (HullClassifier.isWheeled(vehicle) && absErr > Math.toRadians(45.0D)) {
+        } else if (HullClassifier.isWheeled(vehicle) && absDeg > 52.0D) {
             boolean throttlePulse = (vehicle.tickCount % 3) != 0;
             vehicle.setForwardInputDown(throttlePulse);
             vehicle.setBackInputDown(false);
@@ -255,9 +402,19 @@ public final class GroundVehicleNavigator {
     private void steerReverseRecovery(VehicleEntity vehicle) {
         vehicle.setForwardInputDown(false);
         vehicle.setBackInputDown(true);
-        if (this.trailCount > 0) {
+        while (this.trailCount > 0) {
             int idx = (this.trailHead - 1 + TRAIL_SIZE) % TRAIL_SIZE;
-            Vec3 crumb = new Vec3(this.breadcrumbTrail[idx][0], this.breadcrumbTrail[idx][1], this.breadcrumbTrail[idx][2]);
+            double cx = this.breadcrumbTrail[idx][0];
+            double cy = this.breadcrumbTrail[idx][1];
+            double cz = this.breadcrumbTrail[idx][2];
+            double dx = cx - vehicle.getX();
+            double dz = cz - vehicle.getZ();
+            if (dx * dx + dz * dz < 4.0D) {
+                this.trailHead = idx;
+                this.trailCount--;
+                continue;
+            }
+            Vec3 crumb = new Vec3(cx, cy, cz);
             double err = bearingErrorRad(vehicle, crumb);
             double backErr = Mth.wrapDegrees(Math.toDegrees(err) - 180.0D);
             boolean turn = Math.abs(backErr) > 10.0D;
@@ -270,11 +427,20 @@ public final class GroundVehicleNavigator {
     }
 
     private void recordTrail(VehicleEntity vehicle, long now) {
-        if (now - this.lastTrailSample < 10L) return;
+        if (this.stuckTicks > 0 || now - this.lastTrailSample < 10L) return;
+        double vx = vehicle.getX();
+        double vy = vehicle.getY();
+        double vz = vehicle.getZ();
+        if (this.trailCount > 0) {
+            int prevIdx = (this.trailHead - 1 + TRAIL_SIZE) % TRAIL_SIZE;
+            double dx = vx - this.breadcrumbTrail[prevIdx][0];
+            double dz = vz - this.breadcrumbTrail[prevIdx][2];
+            if (dx * dx + dz * dz < 4.0D) return;
+        }
         this.lastTrailSample = now;
-        this.breadcrumbTrail[this.trailHead][0] = vehicle.getX();
-        this.breadcrumbTrail[this.trailHead][1] = vehicle.getY();
-        this.breadcrumbTrail[this.trailHead][2] = vehicle.getZ();
+        this.breadcrumbTrail[this.trailHead][0] = vx;
+        this.breadcrumbTrail[this.trailHead][1] = vy;
+        this.breadcrumbTrail[this.trailHead][2] = vz;
         this.trailHead = (this.trailHead + 1) % TRAIL_SIZE;
         if (this.trailCount < TRAIL_SIZE) this.trailCount++;
     }
@@ -332,19 +498,22 @@ public final class GroundVehicleNavigator {
             var at = level.getBlockState(m);
             if (!below.isAir() && below.getFluidState().isEmpty()
                     && !below.getCollisionShape(level, m.set(x, y - 1, z)).isEmpty()
-                    && at.getFluidState().isEmpty() && level.canSeeSky(m.set(x, y + 2, z))) {
+                    && at.getFluidState().isEmpty()
+                    && at.getCollisionShape(level, m.set(x, y, z)).isEmpty()
+                    && level.canSeeSky(m.set(x, y + 2, z))) {
                 return new BlockPos(x, y, z);
             }
         }
         return null;
     }
 
-    private static boolean isVehicleDirectlyAhead(VehicleEntity self) {
+    // Returns 0 = clear, 1 = brief yield (4 ticks), +2 / -2 = steer laterally (+perp / -perp).
+    private static int isVehicleDirectlyAhead(VehicleEntity self, Mob driver) {
         Vector3f fwd = self.getForwardDirection();
         double fx = fwd.x();
         double fz = fwd.z();
         double flen = Math.hypot(fx, fz);
-        if (flen < 1.0E-4D) return false;
+        if (flen < 1.0E-4D) return 0;
         fx /= flen;
         fz /= flen;
         double myHalf = self.getBbWidth() * 0.5D;
@@ -353,18 +522,39 @@ public final class GroundVehicleNavigator {
                 self.getBoundingBox().inflate(searchR, 3.0D, searchR),
                 other -> other != self && other.isAlive() && !other.isWreck()
                         && HullClassifier.isDrivableGroundHull(other));
+        int bestSidestep = 0;
         for (VehicleEntity other : list) {
             double dx = other.getX() - self.getX();
             double dz = other.getZ() - self.getZ();
             double dist = Math.hypot(dx, dz);
-            double minClearance = myHalf + other.getBbWidth() * 0.5D + 4.5D;
+            double hullSum = myHalf + other.getBbWidth() * 0.5D;
+            double minClearance = hullSum + 4.5D;
             if (dist < 0.1D || dist > minClearance) continue;
             double dot = (dx * fx + dz * fz) / dist;
-            if (dot >= 0.70D) {
-                return true;
+            if (dot < 0.70D) continue;
+
+            boolean friendly = !(other.getFirstPassenger() instanceof Mob otherDriver)
+                    || UnitCrewAdapter.isAllied(driver, otherDriver);
+            Vec3 otherVel = other.getDeltaMovement();
+            double velAlongFwd = otherVel.x * fx + otherVel.z * fz;
+            Vector3f otherFwd = other.getForwardDirection();
+            double oLen = Math.hypot(otherFwd.x(), otherFwd.z());
+            double headingDot = oLen > 1.0E-4D ? (fx * otherFwd.x() + fz * otherFwd.z()) / oLen : 0.0D;
+            boolean sameDirMoving = friendly && (velAlongFwd > 0.03D
+                    || (otherVel.horizontalDistanceSqr() > 0.0025D && headingDot >= 0.55D));
+
+            if (dist < hullSum + 2.2D) {
+                return 1;
+            }
+            if (sameDirMoving || friendly) {
+                double latDot = dx * (-fz) + dz * fx;
+                int sign = latDot > 0.15D ? -1 : (latDot < -0.15D ? 1 : ((self.getId() & 1) == 0 ? 1 : -1));
+                bestSidestep = sign * 2;
+            } else if (dot >= 0.85D) {
+                return 1;
             }
         }
-        return false;
+        return bestSidestep;
     }
 
     private static double bearingErrorRad(VehicleEntity vehicle, Vec3 target) {

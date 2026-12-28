@@ -27,6 +27,9 @@ public abstract class MixinUnitRenderProne {
     private void semcs$applyProneAndFlightTransform(LivingEntity entity, PoseStack poseStack,
                                                     float ageInTicks, float bodyYRot, float partialTicks,
                                                     CallbackInfo ci) {
+        if (entity.isPassenger()) {
+            return;
+        }
         if (entity instanceof Player player) {
             if (player.isAlive()) {
                 TanyaFlightAnim.applyPoseStackRotation(player, poseStack, ageInTicks);

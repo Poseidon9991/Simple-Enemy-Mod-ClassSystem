@@ -1,43 +1,38 @@
 package com.poseidon.sem_classsystem.compat.sbw;
 
+import com.poseidon.sem_classsystem.block.VehicleDepotBlockEntity;
+import com.poseidon.sem_classsystem.map.VehicleCatalogEntry;
+import com.poseidon.sem_classsystem.map.VehicleMarker;
+import com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio;
+import com.poseidon.sem_classsystem.network.PacketSyncVehiclePools;
+import com.poseidon.sem_classsystem.network.SemcsNetwork;
+import com.poseidon.sem_classsystem.world.WorldVehiclePools;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.fml.ModList;
+import net.minecraftforge.network.PacketDistributor;
 
 import javax.annotation.Nullable;
-import java.lang.reflect.Method;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 
 // Safe soft-dependency gate for Superb Warfare. Never imports SBW types so
 // common/UI/network classes can call isLoaded() or dispatch orders without
-// classloading SBW when the mod is absent.
+// classloading SBW when the mod is absent. Delegates through one typed SbwBridge
+// instance so any contract mismatch fails fast at bridge load time.
 public final class SbwCompat {
 
     public static final String MODID = "superbwarfare";
+    private static final String BRIDGE_IMPL_CLASS = "com.poseidon.sem_classsystem.compat.sbw.SbwBridgeImpl";
+
     private static Boolean loaded;
-    private static volatile boolean hooksResolved = false;
-    private static Method mRegisterGoals;
-    private static Method mHandleOrder;
-    private static Method mStatusBadge;
-    private static Method mIsVehicle;
-    private static Method mIsArtilleryVehicle;
-    private static Method mShouldHideSeatedPassenger;
-    private static Method mSpawnRaidSupport;
-    private static Method mCollectVehicleMarkers;
-    private static Method mServiceDepot;
-    private static Method mCollectArtillery;
-    private static Method mRadioFire;
-    private static Method mRadioCancel;
-    private static Method mCollectOwnedDrones;
-    private static Method mIsInHelicopter;
-    private static Method mTeleportMounted;
-    private static Method mApplyRoleOverrides;
-    private static Method mClearPoolBags;
-    private static Method mCollectCatalog;
-    private static Method mTickArtillerySupport;
-    private static Method mOnUnitDeath;
+    private static volatile SbwBridge bridgeInstance;
 
     private SbwCompat() {}
 
@@ -50,324 +45,188 @@ public final class SbwCompat {
         return b;
     }
 
-    public static void registerGoals(Mob mob) {
-        if (!isLoaded()) return;
-        resolveHooks();
-        if (mRegisterGoals != null) {
+    @Nullable
+    private static SbwBridge bridge() {
+        if (!isLoaded()) return null;
+        SbwBridge b = bridgeInstance;
+        if (b != null) return b;
+        synchronized (SbwCompat.class) {
+            b = bridgeInstance;
+            if (b != null) return b;
             try {
-                mRegisterGoals.invoke(null, mob);
-            } catch (Throwable ignored) {
+                Class<? extends SbwBridge> implCls = Class.forName(BRIDGE_IMPL_CLASS).asSubclass(SbwBridge.class);
+                b = implCls.getDeclaredConstructor().newInstance();
+                bridgeInstance = b;
+                return b;
+            } catch (Throwable t) {
+                throw new IllegalStateException("Failed to load Superb Warfare bridge " + BRIDGE_IMPL_CLASS, t);
             }
         }
+    }
+
+    public static void registerGoals(Mob mob) {
+        SbwBridge b = bridge();
+        if (b != null) b.registerGoals(mob);
     }
 
     public static boolean isVehicle(@Nullable Entity entity) {
-        if (!isLoaded() || entity == null) return false;
-        resolveHooks();
-        if (mIsVehicle != null) {
-            try {
-                return Boolean.TRUE.equals(mIsVehicle.invoke(null, entity));
-            } catch (Throwable ignored) {
-            }
-        }
-        return false;
+        if (entity == null) return false;
+        SbwBridge b = bridge();
+        return b != null && b.isVehicle(entity);
     }
 
     public static boolean isArtilleryVehicle(@Nullable Entity entity) {
-        if (!isLoaded() || entity == null) return false;
-        resolveHooks();
-        if (mIsArtilleryVehicle != null) {
-            try {
-                return Boolean.TRUE.equals(mIsArtilleryVehicle.invoke(null, entity));
-            } catch (Throwable ignored) {
-            }
-        }
-        return false;
+        if (entity == null) return false;
+        SbwBridge b = bridge();
+        return b != null && b.isArtilleryVehicle(entity);
     }
 
     public static boolean shouldHideSeatedPassenger(@Nullable Entity entity) {
-        if (!isLoaded() || entity == null) return false;
-        resolveHooks();
-        if (mShouldHideSeatedPassenger != null) {
-            try {
-                return Boolean.TRUE.equals(mShouldHideSeatedPassenger.invoke(null, entity));
-            } catch (Throwable ignored) {
-            }
-        }
-        return false;
+        if (entity == null) return false;
+        SbwBridge b = bridge();
+        return b != null && b.shouldHideSeatedPassenger(entity);
     }
 
     @Nullable
     public static String getUnitSbwBadge(Mob mob) {
-        if (!isLoaded()) return null;
-        resolveHooks();
-        if (mStatusBadge != null) {
-            try {
-                return (String) mStatusBadge.invoke(null, mob);
-            } catch (Throwable ignored) {
-            }
-        }
-        return null;
+        SbwBridge b = bridge();
+        return b != null ? b.getUnitSbwBadge(mob) : null;
     }
 
     public static void handleOrder(ServerPlayer sender, int actionOrdinal, int[] unitIds,
                                    @Nullable BlockPos targetPos, int targetEntityId) {
-        if (!isLoaded()) return;
-        resolveHooks();
-        if (mHandleOrder != null) {
-            try {
-                mHandleOrder.invoke(null, sender, actionOrdinal, unitIds, targetPos, targetEntityId);
-            } catch (Throwable ignored) {
-            }
-        }
+        SbwBridge b = bridge();
+        if (b != null) b.handleOrder(sender, actionOrdinal, unitIds, targetPos, targetEntityId);
     }
 
     public static void trySpawnHostileRaidSupport(ServerLevel level, Mob unit, BlockPos spawnPos, boolean isCommander) {
-        if (!isLoaded()) return;
-        resolveHooks();
-        if (mSpawnRaidSupport != null) {
-            try {
-                mSpawnRaidSupport.invoke(null, level, unit, spawnPos, isCommander);
-            } catch (Throwable ignored) {
-            }
-        }
+        SbwBridge b = bridge();
+        if (b != null) b.trySpawnHostileRaidSupport(level, unit, spawnPos, isCommander);
     }
 
-    @SuppressWarnings("unchecked")
-    public static java.util.List<com.poseidon.sem_classsystem.map.VehicleMarker> collectVehicleMarkers(
-            ServerLevel level, ServerPlayer viewer,
-            java.util.List<BlockPos> radars,
-            java.util.List<net.minecraft.world.phys.Vec3> reconDrones) {
-        if (!isLoaded()) return java.util.List.of();
-        resolveHooks();
-        if (mCollectVehicleMarkers != null) {
-            try {
-                Object res = mCollectVehicleMarkers.invoke(null, level, viewer, radars, reconDrones);
-                if (res instanceof java.util.List<?> list) {
-                    return (java.util.List<com.poseidon.sem_classsystem.map.VehicleMarker>) list;
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        return java.util.List.of();
+    public static List<VehicleMarker> collectVehicleMarkers(ServerLevel level, ServerPlayer viewer,
+                                                            List<BlockPos> radars, List<Vec3> reconDrones) {
+        SbwBridge b = bridge();
+        return b != null ? b.collectVehicleMarkers(level, viewer, radars, reconDrones) : List.of();
     }
 
     public static void serviceDepotVehicle(ServerLevel level, BlockPos pos,
-                                           com.poseidon.sem_classsystem.block.VehicleDepotBlockEntity depot,
-                                           Entity vehicle) {
-        if (!isLoaded()) return;
-        resolveHooks();
-        if (mServiceDepot != null) {
-            try {
-                mServiceDepot.invoke(null, level, pos, depot, vehicle);
-            } catch (Throwable ignored) {
-            }
-        }
+                                           VehicleDepotBlockEntity depot, Entity vehicle) {
+        SbwBridge b = bridge();
+        if (b != null) b.serviceDepotVehicle(level, pos, depot, vehicle);
     }
 
-    @SuppressWarnings("unchecked")
-    public static java.util.List<com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.BatteryEntry> collectArtilleryBatteries(ServerPlayer player) {
-        if (!isLoaded()) return java.util.List.of();
-        resolveHooks();
-        if (mCollectArtillery != null) {
-            try {
-                Object res = mCollectArtillery.invoke(null, player);
-                if (res instanceof java.util.List<?> list) {
-                    return (java.util.List<com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.BatteryEntry>) list;
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        return java.util.List.of();
+    public static List<PacketOpenArtilleryRadio.BatteryEntry> collectArtilleryBatteries(ServerPlayer player) {
+        SbwBridge b = bridge();
+        return b != null ? b.collectArtilleryBatteries(player) : List.of();
+    }
+
+    public static List<PacketOpenArtilleryRadio.TargetEntry> collectRadioTargets(ServerPlayer player) {
+        SbwBridge b = bridge();
+        return b != null ? b.collectRadioTargets(player) : List.of();
     }
 
     public static boolean orderArtilleryRadioFire(ServerPlayer player, int selectedUnitId,
-                                                  @Nullable java.util.UUID selectedUuid, BlockPos targetPos,
-                                                  int salvoCount) {
-        return orderArtilleryRadioFire(player, selectedUnitId, selectedUuid, targetPos, salvoCount, 0, 0, 0, false);
-    }
-
-    public static boolean orderArtilleryRadioFire(ServerPlayer player, int selectedUnitId,
-                                                  @Nullable java.util.UUID selectedUuid, BlockPos targetPos,
+                                                  @Nullable UUID selectedUuid, List<UUID> selectedUuids,
+                                                  BlockPos targetPos,
                                                   int salvoCount, int shellMode, int arcMode,
-                                                  int patternMode, boolean autoY) {
-        if (!isLoaded()) return false;
-        resolveHooks();
-        if (mRadioFire != null) {
-            try {
-                return Boolean.TRUE.equals(mRadioFire.invoke(null, player, selectedUnitId, selectedUuid,
-                        targetPos, salvoCount, shellMode, arcMode, patternMode, autoY));
-            } catch (Throwable ignored) {
-            }
-        }
-        return false;
+                                                  int patternMode, int airWeaponMode, boolean autoY) {
+        SbwBridge b = bridge();
+        return b != null && b.orderArtilleryRadioFire(player, selectedUnitId, selectedUuid, selectedUuids,
+                targetPos, salvoCount, shellMode, arcMode, patternMode, airWeaponMode, autoY);
+    }
+
+    public static boolean orderArtilleryRadioFireEntity(ServerPlayer player, int selectedUnitId,
+                                                        @Nullable UUID selectedUuid, List<UUID> selectedUuids,
+                                                        int targetEntityId, @Nullable UUID targetEntityUuid,
+                                                        int salvoCount, int shellMode, int arcMode,
+                                                        int patternMode, int airWeaponMode) {
+        SbwBridge b = bridge();
+        return b != null && b.orderArtilleryRadioFireEntity(player, selectedUnitId, selectedUuid, selectedUuids,
+                targetEntityId, targetEntityUuid, salvoCount, shellMode, arcMode, patternMode, airWeaponMode);
     }
 
     public static void cancelArtilleryRadioFire(ServerPlayer player, int selectedUnitId,
-                                                @Nullable java.util.UUID selectedUuid) {
-        if (!isLoaded()) return;
-        resolveHooks();
-        if (mRadioCancel != null) {
-            try {
-                mRadioCancel.invoke(null, player, selectedUnitId, selectedUuid);
-            } catch (Throwable ignored) {
-            }
-        }
+                                                @Nullable UUID selectedUuid, List<UUID> selectedUuids) {
+        SbwBridge b = bridge();
+        if (b != null) b.cancelArtilleryRadioFire(player, selectedUnitId, selectedUuid, selectedUuids);
     }
 
-    @SuppressWarnings("unchecked")
-    public static java.util.List<net.minecraft.world.phys.Vec3> collectOwnedDronePositions(
-            ServerLevel level, java.util.UUID ownerUuid) {
-        if (!isLoaded()) return java.util.List.of();
-        resolveHooks();
-        if (mCollectOwnedDrones != null) {
-            try {
-                Object res = mCollectOwnedDrones.invoke(null, level, ownerUuid);
-                if (res instanceof java.util.List<?> list) {
-                    return (java.util.List<net.minecraft.world.phys.Vec3>) list;
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        return java.util.List.of();
+    public static List<Vec3> collectOwnedDronePositions(ServerLevel level, UUID ownerUuid) {
+        SbwBridge b = bridge();
+        return b != null ? b.collectOwnedDronePositions(level, ownerUuid) : List.of();
     }
 
     public static boolean tryTeleportMountedCrew(ServerLevel level, Mob unit, double x, double y, double z,
-                                                 java.util.Set<Integer> movedVehicles) {
-        if (!isLoaded()) return false;
-        resolveHooks();
-        if (mTeleportMounted != null) {
-            try {
-                return Boolean.TRUE.equals(mTeleportMounted.invoke(null, level, unit, x, y, z, movedVehicles));
-            } catch (Throwable ignored) {
-            }
-        }
-        return false;
+                                                 Set<Integer> movedVehicles) {
+        SbwBridge b = bridge();
+        return b != null && b.tryTeleportMountedCrew(level, unit, x, y, z, movedVehicles);
     }
 
-    public static void applyWorldRoleOverrides(java.util.Map<String, String> overrides) {
-        if (!isLoaded()) return;
-        resolveHooks();
-        if (mApplyRoleOverrides != null) {
-            try {
-                mApplyRoleOverrides.invoke(null, overrides);
-            } catch (Throwable ignored) {
-            }
-        }
+    public static void applyWorldRoleOverrides(Map<String, String> overrides) {
+        SbwBridge b = bridge();
+        if (b != null) b.applyWorldRoleOverrides(overrides);
     }
 
     public static void clearPoolBags() {
-        if (!isLoaded()) return;
-        resolveHooks();
-        if (mClearPoolBags != null) {
-            try {
-                mClearPoolBags.invoke(null);
-            } catch (Throwable ignored) {
-            }
-        }
+        SbwBridge b = bridge();
+        if (b != null) b.clearPoolBags();
     }
 
-    @SuppressWarnings("unchecked")
-    public static java.util.List<com.poseidon.sem_classsystem.map.VehicleCatalogEntry> collectVehicleCatalog() {
-        if (!isLoaded()) return java.util.List.of();
-        resolveHooks();
-        if (mCollectCatalog != null) {
-            try {
-                Object res = mCollectCatalog.invoke(null);
-                if (res instanceof java.util.List<?> list) {
-                    return (java.util.List<com.poseidon.sem_classsystem.map.VehicleCatalogEntry>) list;
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        return java.util.List.of();
+    public static List<VehicleCatalogEntry> collectVehicleCatalog() {
+        SbwBridge b = bridge();
+        return b != null ? b.collectVehicleCatalog() : List.of();
     }
 
     public static void syncVehiclePoolsTo(ServerPlayer player) {
         if (!isLoaded() || !(player.level() instanceof ServerLevel level)) return;
-        com.poseidon.sem_classsystem.world.WorldVehiclePools pools =
-                com.poseidon.sem_classsystem.world.WorldVehiclePools.get(level);
+        WorldVehiclePools pools = WorldVehiclePools.get(level);
         boolean canEdit = player.hasPermissions(2)
-                || (level.getServer() != null && !level.getServer().isDedicatedServer());
-        com.poseidon.sem_classsystem.network.SemcsNetwork.CHANNEL.send(
-                net.minecraftforge.network.PacketDistributor.PLAYER.with(() -> player),
-                new com.poseidon.sem_classsystem.network.PacketSyncVehiclePools(
-                        canEdit, pools.allSpawnPools(), pools.allRoleLists(), collectVehicleCatalog()));
+                || (level.getServer() != null && level.getServer().isSingleplayerOwner(player.getGameProfile()));
+        SemcsNetwork.CHANNEL.send(
+                PacketDistributor.PLAYER.with(() -> player),
+                new PacketSyncVehiclePools(canEdit, pools.allSpawnPools(), pools.allRoleLists(), collectVehicleCatalog()));
     }
 
     public static boolean isInHelicopter(@Nullable Entity entity) {
-        if (!isLoaded() || entity == null) return false;
-        resolveHooks();
-        if (mIsInHelicopter != null) {
-            try {
-                return Boolean.TRUE.equals(mIsInHelicopter.invoke(null, entity));
-            } catch (Throwable ignored) {
-            }
-        }
-        return false;
+        if (entity == null) return false;
+        SbwBridge b = bridge();
+        return b != null && b.isInHelicopter(entity);
+    }
+
+    public static void onUnitOrderChanged(Mob mob, int orderOrdinal) {
+        SbwBridge b = bridge();
+        if (b != null) b.onUnitOrderChanged(mob, orderOrdinal);
     }
 
     public static void tickArtillerySupport(ServerLevel level) {
-        if (!isLoaded()) return;
-        resolveHooks();
-        if (mTickArtillerySupport != null) {
-            try {
-                mTickArtillerySupport.invoke(null, level);
-            } catch (Throwable ignored) {
-            }
-        }
+        SbwBridge b = bridge();
+        if (b != null) b.tickArtillerySupport(level);
     }
 
     public static void onUnitDeath(@Nullable Mob mob) {
-        if (!isLoaded() || mob == null) return;
-        resolveHooks();
-        if (mOnUnitDeath != null) {
-            try {
-                mOnUnitDeath.invoke(null, mob);
-            } catch (Throwable ignored) {
-            }
-        }
+        if (mob == null) return;
+        SbwBridge b = bridge();
+        if (b != null) b.onUnitDeath(mob);
     }
 
-    private static void resolveHooks() {
-        if (hooksResolved) return;
-        synchronized (SbwCompat.class) {
-            if (hooksResolved) return;
-            try {
-                Class<?> cls = Class.forName("com.poseidon.sem_classsystem.compat.sbw.SbwAiHooks");
-                mRegisterGoals = cls.getMethod("registerGoals", Mob.class);
-                mHandleOrder = cls.getMethod("handleOrder", ServerPlayer.class, int.class,
-                        int[].class, BlockPos.class, int.class);
-                mStatusBadge = cls.getMethod("getUnitSbwBadge", Mob.class);
-                mIsVehicle = cls.getMethod("isVehicle", Entity.class);
-                mIsArtilleryVehicle = cls.getMethod("isArtilleryVehicle", Entity.class);
-                mShouldHideSeatedPassenger = cls.getMethod("shouldHideSeatedPassenger", Entity.class);
-                mSpawnRaidSupport = cls.getMethod("trySpawnHostileRaidSupport",
-                        ServerLevel.class, Mob.class, BlockPos.class, boolean.class);
-                mCollectVehicleMarkers = cls.getMethod("collectVehicleMarkers",
-                        ServerLevel.class, ServerPlayer.class, java.util.List.class, java.util.List.class);
-                mServiceDepot = cls.getMethod("serviceDepotVehicle",
-                        ServerLevel.class, BlockPos.class,
-                        com.poseidon.sem_classsystem.block.VehicleDepotBlockEntity.class, Entity.class);
-                mCollectArtillery = cls.getMethod("collectArtilleryBatteries", ServerPlayer.class);
-                mRadioFire = cls.getMethod("orderArtilleryRadioFire",
-                        ServerPlayer.class, int.class, java.util.UUID.class, BlockPos.class,
-                        int.class, int.class, int.class, int.class, boolean.class);
-                mRadioCancel = cls.getMethod("cancelArtilleryRadioFire",
-                        ServerPlayer.class, int.class, java.util.UUID.class);
-                mCollectOwnedDrones = cls.getMethod("collectOwnedDronePositions",
-                        ServerLevel.class, java.util.UUID.class);
-                mIsInHelicopter = cls.getMethod("isInHelicopter", Entity.class);
-                mTeleportMounted = cls.getMethod("tryTeleportMountedCrew",
-                        ServerLevel.class, Mob.class, double.class, double.class, double.class, java.util.Set.class);
-                mApplyRoleOverrides = cls.getMethod("applyWorldRoleOverrides", java.util.Map.class);
-                mClearPoolBags = cls.getMethod("clearPoolBags");
-                mCollectCatalog = cls.getMethod("collectVehicleCatalog");
-                mTickArtillerySupport = cls.getMethod("tickArtillerySupport", ServerLevel.class);
-                mOnUnitDeath = cls.getMethod("onUnitDeath", Mob.class);
-            } catch (Throwable ignored) {
-            }
-            hooksResolved = true;
-        }
+    public static void onServerStopping() {
+        SbwBridge b = bridge();
+        if (b != null) b.onServerStopping();
+    }
+
+    public static void patchVehicleData() {
+        SbwBridge b = bridge();
+        if (b != null) b.patchVehicleData();
+    }
+
+    public static boolean hasPierWater(net.minecraft.world.level.Level level, BlockPos pierPos) {
+        SbwBridge b = bridge();
+        return b == null || b.hasPierWater(level, pierPos);
+    }
+
+    public static List<com.poseidon.sem_classsystem.map.DepotPadMarker> collectDepotPadMarkers(ServerLevel level, ServerPlayer viewer) {
+        SbwBridge b = bridge();
+        return b != null ? b.collectDepotPadMarkers(level, viewer) : List.of();
     }
 }

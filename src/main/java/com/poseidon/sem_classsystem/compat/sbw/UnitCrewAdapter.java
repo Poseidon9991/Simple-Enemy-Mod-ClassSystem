@@ -37,13 +37,7 @@ public final class UnitCrewAdapter {
     }
 
     public static boolean isOwned(@Nullable Entity entity) {
-        if (entity instanceof PmcUnitEntity pmc) {
-            return pmc.getOwnerUUID() != null;
-        }
-        if (entity instanceof VdfUnitEntity vdf) {
-            return vdf.getVillageCenter() != null;
-        }
-        return false;
+        return entity instanceof PmcUnitEntity pmc && pmc.getOwnerUUID() != null;
     }
 
     @Nullable
@@ -67,22 +61,67 @@ public final class UnitCrewAdapter {
         return false;
     }
 
+    // True for all non-PMC/BHQ faction units (RU, US, Terrorist, VDF).
+    // BhqUnitEntity extends PmcUnitEntity, so excluding PmcUnitEntity cleanly leaves all other factions.
+    public static boolean isNonPmcFactionUnit(@Nullable Entity entity) {
+        return isCrewCapable(entity) && !(entity instanceof PmcUnitEntity);
+    }
+
+    // True when a vehicle is crewed (or UCAV-operated) by a non-PMC/BHQ faction unit,
+    // granting infinite vehicle energy and infinite vehicle ammo without manual resupply.
+    public static boolean hasInfiniteVehicleSupply(@Nullable Entity vehicle) {
+        if (vehicle == null) return false;
+        for (Entity p : vehicle.getPassengers()) {
+            if (isNonPmcFactionUnit(p)) {
+                return true;
+            }
+        }
+        if (vehicle instanceof com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity v) {
+            Mob op = com.poseidon.sem_classsystem.compat.sbw.air.UcavSupport.getAiOperator(v);
+            if (op != null && isNonPmcFactionUnit(op)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // True for all NPC faction units NOT owned by a specific player (RU, US, Terrorist,
+    // VDF, and roaming unowned PMC/BHQ) so every faction can steal and crew abandoned vehicles.
+    public static boolean isAutonomousFactionUnit(@Nullable Entity entity) {
+        if (!isCrewCapable(entity)) return false;
+        if (entity instanceof PmcUnitEntity pmc) {
+            return pmc.getOwnerUUID() == null;
+        }
+        return true;
+    }
+
+    // True for non-hostile NPC factions (VDF, friendly-config US/RU, unowned PMC/BHQ).
+    public static boolean isFriendlyNpcFaction(@Nullable Entity entity) {
+        if (!isAutonomousFactionUnit(entity)) return false;
+        return !isHostileFaction(entity);
+    }
+
     public static boolean canUseHandheldSbw(Mob mob) {
         if (!SbwCompat.isLoaded() || !isCrewCapable(mob)) return false;
         if (isOwned(mob)) return ClassSystemConfig.sbwOwnedEnabled();
+        if (isFriendlyNpcFaction(mob)) {
+            return ClassSystemConfig.sbwOwnedEnabled() || ClassSystemConfig.sbwHostileWeaponsEnabled();
+        }
         return isHostileFaction(mob) && ClassSystemConfig.sbwHostileWeaponsEnabled();
     }
 
     public static boolean canUseMortars(Mob mob) {
         if (!SbwCompat.isLoaded() || !isCrewCapable(mob)) return false;
         if (isOwned(mob)) return ClassSystemConfig.sbwOwnedEnabled();
-        return isHostileFaction(mob) && ClassSystemConfig.sbwHostileMortarsEnabled();
+        return isAutonomousFactionUnit(mob)
+                && (ClassSystemConfig.sbwHostileMortarsEnabled()
+                        || ClassSystemConfig.sbwHostileBoardAbandonedVehicles());
     }
 
     public static boolean canUseVehicles(Mob mob) {
         if (!SbwCompat.isLoaded() || !isCrewCapable(mob)) return false;
         if (isOwned(mob)) return ClassSystemConfig.sbwOwnedEnabled();
-        return isHostileFaction(mob)
+        return isAutonomousFactionUnit(mob)
                 && (ClassSystemConfig.sbwHostileVehiclesEnabled()
                         || ClassSystemConfig.sbwHostileBoardAbandonedVehicles());
     }
@@ -96,10 +135,23 @@ public final class UnitCrewAdapter {
     public static boolean canFlyHelicopters(Mob mob) {
         if (!SbwCompat.isLoaded() || !isCrewCapable(mob)) return false;
         if (isOwned(mob)) return ClassSystemConfig.sbwOwnedEnabled();
-        return isHostileFaction(mob) && ClassSystemConfig.sbwHostileHelicoptersEnabled();
+        return isAutonomousFactionUnit(mob)
+                && (ClassSystemConfig.sbwHostileHelicoptersEnabled()
+                        || ClassSystemConfig.sbwHostileBoardAbandonedVehicles());
+    }
+
+    public static boolean canFlyAirplanes(Mob mob) {
+        if (!SbwCompat.isLoaded() || !isCrewCapable(mob)) return false;
+        if (isOwned(mob)) return ClassSystemConfig.sbwOwnedEnabled();
+        return isAutonomousFactionUnit(mob)
+                && (ClassSystemConfig.sbwHostileAirplanesEnabled()
+                        || ClassSystemConfig.sbwHostileBoardAbandonedVehicles());
     }
 
     public static boolean canCrewVehicle(Mob mob, @Nullable Entity vehicle) {
+        if (vehicle != null && HullClassifier.isAirplaneHull(vehicle)) {
+            return canFlyAirplanes(mob);
+        }
         if (vehicle != null && HullClassifier.isHelicopterHull(vehicle)) {
             return canFlyHelicopters(mob);
         }
@@ -129,6 +181,10 @@ public final class UnitCrewAdapter {
     public static boolean isAllied(Mob self, @Nullable Entity other) {
         if (other == null) return false;
         if (other == self) return true;
+        if (com.poseidon.sem_classsystem.compat.TurretAllyCompat.isExplicitAttackTarget(self, other)
+                || com.poseidon.sem_classsystem.compat.TurretAllyCompat.isExplicitAttackTarget(other, self)) {
+            return false;
+        }
         if (self instanceof VdfUnitEntity vdf) {
             return vdf.isProtectedAlly(other) || vdf.isAlliedTo(other);
         }
@@ -155,7 +211,14 @@ public final class UnitCrewAdapter {
                 return true;
             }
         }
-        return isHostileFaction(self) && self.getClass().equals(other.getClass());
+        if (isFriendlyNpcFaction(self)) {
+            if (other instanceof Player || other instanceof PmcUnitEntity
+                    || other instanceof VdfUnitEntity || other instanceof AbstractVillager
+                    || other instanceof IronGolem || isFriendlyNpcFaction(other)) {
+                return true;
+            }
+        }
+        return isAutonomousFactionUnit(self) && self.getClass().equals(other.getClass());
     }
 
     public static boolean isSameOwnerOrSquad(Mob unit, Player player) {
@@ -191,5 +254,15 @@ public final class UnitCrewAdapter {
             return !player.isCreative() && isHostileFaction(self);
         }
         return target instanceof Mob m && m.getTarget() != null && isAllied(self, m.getTarget());
+    }
+
+    public static int threatTier(@Nullable LivingEntity target) {
+        return com.poseidon.sem_classsystem.entity.ai.UnitTargetPriority.tierOf(target);
+    }
+
+    public static double rankTargetScore(Mob self, LivingEntity cand, double distSq,
+                                         @Nullable Entity vehicleAttacker) {
+        return com.poseidon.sem_classsystem.entity.ai.UnitTargetPriority.weightedScoreSq(
+                self, cand, distSq, vehicleAttacker);
     }
 }

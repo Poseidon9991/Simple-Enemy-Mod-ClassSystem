@@ -11,7 +11,6 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.PathNavigationRegion;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.pathfinder.BlockPathTypes;
 import net.minecraft.world.level.pathfinder.Node;
@@ -51,11 +50,6 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
         this.footprintCache.defaultReturnValue((byte) -1);
         this.groundYCache.defaultReturnValue(Integer.MAX_VALUE);
         this.skyCache.defaultReturnValue((byte) -1);
-    }
-
-    @Override
-    public void prepare(PathNavigationRegion region, Mob mob) {
-        super.prepare(region, mob);
     }
 
     @Override
@@ -240,15 +234,7 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
                 return false;
             }
         }
-        boolean nearDepot = false;
-        for (int ddx = -2; ddx <= 2 && !nearDepot; ddx++) {
-            for (int ddz = -2; ddz <= 2 && !nearDepot; ddz++) {
-                m.set(cx + ddx, cy, cz + ddz);
-                if (this.level.getBlockState(m).is(SemcsRegistries.VEHICLE_DEPOT.get())) {
-                    nearDepot = true;
-                }
-            }
-        }
+        int nearDepotState = -1; // -1 = unchecked, 0 = false, 1 = true
         int stepY = topDy > 2 ? 2 : 1;
         for (int dy = 0; dy <= topDy; dy += stepY) {
             for (int dx = -this.halfW; dx <= this.halfW; dx++) {
@@ -256,10 +242,16 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
                     if (Math.abs(dx) < this.halfW && Math.abs(dz) < this.halfW) continue;
                     m.set(cx + dx, cy + dy, cz + dz);
                     BlockState state = this.level.getBlockState(m);
-                    if (nearDepot && dy <= 1 && state.getFluidState().isEmpty()
+                    if (dy <= 1 && state.getFluidState().isEmpty()
                             && (state.is(net.minecraftforge.common.Tags.Blocks.CHESTS)
                             || state.is(net.minecraftforge.common.Tags.Blocks.BARRELS))) {
-                        continue;
+                        if (nearDepotState == -1) {
+                            nearDepotState = isNearDepotBlock(cx, cy, cz) ? 1 : 0;
+                        }
+                        if (nearDepotState == 1) {
+                            continue;
+                        }
+                        m.set(cx + dx, cy + dy, cz + dz);
                     }
                     if (!isPassable(state, m)) {
                         return false;
@@ -279,20 +271,30 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
             }
         }
 
-        // 2. Pinhole / pit enclosure rejection: count blocked cardinal walls >= 2 blocks high
-        int walls = 0;
+        // 2. Pinhole / pit enclosure rejection: require at least 2 walkable cardinal exits
         int exits = 0;
         for (Direction dir : Direction.Plane.HORIZONTAL) {
             int nx = cx + dir.getStepX() * (this.halfW + 1);
             int nz = cz + dir.getStepZ() * (this.halfW + 1);
             int ny = findGroundY(nx, cy, nz);
-            if (ny == Integer.MIN_VALUE || ny > cy + 1) {
-                walls++;
-            } else if (Math.abs(ny - cy) <= 1) {
+            if (ny != Integer.MIN_VALUE && Math.abs(ny - cy) <= 1) {
                 exits++;
             }
         }
-        return walls < 3 && exits >= 2;
+        return exits >= 2;
+    }
+
+    private boolean isNearDepotBlock(int cx, int cy, int cz) {
+        BlockPos.MutableBlockPos m = this.scratch;
+        for (int ddx = -2; ddx <= 2; ddx++) {
+            for (int ddz = -2; ddz <= 2; ddz++) {
+                m.set(cx + ddx, cy, cz + ddz);
+                if (this.level.getBlockState(m).is(SemcsRegistries.VEHICLE_DEPOT.get())) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private boolean isNearWater(int cx, int cy, int cz) {

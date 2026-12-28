@@ -47,7 +47,7 @@ public class VehicleDepotBlockEntity extends BlockEntity implements Container, M
 
     private NonNullList<ItemStack> items = NonNullList.withSize(SLOTS, ItemStack.EMPTY);
     private final InvWrapper itemWrapper = new InvWrapper(this);
-    private final LazyOptional<IItemHandler> itemCap = LazyOptional.of(() -> this.itemWrapper);
+    private LazyOptional<IItemHandler> itemCap = LazyOptional.of(() -> this.itemWrapper);
 
     private static class DepotEnergyStorage extends EnergyStorage {
         DepotEnergyStorage(int capacity, int maxTransfer) {
@@ -74,7 +74,39 @@ public class VehicleDepotBlockEntity extends BlockEntity implements Container, M
             return out;
         }
     };
-    private final LazyOptional<IEnergyStorage> energyCap = LazyOptional.of(() -> this.energy);
+    // External cables/batteries can only charge the depot, never drain a locked pad's reserve.
+    private final IEnergyStorage externalEnergyView = new IEnergyStorage() {
+        @Override
+        public int receiveEnergy(int maxReceive, boolean simulate) {
+            return energy.receiveEnergy(maxReceive, simulate);
+        }
+
+        @Override
+        public int extractEnergy(int maxExtract, boolean simulate) {
+            return 0;
+        }
+
+        @Override
+        public int getEnergyStored() {
+            return energy.getEnergyStored();
+        }
+
+        @Override
+        public int getMaxEnergyStored() {
+            return energy.getMaxEnergyStored();
+        }
+
+        @Override
+        public boolean canExtract() {
+            return false;
+        }
+
+        @Override
+        public boolean canReceive() {
+            return energy.canReceive();
+        }
+    };
+    private LazyOptional<IEnergyStorage> energyCap = LazyOptional.of(() -> this.externalEnergyView);
 
     private float repairReserve = 0.0F;
     @Nullable
@@ -107,7 +139,7 @@ public class VehicleDepotBlockEntity extends BlockEntity implements Container, M
     }
 
     public void setRepairReserve(float val) {
-        this.repairReserve = Math.max(0.0F, val);
+        this.repairReserve = Float.isFinite(val) ? Math.max(0.0F, val) : 0.0F;
         setChanged();
     }
 
@@ -123,17 +155,44 @@ public class VehicleDepotBlockEntity extends BlockEntity implements Container, M
         if (!(level instanceof ServerLevel sl) || !SbwCompat.isLoaded()) return;
         if ((level.getGameTime() + pos.asLong()) % SERVICE_INTERVAL != 0) return;
 
-        AABB padBox = new AABB(pos).inflate(4.5D, 2.5D, 4.5D);
+        boolean isRunway = state.getBlock() instanceof RunwayBlock;
+        boolean isPier = state.getBlock() instanceof NavalPierBlock;
+        AABB padBox = isPier
+                ? new AABB(pos).inflate(14.0D, 8.0D, 14.0D)
+                : (isRunway
+                        ? new AABB(pos).inflate(8.5D, 4.0D, 8.5D)
+                        : new AABB(pos).inflate(4.5D, 2.5D, 4.5D));
         List<Entity> nearby = sl.getEntities((Entity) null, padBox,
                 e -> e.isAlive() && SbwCompat.isVehicle(e)
-                        && e.getDeltaMovement().horizontalDistanceSqr() < 0.02D);
+                        && e.getDeltaMovement().horizontalDistanceSqr() < 0.025D);
         for (Entity veh : nearby) {
             SbwCompat.serviceDepotVehicle(sl, pos, depot, veh);
+        }
+
+        // Base defense threat check (every ~100 ticks per pad)
+        if (depot.ownerUuid() != null && (level.getGameTime() + pos.asLong()) % 100 == 0) {
+            AABB warnBox = new AABB(pos).inflate(20.0D, 8.0D, 20.0D);
+            boolean hostileNear = !sl.getEntitiesOfClass(net.minecraft.world.entity.Mob.class, warnBox, m ->
+                    m.isAlive() && (m instanceof net.nekoyuni.SimpleEnemyMod.entity.unit.RUunitEntity
+                            || m instanceof net.nekoyuni.SimpleEnemyMod.entity.unit.USunitEntity
+                            || m instanceof com.poseidon.sem_classsystem.entity.TerroristUnitEntity)).isEmpty();
+            if (hostileNear) {
+                String kindName = isPier ? "Naval Pier" : (isRunway ? "Runway" : "Vehicle Depot");
+                com.poseidon.sem_classsystem.world.AlertFeed.push(
+                        sl, depot.ownerUuid(), "pad_threat_" + pos.asLong(), 400L,
+                        "[ALERT] Hostile near " + kindName + " [" + pos.getX() + "," + pos.getZ() + "]");
+            }
         }
     }
 
     @Override
     public Component getDisplayName() {
+        if (this.getBlockState().getBlock() instanceof RunwayBlock) {
+            return Component.translatable("block.sem_classsystem.airfield_runway");
+        }
+        if (this.getBlockState().getBlock() instanceof NavalPierBlock) {
+            return Component.translatable("block.sem_classsystem.naval_pier");
+        }
         return Component.translatable("block.sem_classsystem.vehicle_depot");
     }
 
@@ -161,7 +220,8 @@ public class VehicleDepotBlockEntity extends BlockEntity implements Container, M
         if (tag.contains("Energy")) {
             this.energy.setStoredDirect(tag.getInt("Energy"));
         }
-        this.repairReserve = tag.getFloat("RepairReserve");
+        float rr = tag.getFloat("RepairReserve");
+        this.repairReserve = Float.isFinite(rr) ? Math.max(0.0F, rr) : 0.0F;
         this.ownerUuid = tag.hasUUID("Owner") ? tag.getUUID("Owner") : null;
     }
 
@@ -177,6 +237,13 @@ public class VehicleDepotBlockEntity extends BlockEntity implements Container, M
         super.invalidateCaps();
         this.itemCap.invalidate();
         this.energyCap.invalidate();
+    }
+
+    @Override
+    public void reviveCaps() {
+        super.reviveCaps();
+        this.itemCap = LazyOptional.of(() -> this.itemWrapper);
+        this.energyCap = LazyOptional.of(() -> this.externalEnergyView);
     }
 
     @Override

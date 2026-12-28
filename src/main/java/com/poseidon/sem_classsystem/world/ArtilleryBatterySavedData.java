@@ -29,7 +29,8 @@ public class ArtilleryBatterySavedData extends SavedData {
             String name,
             double minRange,
             double maxRange,
-            int lastAmmo
+            int lastAmmo,
+            int capabilities
     ) {}
 
     private final Map<UUID, BatteryRecord> records = new HashMap<>();
@@ -50,6 +51,7 @@ public class ArtilleryBatterySavedData extends SavedData {
             String role = c.getString("role");
             double minR = c.contains("minR") ? c.getDouble("minR")
                     : ("ARTY".equals(role) ? 55.0D : 28.0D);
+            int caps = c.contains("caps") ? c.getInt("caps") : defaultCapsForRole(role);
             BatteryRecord rec = new BatteryRecord(
                     c.getUUID("unit"),
                     c.getUUID("owner"),
@@ -59,7 +61,8 @@ public class ArtilleryBatterySavedData extends SavedData {
                     c.getString("name"),
                     minR,
                     c.getDouble("maxR"),
-                    c.getInt("ammo"));
+                    c.getInt("ammo"),
+                    caps);
             data.records.put(rec.unitUuid(), rec);
         }
         return data;
@@ -79,6 +82,7 @@ public class ArtilleryBatterySavedData extends SavedData {
             c.putDouble("minR", rec.minRange());
             c.putDouble("maxR", rec.maxRange());
             c.putInt("ammo", rec.lastAmmo());
+            c.putInt("caps", rec.capabilities());
             list.add(c);
         }
         tag.put("batteries", list);
@@ -111,5 +115,37 @@ public class ArtilleryBatterySavedData extends SavedData {
             }
         }
         return out;
+    }
+
+    public static int defaultCapsForRole(String role) {
+        return switch (role) {
+            case "MORTAR" -> com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SHELL_HE
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SHELL_WP
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_ARC
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_PATTERN
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SALVO;
+            case "TYPE-63" -> com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SHELL_HE
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SHELL_AP
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SHELL_CM
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_ARC
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_PATTERN
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SALVO;
+            case "CAS" -> com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SALVO
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_AIR_GUN
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_AIR_ROCKET
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_AIR_BOMB
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_AIR_MISSILE;
+            case "UCAV" -> com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SALVO
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_AIR_BOMB
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_AIR_MISSILE;
+            case "GUNSHIP" -> com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_PATTERN
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SALVO;
+            case "SSBN" -> com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_PATTERN
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SALVO;
+            case "AIRDROP" -> 0;
+            default -> com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_ARC
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_PATTERN
+                    | com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio.CAP_SALVO;
+        };
     }
 }

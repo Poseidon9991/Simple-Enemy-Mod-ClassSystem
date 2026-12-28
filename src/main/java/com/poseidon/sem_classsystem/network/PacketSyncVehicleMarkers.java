@@ -1,5 +1,6 @@
 package com.poseidon.sem_classsystem.network;
 
+import com.poseidon.sem_classsystem.map.DepotPadMarker;
 import com.poseidon.sem_classsystem.map.VehicleMarker;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
@@ -18,9 +19,9 @@ public class PacketSyncVehicleMarkers {
     private static final int MAX_CREW = 32;
     private final List<VehicleMarker> markers;
     private final String depotDimension;
-    private final List<BlockPos> depotPads;
+    private final List<DepotPadMarker> depotPads;
 
-    public PacketSyncVehicleMarkers(List<VehicleMarker> markers, String depotDimension, List<BlockPos> depotPads) {
+    public PacketSyncVehicleMarkers(List<VehicleMarker> markers, String depotDimension, List<DepotPadMarker> depotPads) {
         this.markers = markers;
         this.depotDimension = depotDimension != null ? depotDimension : "";
         this.depotPads = depotPads;
@@ -34,8 +35,13 @@ public class PacketSyncVehicleMarkers {
         return this.depotDimension;
     }
 
-    public List<BlockPos> depotPads() {
+    public List<DepotPadMarker> depotPads() {
         return this.depotPads;
+    }
+
+    private static String clampUtf(String s, int max) {
+        if (s == null) return "";
+        return s.length() <= max ? s : s.substring(0, max);
     }
 
     public static void encode(PacketSyncVehicleMarkers msg, FriendlyByteBuf buf) {
@@ -47,9 +53,9 @@ public class PacketSyncVehicleMarkers {
             buf.writeDouble(m.x());
             buf.writeDouble(m.y());
             buf.writeDouble(m.z());
-            buf.writeUtf(m.dimension(), 64);
-            buf.writeUtf(m.roleTag(), 12);
-            buf.writeUtf(m.label(), 48);
+            buf.writeUtf(clampUtf(m.dimension(), 64), 64);
+            buf.writeUtf(clampUtf(m.roleTag(), 12), 12);
+            buf.writeUtf(clampUtf(m.label(), 48), 48);
             buf.writeVarInt(m.crewCount());
             buf.writeVarInt(m.maxCrew());
             buf.writeBoolean(m.isMortar());
@@ -62,12 +68,27 @@ public class PacketSyncVehicleMarkers {
                 buf.writeVarInt(crew[c]);
             }
             buf.writeFloat(m.maxFireRange());
+            buf.writeByte(m.fuelPct());
+            buf.writeBoolean(m.lowAmmo());
+            buf.writeUtf(clampUtf(m.statusTag(), 16), 16);
+            buf.writeByte(m.airMode());
+            boolean hasTarget = !Double.isNaN(m.targetX()) && !Double.isNaN(m.targetZ());
+            buf.writeBoolean(hasTarget);
+            if (hasTarget) {
+                buf.writeDouble(m.targetX());
+                buf.writeDouble(m.targetZ());
+            }
         }
-        buf.writeUtf(msg.depotDimension, 64);
+        buf.writeUtf(clampUtf(msg.depotDimension, 64), 64);
         int dCount = Math.min(msg.depotPads.size(), MAX_DEPOTS);
         buf.writeVarInt(dCount);
         for (int i = 0; i < dCount; i++) {
-            buf.writeBlockPos(msg.depotPads.get(i));
+            DepotPadMarker d = msg.depotPads.get(i);
+            buf.writeBlockPos(d.pos());
+            buf.writeByte(d.kind());
+            buf.writeBoolean(d.occupied());
+            buf.writeByte(d.fuelPct());
+            buf.writeBoolean(d.own());
         }
     }
 
@@ -97,18 +118,31 @@ public class PacketSyncVehicleMarkers {
                 crewIds[c] = buf.readVarInt();
             }
             float maxFireRange = buf.readFloat();
+            int fuelPct = buf.readByte();
+            boolean lowAmmo = buf.readBoolean();
+            String statusTag = buf.readUtf(16);
+            int airMode = buf.readByte();
+            boolean hasTarget = buf.readBoolean();
+            double targetX = hasTarget ? buf.readDouble() : Double.NaN;
+            double targetZ = hasTarget ? buf.readDouble() : Double.NaN;
             list.add(new VehicleMarker(
                     entityId, x, y, z, dim, role, lbl,
-                    crewCount, maxCrew, isMortar, hpFrac, crewAlleg, crewIds, maxFireRange));
+                    crewCount, maxCrew, isMortar, hpFrac, crewAlleg, crewIds, maxFireRange,
+                    fuelPct, lowAmmo, statusTag, airMode, targetX, targetZ));
         }
         String depotDim = buf.readUtf(64);
         int dCount = buf.readVarInt();
         if (dCount < 0 || dCount > MAX_DEPOTS) {
             throw new io.netty.handler.codec.DecoderException("depot count " + dCount);
         }
-        List<BlockPos> depots = new ArrayList<>(dCount);
+        List<DepotPadMarker> depots = new ArrayList<>(dCount);
         for (int i = 0; i < dCount; i++) {
-            depots.add(buf.readBlockPos());
+            BlockPos pos = buf.readBlockPos();
+            byte kind = buf.readByte();
+            boolean occupied = buf.readBoolean();
+            int fuelPct = buf.readByte();
+            boolean own = buf.readBoolean();
+            depots.add(new DepotPadMarker(pos, kind, occupied, fuelPct, own));
         }
         return new PacketSyncVehicleMarkers(list, depotDim, depots);
     }

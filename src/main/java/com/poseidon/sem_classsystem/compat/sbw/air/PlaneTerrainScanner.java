@@ -1,0 +1,233 @@
+package com.poseidon.sem_classsystem.compat.sbw.air;
+
+import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
+import com.poseidon.sem_classsystem.block.RunwayBlock;
+import net.minecraft.core.BlockPos;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.util.Mth;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+
+import javax.annotation.Nullable;
+
+// Non-blocking terrain, cliff, runway, and landing-approach scanner for fixed-wing AI aircraft.
+// Strictly inspects loaded chunks only so high-speed flight never stalls the server thread.
+public final class PlaneTerrainScanner {
+
+    public record TakeoffPlan(float headingYaw, boolean hasRunwayStrip) {}
+
+    public record ApproachPlan(float approachYaw, Vec3 iafPos, Vec3 touchPos) {}
+
+    public record GpwsAlert(boolean pullUp, float breakTurnSign, double safeFloorY) {
+        public static final GpwsAlert CLEAR = new GpwsAlert(false, 0.0F, Double.NEGATIVE_INFINITY);
+    }
+
+    private PlaneTerrainScanner() {}
+
+    public static int surfaceAtLoaded(Level level, int bx, int bz) {
+        if (!level.hasChunk(bx >> 4, bz >> 4)) {
+            return Integer.MIN_VALUE;
+        }
+        return level.getHeight(Heightmap.Types.MOTION_BLOCKING, bx, bz);
+    }
+
+    public static double aglAt(VehicleEntity plane) {
+        int surf = surfaceAtLoaded(plane.level(), plane.getBlockX(), plane.getBlockZ());
+        if (surf == Integer.MIN_VALUE) return 40.0D;
+        return plane.getY() - surf;
+    }
+
+    // Safe cruise elevation along the forward leg up to 100 blocks ahead (loaded chunks only).
+    public static double safeCruiseAltitude(VehicleEntity plane, double destX, double destZ, double agl) {
+        Level level = plane.level();
+        double maxGround = plane.getY() - agl;
+        int hHere = surfaceAtLoaded(level, plane.getBlockX(), plane.getBlockZ());
+        if (hHere != Integer.MIN_VALUE) {
+            maxGround = hHere;
+        }
+        double dx = destX - plane.getX();
+        double dz = destZ - plane.getZ();
+        double len = Math.hypot(dx, dz);
+        if (len > 2.0D) {
+            double ux = dx / len;
+            double uz = dz / len;
+            double maxProbe = Math.min(len, 150.0D);
+            for (double d : new double[]{18.0D, 40.0D, 68.0D, 100.0D, 130.0D, maxProbe}) {
+                if (d > maxProbe) break;
+                int sx = Mth.floor(plane.getX() + ux * d);
+                int sz = Mth.floor(plane.getZ() + uz * d);
+                int sh = surfaceAtLoaded(level, sx, sz);
+                if (sh != Integer.MIN_VALUE) {
+                    maxGround = Math.max(maxGround, sh);
+                }
+            }
+        }
+        return maxGround + agl;
+    }
+
+    // Ground Proximity Warning System (GPWS): forward heightmap fan + cliff collider raycast.
+    public static GpwsAlert probeGpws(VehicleEntity plane, double speed, double minClearance) {
+        Level level = plane.level();
+        double yawRad = Math.toRadians(plane.getYRot());
+        double fx = -Math.sin(yawRad);
+        double fz = Math.cos(yawRad);
+        double rx = -Math.cos(yawRad);
+        double rz = -Math.sin(yawRad);
+
+        double wingOffset = Math.max(4.0D, Math.min(18.0D, plane.getBbWidth() * 0.55D));
+        double speedScale = Mth.clamp(speed / 1.4D, 0.7D, 1.8D);
+        double maxGround = Integer.MIN_VALUE;
+        int hHere = surfaceAtLoaded(level, plane.getBlockX(), plane.getBlockZ());
+        if (hHere != Integer.MIN_VALUE) maxGround = hHere;
+
+        double[] dists = {14.0D, 28.0D, 48.0D, 72.0D};
+        for (double baseD : dists) {
+            double d = baseD * speedScale;
+            for (int side = -1; side <= 1; side++) {
+                int sx = Mth.floor(plane.getX() + fx * d + rx * (side * wingOffset));
+                int sz = Mth.floor(plane.getZ() + fz * d + rz * (side * wingOffset));
+                int sh = surfaceAtLoaded(level, sx, sz);
+                if (sh != Integer.MIN_VALUE) {
+                    maxGround = Math.max(maxGround, sh);
+                }
+            }
+        }
+        double safeFloor = maxGround == Integer.MIN_VALUE ? (plane.getY() - 20.0D) : (maxGround + minClearance);
+
+        // Forward collider raycast for cliffs, towers, and sky bridges
+        Vec3 origin = plane.position().add(0.0D, Math.max(1.5D, plane.getBbHeight() * 0.5D), 0.0D);
+        Vec3 dir = new Vec3(fx, 0.0D, fz);
+        double lookDist = Math.max(32.0D, speed * 26.0D);
+        var hit = level.clip(new ClipContext(
+                origin, origin.add(dir.scale(lookDist)),
+                ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, plane));
+        boolean cliffAhead = hit.getType() != HitResult.Type.MISS;
+
+        double predictedY = plane.getY() + Math.min(0.0D, plane.getDeltaMovement().y) * 16.0D;
+        boolean pullUp = cliffAhead || predictedY < safeFloor;
+        if (!pullUp) {
+            return new GpwsAlert(false, 0.0F, safeFloor);
+        }
+
+        float breakSign = 0.0F;
+        if (cliffAhead) {
+            Vec3 leftDir = rotateY(dir, Math.toRadians(35.0D));
+            Vec3 rightDir = rotateY(dir, Math.toRadians(-35.0D));
+            var lHit = level.clip(new ClipContext(origin, origin.add(leftDir.scale(lookDist)),
+                    ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, plane));
+            var rHit = level.clip(new ClipContext(origin, origin.add(rightDir.scale(lookDist)),
+                    ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, plane));
+            double lClear = lHit.getType() == HitResult.Type.MISS ? lookDist : origin.distanceTo(lHit.getLocation());
+            double rClear = rHit.getType() == HitResult.Type.MISS ? lookDist : origin.distanceTo(rHit.getLocation());
+            breakSign = lClear >= rClear ? -1.0F : 1.0F; // -1 = yaw left, +1 = yaw right
+        }
+        return new GpwsAlert(true, breakSign, safeFloor);
+    }
+
+    // Determines takeoff heading: honors RunwayBlock FACING if sitting on/near one, else picks
+    // the clearest 20..36m flat strip (or signals STOL climb if boxed in by MC terrain).
+    public static TakeoffPlan planTakeoff(VehicleEntity plane) {
+        Level level = plane.level();
+        BlockPos base = plane.blockPosition();
+        // Check if resting on or right above a directional RunwayBlock
+        for (int dy = 0; dy <= 2; dy++) {
+            BlockState st = level.getBlockState(base.below(dy));
+            if (st.getBlock() instanceof RunwayBlock) {
+                float rwYaw = RunwayBlock.runwayYawDegrees(st);
+                boolean clear = clearStripDistance(level, plane.position(), rwYaw, 32) >= 18;
+                return new TakeoffPlan(rwYaw, clear);
+            }
+        }
+        // Try current heading first, then 8 compass headings
+        float bestYaw = plane.getYRot();
+        int bestClear = clearStripDistance(level, plane.position(), bestYaw, 36);
+        if (bestClear >= 24) {
+            return new TakeoffPlan(bestYaw, true);
+        }
+        for (int i = 0; i < 8; i++) {
+            float candYaw = i * 45.0F;
+            int dist = clearStripDistance(level, plane.position(), candYaw, 36);
+            if (dist > bestClear) {
+                bestClear = dist;
+                bestYaw = candYaw;
+            }
+        }
+        return new TakeoffPlan(bestYaw, bestClear >= 18);
+    }
+
+    // Plans an approach corridor onto a RunwayBlock or flat landing spot (IAF 60m upwind of touchdown).
+    public static ApproachPlan planLandingApproach(Level level, BlockPos targetPos, @Nullable BlockState targetState) {
+        Vec3 touchPos = new Vec3(targetPos.getX() + 0.5D, targetPos.getY() + 1.0D, targetPos.getZ() + 0.5D);
+        float bestYaw;
+        if (targetState != null && targetState.getBlock() instanceof RunwayBlock) {
+            bestYaw = RunwayBlock.runwayYawDegrees(targetState);
+        } else {
+            // Find clearest inbound approach direction (lowest obstacle profile 20..70m upwind)
+            bestYaw = 0.0F;
+            double lowestObstacle = Double.MAX_VALUE;
+            for (int i = 0; i < 8; i++) {
+                float flyYaw = i * 45.0F;
+                double rad = Math.toRadians(flyYaw);
+                double fx = -Math.sin(rad);
+                double fz = Math.cos(rad);
+                double worst = 0.0D;
+                for (double d : new double[]{20.0D, 38.0D, 58.0D}) {
+                    int bx = Mth.floor(touchPos.x - fx * d);
+                    int bz = Mth.floor(touchPos.z - fz * d);
+                    int sh = surfaceAtLoaded(level, bx, bz);
+                    if (sh != Integer.MIN_VALUE) {
+                        worst = Math.max(worst, sh - touchPos.y);
+                    }
+                }
+                if (worst < lowestObstacle) {
+                    lowestObstacle = worst;
+                    bestYaw = flyYaw;
+                }
+            }
+        }
+        double rad = Math.toRadians(bestYaw);
+        double fx = -Math.sin(rad);
+        double fz = Math.cos(rad);
+        Vec3 iaf = new Vec3(touchPos.x - fx * 62.0D, touchPos.y + 24.0D, touchPos.z - fz * 62.0D);
+        return new ApproachPlan(bestYaw, iaf, touchPos);
+    }
+
+    private static int clearStripDistance(Level level, Vec3 origin, float yawDeg, int maxDist) {
+        double rad = Math.toRadians(yawDeg);
+        double fx = -Math.sin(rad);
+        double fz = Math.cos(rad);
+        int baseY = Mth.floor(origin.y);
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        for (int d = 4; d <= maxDist; d += 2) {
+            int bx = Mth.floor(origin.x + fx * d);
+            int bz = Mth.floor(origin.z + fz * d);
+            int surf = surfaceAtLoaded(level, bx, bz);
+            if (surf == Integer.MIN_VALUE || Math.abs(surf - baseY) > 2) {
+                return d - 2;
+            }
+            m.set(bx, surf - 1, bz);
+            BlockState below = level.getBlockState(m);
+            if (!level.getFluidState(m).isEmpty() || below.is(BlockTags.LEAVES)) {
+                return d - 2;
+            }
+            // Check 4 blocks headroom along centerline
+            for (int yOff = 1; yOff <= 4; yOff++) {
+                m.set(bx, baseY + yOff, bz);
+                if (!level.getBlockState(m).getCollisionShape(level, m).isEmpty()) {
+                    return d - 2;
+                }
+            }
+        }
+        return maxDist;
+    }
+
+    private static Vec3 rotateY(Vec3 v, double rad) {
+        double c = Math.cos(rad);
+        double s = Math.sin(rad);
+        return new Vec3(v.x * c - v.z * s, v.y, v.x * s + v.z * c);
+    }
+}

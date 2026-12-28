@@ -44,16 +44,19 @@ public class PacketUpdateVehiclePool {
     public static PacketUpdateVehiclePool decode(FriendlyByteBuf buf) {
         int ord = buf.readByte();
         Op[] vals = Op.values();
-        Op op = (ord >= 0 && ord < vals.length) ? vals[ord] : Op.ADD_POOL;
-        return new PacketUpdateVehiclePool(op, buf.readUtf(48), buf.readUtf(96));
+        if (ord < 0 || ord >= vals.length) {
+            throw new io.netty.handler.codec.DecoderException("invalid vehicle pool op " + ord);
+        }
+        return new PacketUpdateVehiclePool(vals[ord], buf.readUtf(48), buf.readUtf(96));
     }
 
     public static void handle(PacketUpdateVehiclePool msg, Supplier<NetworkEvent.Context> ctx) {
         ctx.get().enqueueWork(() -> {
             ServerPlayer sender = ctx.get().getSender();
             if (sender == null || !(sender.level() instanceof ServerLevel level)) return;
+            var server = level.getServer();
             boolean allowed = sender.hasPermissions(2)
-                    || (level.getServer() != null && !level.getServer().isDedicatedServer());
+                    || (server != null && server.isSingleplayerOwner(sender.getGameProfile()));
             if (!allowed) {
                 sender.displayClientMessage(Component.literal("Requires OP (perm level 2) to edit vehicle pools.")
                         .withStyle(ChatFormatting.RED), true);
@@ -71,9 +74,16 @@ public class PacketUpdateVehiclePool {
             }
             SbwCompat.applyWorldRoleOverrides(pools.flatRoleOverrides());
             SbwCompat.clearPoolBags();
-            if (level.getServer() != null) {
-                for (ServerPlayer sp : level.getServer().getPlayerList().getPlayers()) {
-                    SbwCompat.syncVehiclePoolsTo(sp);
+            if (server != null) {
+                var spawnPools = pools.allSpawnPools();
+                var roleLists = pools.allRoleLists();
+                var catalog = SbwCompat.collectVehicleCatalog();
+                for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
+                    boolean canEdit = sp.hasPermissions(2)
+                            || server.isSingleplayerOwner(sp.getGameProfile());
+                    SemcsNetwork.CHANNEL.send(
+                            net.minecraftforge.network.PacketDistributor.PLAYER.with(() -> sp),
+                            new PacketSyncVehiclePools(canEdit, spawnPools, roleLists, catalog));
                 }
             }
         });

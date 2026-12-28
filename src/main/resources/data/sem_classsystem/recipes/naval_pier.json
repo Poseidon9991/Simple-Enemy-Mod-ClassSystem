@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "LIL",
+    "CRC",
+    "WWW"
+  ],
+  "key": {
+    "L": { "item": "minecraft:lantern" },
+    "I": { "item": "minecraft:iron_block" },
+    "C": { "item": "minecraft:chest" },
+    "R": { "item": "minecraft:redstone_block" },
+    "W": { "item": "minecraft:dark_oak_planks" }
+  },
+  "result": {
+    "item": "sem_classsystem:naval_pier",
+    "count": 1
+  }
+}

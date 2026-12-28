@@ -13,9 +13,12 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.goal.Goal;
+import net.minecraft.world.item.Item;
 import org.slf4j.Logger;
 
 import java.util.EnumSet;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 // Operates Superb Warfare handheld weapons (Javelin, Igla, RPG, SBW rifles/MGs)
 // on foot for both AbstractUnit and VdfUnitEntity.
@@ -25,7 +28,7 @@ public class SbwHandheldWeaponGoal extends Goal {
     private static final int DEFAULT_AIM_TICKS = 15;
     private static final double SEMI_EXTRA_TICKS = 10.0D;
     private static final int HOSTILE_BACKPACK_RESERVE = 64;
-    private static volatile boolean FIRE_PATH_BROKEN = false;
+    private static final Set<Item> BROKEN_ITEMS = ConcurrentHashMap.newKeySet();
 
     private final Mob unit;
     private int aimTicks = 0;
@@ -33,6 +36,8 @@ public class SbwHandheldWeaponGoal extends Goal {
     private boolean lockTonePlayed = false;
     private int swapCheckCooldown = 0;
     private int lastSwapTargetId = -1;
+    private int lastLockedTargetId = -1;
+    private Item lastHeldItem = null;
 
     public SbwHandheldWeaponGoal(Mob unit) {
         this.unit = unit;
@@ -41,7 +46,7 @@ public class SbwHandheldWeaponGoal extends Goal {
 
     @Override
     public boolean canUse() {
-        if (FIRE_PATH_BROKEN || this.unit.level().isClientSide()) return false;
+        if (this.unit.level().isClientSide()) return false;
         if (this.unit.isPassenger() || UnitCrewPresentation.shouldHideHeldWeapon(this.unit)) return false;
         if (!UnitCrewAdapter.canUseHandheldSbw(this.unit)) return false;
 
@@ -56,10 +61,12 @@ public class SbwHandheldWeaponGoal extends Goal {
             this.swapCheckCooldown--;
         }
 
+        Item item = this.unit.getMainHandItem().getItem();
+        if (BROKEN_ITEMS.contains(item)) return false;
         GunData gun = SbwWeaponSupport.usableGun(this.unit.getMainHandItem());
         if (gun == null) return false;
 
-        SbwClass cls = SbwWeaponSupport.classOf(this.unit.getMainHandItem().getItem(), gun);
+        SbwClass cls = SbwWeaponSupport.classOf(item, gun);
         if (SbwWeaponSupport.refusesTarget(this.unit, target, cls)) return false;
 
         return SbwWeaponSupport.hasAmmo(this.unit, gun);
@@ -67,16 +74,18 @@ public class SbwHandheldWeaponGoal extends Goal {
 
     @Override
     public boolean canContinueToUse() {
-        if (FIRE_PATH_BROKEN || this.unit.isPassenger() || UnitCrewPresentation.shouldHideHeldWeapon(this.unit)) return false;
+        if (this.unit.isPassenger() || UnitCrewPresentation.shouldHideHeldWeapon(this.unit)) return false;
         LivingEntity target = this.unit.getTarget();
         if (!UnitCrewAdapter.isValidTarget(this.unit, target)) return false;
         if (this.unit.tickCount % 10 == 0 || target.getId() != this.lastSwapTargetId) {
             this.lastSwapTargetId = target.getId();
             SbwWeaponSupport.trySmartSwapForTarget(this.unit, target);
         }
+        Item item = this.unit.getMainHandItem().getItem();
+        if (BROKEN_ITEMS.contains(item)) return false;
         GunData gun = SbwWeaponSupport.usableGun(this.unit.getMainHandItem());
         if (gun == null) return false;
-        SbwClass cls = SbwWeaponSupport.classOf(this.unit.getMainHandItem().getItem(), gun);
+        SbwClass cls = SbwWeaponSupport.classOf(item, gun);
         return !SbwWeaponSupport.refusesTarget(this.unit, target, cls)
                 && SbwWeaponSupport.hasAmmo(this.unit, gun);
     }
@@ -91,6 +100,8 @@ public class SbwHandheldWeaponGoal extends Goal {
         this.aimTicks = 0;
         this.shotClock = Double.NaN;
         this.lockTonePlayed = false;
+        this.lastLockedTargetId = -1;
+        this.lastHeldItem = null;
         UnitCrewAdapter.setInCombat(this.unit, true);
     }
 
@@ -99,16 +110,29 @@ public class SbwHandheldWeaponGoal extends Goal {
         this.aimTicks = 0;
         this.shotClock = Double.NaN;
         this.lockTonePlayed = false;
+        this.lastLockedTargetId = -1;
+        this.lastHeldItem = null;
+        UnitCrewAdapter.setInCombat(this.unit, false);
     }
 
     @Override
     public void tick() {
         LivingEntity target = this.unit.getTarget();
         if (target == null) return;
+        Item heldItem = this.unit.getMainHandItem().getItem();
+        if (BROKEN_ITEMS.contains(heldItem)) return;
         GunData gun = SbwWeaponSupport.usableGun(this.unit.getMainHandItem());
         if (gun == null) return;
 
-        SbwClass cls = SbwWeaponSupport.classOf(this.unit.getMainHandItem().getItem(), gun);
+        if (target.getId() != this.lastLockedTargetId || heldItem != this.lastHeldItem) {
+            this.lastLockedTargetId = target.getId();
+            this.lastHeldItem = heldItem;
+            this.aimTicks = 0;
+            this.lockTonePlayed = false;
+            this.shotClock = Double.NaN;
+        }
+
+        SbwClass cls = SbwWeaponSupport.classOf(heldItem, gun);
         this.unit.getLookControl().setLookAt(target, 30.0F, 30.0F);
         faceTarget(target);
 
@@ -138,6 +162,9 @@ public class SbwHandheldWeaponGoal extends Goal {
             this.unit.level().playSound(null, this.unit.blockPosition(),
                     SoundEvents.NOTE_BLOCK_BIT.value(), SoundSource.HOSTILE, 0.7F, 1.8F);
         }
+        if (lockLauncher && this.aimTicks >= Math.max(4, requiredAim - 12)) {
+            VehicleCrewCoordinator.recordLockWarning(target, this.aimTicks >= Math.max(4, requiredAim - 4), this.unit.position());
+        }
         if (this.aimTicks < requiredAim) {
             this.aimTicks++;
             return;
@@ -163,9 +190,14 @@ public class SbwHandheldWeaponGoal extends Goal {
             try {
                 // zoom=true required by JavelinItem / IglaItem
                 gun.shoot(this.unit, spread, true, target.getUUID());
-                this.lockTonePlayed = false;
+                if (lockLauncher) {
+                    this.aimTicks = 0;
+                    this.lockTonePlayed = false;
+                    this.shotClock = Double.NaN;
+                    return;
+                }
             } catch (Throwable t) {
-                latchBrokenFirePath(t);
+                latchBrokenFirePath(heldItem, t);
                 return;
             }
             this.shotClock -= cooldown;
@@ -198,9 +230,9 @@ public class SbwHandheldWeaponGoal extends Goal {
         }
     }
 
-    private static void latchBrokenFirePath(Throwable t) {
-        if (FIRE_PATH_BROKEN) return;
-        FIRE_PATH_BROKEN = true;
-        LOGGER.error("SuperbWarfare handheld fire path threw; disabling SbwHandheldWeaponGoal for this session.", t);
+    private static void latchBrokenFirePath(Item item, Throwable t) {
+        if (BROKEN_ITEMS.add(item)) {
+            LOGGER.error("SuperbWarfare handheld fire path threw for {}; skipping this item.", item, t);
+        }
     }
 }

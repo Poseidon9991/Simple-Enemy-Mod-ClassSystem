@@ -13,6 +13,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.goal.Goal;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
@@ -30,6 +31,7 @@ public class BoardVehicleGoal extends Goal {
     private static final String NBT_VEH_SEAT = "semcs_veh_seat";
     private static final String NBT_LAST_VEH_UUID = "semcs_last_veh_uuid";
     private static final String NBT_PARK_DEPOT = "semcs_park_depot";
+    private static final String NBT_DEPOT_QUEUE = "semcs_depot_queue";
     private static final String NBT_PARK_FIELD = "semcs_park_field";
     private static final String NBT_DEPOT_RTB = "semcs_depot_rtb";
     private static final String NBT_RTB_COOLDOWN = "semcs_rtb_cd";
@@ -66,13 +68,107 @@ public class BoardVehicleGoal extends Goal {
     public static void setParkDepot(Mob mob, BlockPos pos) {
         CompoundTag tag = UnitCrewAdapter.data(mob);
         tag.putLong(NBT_PARK_DEPOT, pos.asLong());
+        tag.remove(NBT_DEPOT_QUEUE);
         tag.remove(NBT_DEPOT_RTB);
     }
 
     public static void setDepotRtb(Mob mob, BlockPos pos) {
         CompoundTag tag = UnitCrewAdapter.data(mob);
         tag.putLong(NBT_PARK_DEPOT, pos.asLong());
+        tag.remove(NBT_DEPOT_QUEUE);
         tag.putBoolean(NBT_DEPOT_RTB, true);
+    }
+
+    public static void setDepotQueuePos(Mob mob, BlockPos pos, boolean isRtb) {
+        CompoundTag tag = UnitCrewAdapter.data(mob);
+        tag.putLong(NBT_DEPOT_QUEUE, pos.asLong());
+        if (isRtb) {
+            tag.putBoolean(NBT_DEPOT_RTB, true);
+        } else {
+            tag.remove(NBT_DEPOT_RTB);
+        }
+    }
+
+    @Nullable
+    public static BlockPos getDepotQueuePos(Mob mob) {
+        CompoundTag tag = UnitCrewAdapter.data(mob);
+        return tag.contains(NBT_DEPOT_QUEUE) ? BlockPos.of(tag.getLong(NBT_DEPOT_QUEUE)) : null;
+    }
+
+    public static void clearDepotQueuePos(Mob mob) {
+        UnitCrewAdapter.data(mob).remove(NBT_DEPOT_QUEUE);
+    }
+
+    public static boolean isPadFreeFor(ServerLevel sl, BlockPos pad, VehicleEntity vehicle) {
+        if (!sl.isLoaded(pad)) return true;
+        double rad = HullClassifier.isShipHull(vehicle)
+                ? Math.max(10.0D, vehicle.getBbWidth() * 0.55D)
+                : (HullClassifier.isAirplaneHull(vehicle) ? 7.5D : 2.6D);
+        return sl.getEntitiesOfClass(VehicleEntity.class, new AABB(pad).inflate(rad, 3.5D, rad),
+                v -> v != vehicle && v.isAlive() && !v.isWreck()).isEmpty();
+    }
+
+    public static Vec3 depotStagingPoint(BlockPos depotPos, VehicleEntity vehicle, double radius) {
+        double angle = (vehicle.getId() * 2.399963229728653D) % (Math.PI * 2.0D);
+        return Vec3.atBottomCenterOf(depotPos).add(Math.cos(angle) * radius, 0.0D, Math.sin(angle) * radius);
+    }
+
+    @Nullable
+    public static BlockPos tryQueueAutoRunwayRtb(ServerLevel sl, Mob pilot, VehicleEntity plane,
+                                                 float hpThresh, float powerThresh) {
+        if (getParkDepot(pilot) != null || getDepotQueuePos(pilot) != null) return null;
+        if (!UnitCrewAdapter.isOwned(pilot) || !ClassSystemConfig.sbwAutoParkAtDepot()) return null;
+        long now = sl.getGameTime();
+        if (!canAutoRtb(pilot, now)) return null;
+        if (!VehicleWeapons.needsDepotResupply(plane, hpThresh, powerThresh)) return null;
+        UUID owner = UnitCrewAdapter.getOwnerUuid(pilot);
+        BlockPos nearest = DepotSavedData.get(sl).findNearestFreeForKind(
+                sl, plane.blockPosition(), 512.0D, owner, DepotSavedData.KIND_RUNWAY,
+                pad -> isPadFreeFor(sl, pad, plane),
+                false);
+        if (nearest != null) {
+            setDepotRtb(pilot, nearest);
+            return nearest;
+        }
+        if (ClassSystemConfig.sbwDepotParkQueueWhenBusy()) {
+            BlockPos busy = DepotSavedData.get(sl).findNearestForKind(
+                    sl, plane.blockPosition(), 512.0D, owner, DepotSavedData.KIND_RUNWAY);
+            if (busy != null) {
+                setDepotQueuePos(pilot, busy, true);
+                return busy;
+            }
+        }
+        markRtbCooldown(pilot, now + 200L);
+        return null;
+    }
+
+    @Nullable
+    public static BlockPos tryQueueAutoPierRtb(ServerLevel sl, Mob captain, VehicleEntity ship,
+                                               float hpThresh, float powerThresh) {
+        if (getParkDepot(captain) != null || getDepotQueuePos(captain) != null) return null;
+        if (!UnitCrewAdapter.isOwned(captain) || !ClassSystemConfig.sbwAutoParkAtDepot()) return null;
+        long now = sl.getGameTime();
+        if (!canAutoRtb(captain, now)) return null;
+        if (!VehicleWeapons.needsDepotResupply(ship, hpThresh, powerThresh)) return null;
+        UUID owner = UnitCrewAdapter.getOwnerUuid(captain);
+        BlockPos nearest = DepotSavedData.get(sl).findNearestFreeForKind(
+                sl, ship.blockPosition(), 512.0D, owner, DepotSavedData.KIND_PIER,
+                pad -> isPadFreeFor(sl, pad, ship),
+                false);
+        if (nearest != null) {
+            setDepotRtb(captain, nearest);
+            return nearest;
+        }
+        if (ClassSystemConfig.sbwDepotParkQueueWhenBusy()) {
+            BlockPos busy = DepotSavedData.get(sl).findNearestForKind(
+                    sl, ship.blockPosition(), 512.0D, owner, DepotSavedData.KIND_PIER);
+            if (busy != null) {
+                setDepotQueuePos(captain, busy, true);
+                return busy;
+            }
+        }
+        markRtbCooldown(captain, now + 200L);
+        return null;
     }
 
     public static boolean isDepotRtb(Mob mob) {
@@ -90,22 +186,29 @@ public class BoardVehicleGoal extends Goal {
     @Nullable
     public static BlockPos tryQueueAutoRtb(ServerLevel sl, Mob driver, VehicleEntity vehicle,
                                            float hpThresh, float powerThresh) {
-        if (getParkDepot(driver) != null) return null;
+        if (getParkDepot(driver) != null || getDepotQueuePos(driver) != null) return null;
         if (!UnitCrewAdapter.isOwned(driver) || !ClassSystemConfig.sbwAutoParkAtDepot()) return null;
         long now = sl.getGameTime();
         if (!canAutoRtb(driver, now)) return null;
         if (!VehicleWeapons.needsDepotResupply(vehicle, hpThresh, powerThresh)) return null;
+        UUID owner = UnitCrewAdapter.getOwnerUuid(driver);
         BlockPos nearest = DepotSavedData.get(sl).findNearestFreeFor(
-                sl, vehicle.blockPosition(), 160.0D, UnitCrewAdapter.getOwnerUuid(driver),
-                pad -> sl.getEntitiesOfClass(VehicleEntity.class, new AABB(pad).inflate(2.6D, 2.5D, 2.6D),
-                        v -> v != vehicle && v.isAlive() && !v.isWreck()).isEmpty(),
-                true);
-        if (nearest == null) {
-            markRtbCooldown(driver, now + 200L);
-            return null;
+                sl, vehicle.blockPosition(), 160.0D, owner,
+                pad -> isPadFreeFor(sl, pad, vehicle),
+                false);
+        if (nearest != null) {
+            setDepotRtb(driver, nearest);
+            return nearest;
         }
-        setDepotRtb(driver, nearest);
-        return nearest;
+        if (ClassSystemConfig.sbwDepotParkQueueWhenBusy()) {
+            BlockPos busyPad = DepotSavedData.get(sl).findNearestFor(sl, vehicle.blockPosition(), 160.0D, owner);
+            if (busyPad != null) {
+                setDepotQueuePos(driver, busyPad, true);
+                return busyPad;
+            }
+        }
+        markRtbCooldown(driver, now + 200L);
+        return null;
     }
 
     @Nullable
@@ -117,6 +220,7 @@ public class BoardVehicleGoal extends Goal {
     public static void clearParkDepot(Mob mob) {
         CompoundTag tag = UnitCrewAdapter.data(mob);
         tag.remove(NBT_PARK_DEPOT);
+        tag.remove(NBT_DEPOT_QUEUE);
         tag.remove(NBT_DEPOT_RTB);
     }
 
@@ -156,8 +260,8 @@ public class BoardVehicleGoal extends Goal {
             if (e instanceof VehicleEntity v) return v;
             if (e != null && !e.isAlive()) {
                 clearVehicle(mob);
-                return null;
             }
+            return null;
         }
         BlockPos pos = tag.contains(NBT_VEH_POS) ? BlockPos.of(tag.getLong(NBT_VEH_POS)) : mob.blockPosition();
         for (VehicleEntity v : mob.level().getEntitiesOfClass(
@@ -165,14 +269,6 @@ public class BoardVehicleGoal extends Goal {
             if (id.equals(v.getUUID())) return v;
         }
         return null;
-    }
-
-    private static boolean isCriticalHull(VehicleEntity v) {
-        float hpFrac = v.getMaxHealth() > 0.0F ? v.getHealth() / v.getMaxHealth() : 1.0F;
-        if (hpFrac <= com.poseidon.sem_classsystem.config.ClassSystemConfig.sbwVehicleBailoutHpFrac()) {
-            return true;
-        }
-        return v.isOnFire() && hpFrac <= 0.35F;
     }
 
     @Override
@@ -196,7 +292,7 @@ public class BoardVehicleGoal extends Goal {
                 clearVehicle(this.unit);
                 return false;
             }
-            if (isCriticalHull(v)) {
+            if (VehicleWeapons.isCriticalHull(v)) {
                 clearVehicle(this.unit);
                 return false;
             }
@@ -209,7 +305,9 @@ public class BoardVehicleGoal extends Goal {
             return true;
         }
 
-        if (!UnitCrewAdapter.canUseVehicles(this.unit)) return false;
+        if (!UnitCrewAdapter.canUseVehicles(this.unit)
+                && !UnitCrewAdapter.canFlyHelicopters(this.unit)
+                && !UnitCrewAdapter.canFlyAirplanes(this.unit)) return false;
         CompoundTag tag = UnitCrewAdapter.data(this.unit);
         if (tag.contains(NBT_VEH_POS) && this.unresolvedTicks < 400) {
             this.targetVehicle = null;
@@ -226,7 +324,7 @@ public class BoardVehicleGoal extends Goal {
         if (this.targetVehicle != null) {
             if (!this.targetVehicle.isAlive() || this.targetVehicle.isWreck()
                     || !UnitCrewAdapter.canCrewVehicle(this.unit, this.targetVehicle)
-                    || isCriticalHull(this.targetVehicle)) {
+                    || VehicleWeapons.isCriticalHull(this.targetVehicle)) {
                 clearVehicle(this.unit);
                 return false;
             }
@@ -243,6 +341,9 @@ public class BoardVehicleGoal extends Goal {
 
     @Override
     public void stop() {
+        if (this.targetVehicle == null && this.unresolvedTicks >= 400) {
+            clearVehicle(this.unit);
+        }
         this.targetVehicle = null;
         this.pendingPos = null;
         this.unresolvedTicks = 0;
@@ -255,7 +356,7 @@ public class BoardVehicleGoal extends Goal {
                 VehicleEntity resolved = resolveAssignedVehicle(this.unit);
                 if (resolved != null && resolved.isAlive() && !resolved.isWreck()
                         && UnitCrewAdapter.canCrewVehicle(this.unit, resolved)
-                        && !isCriticalHull(resolved)) {
+                        && !VehicleWeapons.isCriticalHull(resolved)) {
                     this.targetVehicle = resolved;
                     this.unresolvedTicks = 0;
                     return;
@@ -268,7 +369,7 @@ public class BoardVehicleGoal extends Goal {
             return;
         }
 
-        if (this.unit.distanceToSqr(this.targetVehicle) > MOUNT_RANGE_SQ) {
+        if (distanceToBoxSqr(this.unit.position(), this.targetVehicle.getBoundingBox()) > MOUNT_RANGE_SQ) {
             if (this.unit.tickCount % 10 == 0 || this.unit.getNavigation().isDone()) {
                 this.unit.getNavigation().moveTo(this.targetVehicle, 1.15D);
             }
@@ -277,6 +378,12 @@ public class BoardVehicleGoal extends Goal {
 
         if (this.targetVehicle.getPassengers().size() >= this.targetVehicle.getMaxPassengers()) {
             return;
+        }
+        for (Entity p : this.targetVehicle.getPassengers()) {
+            if (p instanceof Player || (p instanceof Mob m && !UnitCrewAdapter.isAllied(this.unit, m))) {
+                clearVehicle(this.unit);
+                return;
+            }
         }
         this.unit.getNavigation().stop();
         int explicitSeat = UnitCrewAdapter.data(this.unit).contains(NBT_VEH_SEAT)
@@ -290,5 +397,12 @@ public class BoardVehicleGoal extends Goal {
                 FcpCompat.startEngineNow(this.targetVehicle);
             }
         }
+    }
+
+    private static double distanceToBoxSqr(Vec3 p, AABB box) {
+        double dx = p.x < box.minX ? (box.minX - p.x) : (p.x > box.maxX ? (p.x - box.maxX) : 0.0D);
+        double dy = p.y < box.minY ? (box.minY - p.y) : (p.y > box.maxY ? (p.y - box.maxY) : 0.0D);
+        double dz = p.z < box.minZ ? (box.minZ - p.z) : (p.z > box.maxZ ? (p.z - box.maxZ) : 0.0D);
+        return dx * dx + dy * dy + dz * dz;
     }
 }
