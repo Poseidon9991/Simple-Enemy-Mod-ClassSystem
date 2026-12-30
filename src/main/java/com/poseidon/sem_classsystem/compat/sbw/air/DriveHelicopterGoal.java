@@ -362,8 +362,8 @@ public class DriveHelicopterGoal extends Goal {
                             : null;
             if (missileThreat != null) {
                 if (missileThreat.inFlareWindow() && this.decoyCooldown <= 0
-                        && VehicleWeapons.tryReleaseDecoy(heli)) {
-                    this.decoyCooldown = 36;
+                        && AircraftCountermeasures.deployFlareAndChaff(heli, this.unit, false)) {
+                    this.decoyCooldown = 22;
                     this.evadeSign = -this.evadeSign;
                 }
                 if (missileThreat.inFlareWindow() || missileThreat.distance() <= 120.0D) {
@@ -1418,6 +1418,7 @@ public class DriveHelicopterGoal extends Goal {
 
         boolean grounded = isSafelyGroundedAt(heli, touchTarget.y, MIN_LAND_HEIGHT_MARGIN);
         if (grounded && dHorizSq <= acceptR * acceptR) {
+            AircraftCountermeasures.refillCountermeasures(heli);
             VehicleCrewCoordinator.setVehicleStatus(heli, "PARKED");
             if (unloadCargo && HeliTransportSupport.hasDeployableCargo(heli, this.unit)) {
                 HeliTransportSupport.dismountCargoOnGround(heli, this.unit, false);
@@ -1506,6 +1507,7 @@ public class DriveHelicopterGoal extends Goal {
         boolean grounded = isSafelyGroundedAt(heli, padCenter.y, 0.75D);
 
         if (grounded && dHorizSq <= acceptR * acceptR) {
+            AircraftCountermeasures.refillCountermeasures(heli);
             VehicleCrewCoordinator.setVehicleStatus(heli, "PARKED");
             submit(heli, HeliFlightController.FlightMode.PARKED, padCenter,
                     heli.getYRot(), false, 0.0F, 0.0D, 0.0F);

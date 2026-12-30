@@ -334,8 +334,8 @@ public class DriveAirplaneGoal extends Goal {
                             : null;
             if (missileThreat != null) {
                 if (missileThreat.inFlareWindow() && this.decoyCooldown <= 0
-                        && VehicleWeapons.tryReleaseDecoy(plane)) {
-                    this.decoyCooldown = 24;
+                        && AircraftCountermeasures.deployFlareAndChaff(plane, this.unit, false)) {
+                    this.decoyCooldown = 18;
                     this.evadeBreakSign = -this.evadeBreakSign;
                 }
                 // Agile fighters/attack jets trigger Pugachev's Cobra when a missile closes inside critical range!
@@ -345,8 +345,8 @@ public class DriveAirplaneGoal extends Goal {
                         && missileThreat.critical()
                         && this.cobraCooldown <= 0
                         && curAgl >= 48.0D) {
-                    if (this.decoyCooldown <= 6 && VehicleWeapons.tryReleaseDecoy(plane)) {
-                        this.decoyCooldown = 24;
+                    if (this.decoyCooldown <= 6 && AircraftCountermeasures.deployFlareAndChaff(plane, this.unit, true)) {
+                        this.decoyCooldown = 18;
                     }
                     startCobraManeuver(plane, missileThreat.missilePos());
                     closeStealthBayIfF35(plane);
@@ -487,13 +487,16 @@ public class DriveAirplaneGoal extends Goal {
             return;
         }
 
-        // 5B. Mid-combat Winchester / Bingo-fuel RTB check (airborne & owned, throttled every 20 ticks)
+        // 5B. Mid-combat Winchester / Bingo-fuel / Battle-Damage RTB check (airborne & owned, throttled every 20 ticks)
         if (UnitCrewAdapter.isOwned(this.unit) && plane.tickCount % 20 == 0
                 && plane.level() instanceof ServerLevel sl) {
             boolean winchester = VehicleWeapons.isAircraftWinchester(plane);
             boolean bingoFuel = plane.hasEnergyStorage() && plane.getMaxEnergy() > 0
                     && plane.getEnergy() < (int) (plane.getMaxEnergy() * 0.14D);
-            if (winchester || bingoFuel) {
+            float hpFrac = plane.getMaxHealth() > 0.0F ? plane.getHealth() / plane.getMaxHealth() : 1.0F;
+            boolean battleDamaged = hpFrac < 0.42F
+                    || (hpFrac < 0.65F && !AircraftCountermeasures.hasCountermeasures(plane));
+            if (winchester || bingoFuel || battleDamaged) {
                 BlockPos rtb = BoardVehicleGoal.tryQueueAutoRunwayRtb(sl, this.unit, plane, 1.0F, 1.0F);
                 if (rtb != null) {
                     VehicleCrewCoordinator.clearCombatState(plane);
@@ -1656,6 +1659,7 @@ public class DriveAirplaneGoal extends Goal {
         boolean landed = isSafelyGroundedAt(plane, padCenter.y, 0.85D) && dHorizSq <= 7.5D * 7.5D;
 
         if (landed) {
+            AircraftCountermeasures.refillCountermeasures(plane);
             VehicleCrewCoordinator.setVehicleStatus(plane, "PARKED");
             submit(plane, PlaneFlightController.FlightMode.PARKED, padCenter,
                     plane.getYRot(), false, 0.0F, 0.0D, 0.0F, true, true);

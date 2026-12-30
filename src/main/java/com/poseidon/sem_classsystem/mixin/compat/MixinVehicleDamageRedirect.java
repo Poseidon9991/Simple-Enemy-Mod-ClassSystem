@@ -3,6 +3,7 @@ package com.poseidon.sem_classsystem.mixin.compat;
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
 import com.atsuishio.superbwarfare.entity.vehicle.damage.DamageModifier;
 import com.poseidon.sem_classsystem.compat.sbw.VehicleCrewCoordinator;
+import com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures;
 import com.tacz.guns.entity.EntityKineticBullet;
 import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.world.damagesource.DamageSource;
@@ -13,11 +14,13 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.lang.reflect.Method;
 
 // Low-priority (900, require=0) TaCZ bullet/blast damage translation against SBW vehicles,
+// airborne aircraft single-hit missile damage cap, player chaff deployment on flare release,
 // plus alerting vehicle crew to whichever enemy just damaged their vehicle.
 @Pseudo
 @Mixin(targets = "com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity", priority = 900)
@@ -29,13 +32,13 @@ public abstract class MixinVehicleDamageRedirect {
     private static volatile boolean semcs$compute3ArgResolved;
 
     @Unique
-    private static float semcs$adjustComputedDamage(float computed, DamageSource source, float amount) {
+    private static float semcs$adjustComputedDamage(VehicleEntity self, float computed, DamageSource source, float amount) {
         if (computed <= 0.0F && source.getDirectEntity() instanceof EntityKineticBullet) {
             if (source.is(DamageTypeTags.IS_EXPLOSION)) {
-                return Math.max(0.0F, amount * 0.65F);
+                computed = Math.max(0.0F, amount * 0.65F);
             }
         }
-        return computed;
+        return AircraftCountermeasures.capAirborneAircraftDamage(self, source, computed);
     }
 
     @Redirect(
@@ -49,7 +52,7 @@ public abstract class MixinVehicleDamageRedirect {
             require = 0
     )
     private float semcs$translateTaczBulletDamage(DamageModifier modifier, DamageSource source, float amount) {
-        return semcs$adjustComputedDamage(modifier.compute(source, amount), source, amount);
+        return semcs$adjustComputedDamage((VehicleEntity) (Object) this, modifier.compute(source, amount), source, amount);
     }
 
     @Redirect(
@@ -75,7 +78,7 @@ public abstract class MixinVehicleDamageRedirect {
         }
         try {
             float computed = ((Number) semcs$compute3Arg.invoke(modifier, entity, source, amount)).floatValue();
-            return semcs$adjustComputedDamage(computed, source, amount);
+            return semcs$adjustComputedDamage((VehicleEntity) (Object) this, computed, source, amount);
         } catch (ReflectiveOperationException ignored) {
             return amount;
         }
@@ -91,5 +94,10 @@ public abstract class MixinVehicleDamageRedirect {
         if (Boolean.TRUE.equals(cir.getReturnValue())) {
             VehicleCrewCoordinator.recordDamageSource((VehicleEntity) (Object) this, source);
         }
+    }
+
+    @Inject(method = "releaseDecoy()V", at = @At("TAIL"), remap = false, require = 0)
+    private void semcs$deployChaffOnPlayerFlare(CallbackInfo ci) {
+        AircraftCountermeasures.onVehicleDecoyReleased((VehicleEntity) (Object) this);
     }
 }

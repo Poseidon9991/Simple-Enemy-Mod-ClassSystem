@@ -1982,6 +1982,7 @@ public final class SbwAiHooks {
         HullClassifier.clearWorldState();
         VehicleWeapons.clearThreadCaches();
         com.poseidon.sem_classsystem.compat.sbw.air.HeliFlightController.clearAll();
+        com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures.clearAll();
         PlaneFlightController.clearAll();
         ShipMotionController.clearAll();
         EnemyCommanderCoordinator.clearAll();

@@ -9,8 +9,10 @@ import org.spongepowered.asm.mixin.injection.Coerce;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-// Restricts SBW 0.8.9.2+ vehicle radars to AIR-ONLY contacts (filtering out ground tanks/infantry)
-// and publishes ground-vehicle radar air tracks into RadarDatalink for allied AA & allied aircraft.
+// Non-destructive tap on SBW 0.8.9.2+ RadarScanner.scan:
+// - Keeps SBW's native ground + air scan result 100% intact (never strips ground contacts!).
+// - Publishes airborne contacts from BOTH SBW radar vehicles and SBW radar blocks into RadarDatalink
+//   so nearby allied AA vehicles (+45% range) and allied aircraft receive BVR radar cueing.
 @Pseudo
 @Mixin(targets = "com.atsuishio.superbwarfare.tools.RadarScanner", remap = false)
 public abstract class MixinSbwRadarAirOnly {
@@ -18,17 +20,13 @@ public abstract class MixinSbwRadarAirOnly {
     @Inject(
             method = "scan(Lnet/minecraft/server/level/ServerLevel;Lcom/atsuishio/superbwarfare/tools/RadarScanner$RadarConfig;)Lcom/atsuishio/superbwarfare/tools/RadarScanner$ScanResult;",
             at = @At("RETURN"),
-            cancellable = true,
             remap = false,
             require = 0
     )
-    private void semcs$vehicleRadarAirOnly(ServerLevel level, @Coerce Object config,
-                                           CallbackInfoReturnable<Object> cir) {
+    private void semcs$tapSbwRadarToDatalink(ServerLevel level, @Coerce Object config,
+                                             CallbackInfoReturnable<Object> cir) {
         Object original = cir.getReturnValue();
         if (original == null || level == null || config == null) return;
-        Object filtered = RadarDatalink.filterVehicleRadarScanResult(level, config, original);
-        if (filtered != null && filtered != original) {
-            cir.setReturnValue(filtered);
-        }
+        RadarDatalink.tapSbwRadarScanResult(level, config, original);
     }
 }

@@ -198,6 +198,10 @@ public class DriveVehicleGoal extends Goal {
         if (UltimaRatioCompat.isVlsSam(vehicle)) {
             UltimaRatioCompat.syncVlsOwner(vehicle, this.unit);
         }
+        // AI-crewed SBW/FCP/DragonRise radar-equipped vehicles (SPAA, SAM, radar trucks) share air tracks on RadarDatalink
+        if (vehicle.level() instanceof ServerLevel sl && HullClassifier.hasOwnAirRadar(vehicle)) {
+            RadarDatalink.tickAiSbwRadarEmitter(sl, vehicle, this.unit);
+        }
 
         OrderType order = (this.unit instanceof PmcUnitEntity pmc) ? pmc.getOrder() : OrderType.FREE_FIRE;
         boolean ceaseFire = order == OrderType.CEASE_FIRE;

@@ -389,4 +389,33 @@ class AirRadarAndRoleTest {
         assertTrue(right[0] < -0.4D && right[1] > 0.8D, "Positive rotation from South must point South-West (right)");
         assertTrue(left[0] > 0.4D && left[1] > 0.8D, "Negative rotation from South must point South-East (left)");
     }
+
+    @Test
+    void aircraftFlareChaffSpoofModelAndDamageCapWork() {
+        assertTrue(com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures.isRadarGuidedMissilePath("aster_30_missile"));
+        assertTrue(com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures.isRadarGuidedMissilePath("aim_120_amraam"));
+        assertFalse(com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures.isRadarGuidedMissilePath("fim_92"));
+        assertFalse(com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures.isRadarGuidedMissilePath("aim_9_sidewinder"));
+
+        // Chaff defeats radar missiles much better than flares alone; beam-notching + Cobra boosts odds
+        double radarFlareOnly = com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures
+                .computeSpoofChance(true, false, true, 0.9D, false, false, false);
+        double radarChaffStraight = com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures
+                .computeSpoofChance(true, true, false, 0.9D, false, false, false);
+        double radarChaffNotch = com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures
+                .computeSpoofChance(true, true, false, 0.1D, false, false, false);
+        double heavySamMax = com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures
+                .computeSpoofChance(true, true, true, 0.0D, true, true, true);
+        assertTrue(radarChaffStraight > radarFlareOnly * 2.5D);
+        assertTrue(radarChaffNotch > radarChaffStraight);
+        assertTrue(heavySamMax <= 0.82D + 1e-6, "Heavy SAMs must remain dangerous even against full CM");
+
+        // No-one-shot damage cap: 400 dmg on 200 HP jet capped to 90 HP (45%), duplicate splash in grace -> 0
+        assertEquals(90.0F, com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures
+                .computeCappedAircraftDamage(400.0F, 200.0F, 0.45D, false), 0.01F);
+        assertEquals(0.0F, com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures
+                .computeCappedAircraftDamage(180.0F, 200.0F, 0.45D, true), 0.01F);
+        assertEquals(400.0F, com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures
+                .computeCappedAircraftDamage(400.0F, 200.0F, 1.0D, false), 0.01F);
+    }
 }

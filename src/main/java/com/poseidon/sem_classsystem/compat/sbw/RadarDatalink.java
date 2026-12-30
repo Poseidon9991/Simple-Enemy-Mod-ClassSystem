@@ -78,12 +78,11 @@ public final class RadarDatalink {
     private static volatile boolean radarReflectInit = false;
     @Nullable private static Method mCfgSourceId;
     @Nullable private static Method mCfgOwner;
+    @Nullable private static Method mCfgCenter;
     @Nullable private static Method mCfgRadius;
-    @Nullable private static Method mResDim;
     @Nullable private static Method mResHostiles;
     @Nullable private static Method mResNeutrals;
     @Nullable private static Method mResPlayers;
-    @Nullable private static Method mResCopy;
     @Nullable private static Method mPlayerInfoId;
 
     private RadarDatalink() {}
@@ -140,13 +139,26 @@ public final class RadarDatalink {
         publishInternal(level, radarVehicle, ownerUuid, false, false, radarRange, hostileAir);
     }
 
+    public static void publishFromRadarBlock(ServerLevel level, int blockNodeKey, Vec3 pos,
+                                             @Nullable UUID ownerUuid, double radarRange,
+                                             List<Entity> hostileAir) {
+        publishInternalAt(level, blockNodeKey, pos, ownerUuid, false, false, radarRange, hostileAir);
+    }
+
     private static void publishInternal(ServerLevel level, VehicleEntity radarVehicle,
                                         @Nullable UUID ownerUuid, boolean friendlyNpc, boolean hostileFaction,
                                         double radarRange, List<Entity> sortedHostileAir) {
+        publishInternalAt(level, radarVehicle.getId(), radarVehicle.position(),
+                ownerUuid, friendlyNpc, hostileFaction, radarRange, sortedHostileAir);
+    }
+
+    private static void publishInternalAt(ServerLevel level, int nodeKey, Vec3 pos,
+                                          @Nullable UUID ownerUuid, boolean friendlyNpc, boolean hostileFaction,
+                                          double radarRange, List<Entity> sortedHostileAir) {
         Map<Integer, RadarNode> nodes = BY_DIM.computeIfAbsent(level.dimension(), k -> new ConcurrentHashMap<>());
-        RadarNode node = nodes.computeIfAbsent(radarVehicle.getId(),
-                id -> new RadarNode(id, radarVehicle.position()));
-        node.pos = radarVehicle.position();
+        RadarNode node = nodes.computeIfAbsent(nodeKey,
+                id -> new RadarNode(id, pos));
+        node.pos = pos;
         node.radarRange = Math.max(128.0D, radarRange);
         node.ownerUuid = ownerUuid;
         node.friendlyNpc = friendlyNpc;
@@ -162,6 +174,66 @@ public final class RadarDatalink {
                 node.airTrackIds.add(e.getId());
             }
         }
+    }
+
+    // Server-side additive datalink pulse for AI-crewed SBW/FCP/DragonRise vehicles with onboard air radar
+    // (SPAA / SAM / SBW radar trucks). Does not touch SBW's native ground+air radar HUD; adds SEMC
+    // datalink cueing for nearby allied AA & aircraft + honors explicit commander lock-on (even allies).
+    public static void tickAiSbwRadarEmitter(ServerLevel level, VehicleEntity vehicle, Mob crew) {
+        if (vehicle.tickCount % 20 != 0) return;
+        if (!HullClassifier.hasOwnAirRadar(vehicle) || UltimaRatioCompat.isRadarVehicle(vehicle)) return;
+        double range = resolveSbwVehicleRadarRange(vehicle);
+        net.minecraft.world.phys.AABB box = vehicle.getBoundingBox().inflate(range, Math.max(280.0D, range), range);
+        List<Entity> airContacts = level.getEntities((Entity) null, box,
+                e -> e != vehicle && isAirRadarContact(e) && VehicleWeapons.isValidAirDefenseTarget(crew, e));
+        if (airContacts.size() > 1) {
+            airContacts.sort(java.util.Comparator.comparingDouble(vehicle::distanceToSqr));
+        }
+        Entity explicitLock = VehicleCrewCoordinator.resolveDesignatedTargetEntity(vehicle, crew);
+        if (explicitLock != null && isAirRadarContact(explicitLock)
+                && vehicle.distanceToSqr(explicitLock) <= range * range) {
+            airContacts = new ArrayList<>(airContacts);
+            airContacts.remove(explicitLock);
+            airContacts.add(0, explicitLock);
+            recordLockedTarget(level, UnitCrewAdapter.getOwnerUuid(crew), explicitLock);
+        }
+        publish(level, vehicle, crew, range, airContacts);
+    }
+
+    private static volatile boolean vehicleRadarGetterInit = false;
+    @Nullable private static Method mComputedGetRadar;
+
+    private static double resolveSbwVehicleRadarRange(VehicleEntity vehicle) {
+        double best = 256.0D;
+        try {
+            Object computed = vehicle.computed();
+            if (computed == null) return best;
+            if (!vehicleRadarGetterInit) {
+                try {
+                    mComputedGetRadar = computed.getClass().getMethod("getRadar");
+                } catch (Throwable ignored) {
+                }
+                vehicleRadarGetterInit = true;
+            }
+            if (mComputedGetRadar != null) {
+                Object raw = mComputedGetRadar.invoke(computed);
+                if (raw instanceof Iterable<?> list) {
+                    for (Object entry : list) {
+                        if (entry == null) continue;
+                        try {
+                            Method mRange = entry.getClass().getMethod("getRange");
+                            Object r = mRange.invoke(entry);
+                            if (r instanceof Number n && n.doubleValue() > best) {
+                                best = Math.min(512.0D, n.doubleValue());
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return best;
     }
 
     public static void withdraw(ServerLevel level, int radarEntityId) {
@@ -414,22 +486,23 @@ public final class RadarDatalink {
     }
 
     // Invoked from MixinSbwRadarAirOnly on SBW 0.8.9.2 RadarScanner.scan RETURN.
-    // 1. Restricts vehicle radars to AIR-ONLY contacts (removes ground vehicles & ground players).
-    // 2. Publishes air contacts detected by ground radar vehicles into RadarDatalink for allied AA & aircraft.
-    @Nullable
+    // NON-DESTRUCTIVE: leaves SBW's native ground + air ScanResult completely unchanged,
+    // while tapping airborne contacts from BOTH SBW radar blocks AND SBW radar vehicles into RadarDatalink
+    // so allied AA (+45% range) and allied aircraft benefit from SBW radars just like UR radar trucks!
     @SuppressWarnings("unchecked")
-    public static Object filterVehicleRadarScanResult(ServerLevel level, @Nullable Object config, @Nullable Object scanResult) {
-        if (config == null || scanResult == null) return scanResult;
+    public static void tapSbwRadarScanResult(ServerLevel level, @Nullable Object config, @Nullable Object scanResult) {
+        if (config == null || scanResult == null) return;
         initRadarReflect(config.getClass(), scanResult.getClass());
-        if (mCfgSourceId == null || mResHostiles == null || mResNeutrals == null || mResCopy == null) {
-            return scanResult;
+        if (mCfgSourceId == null || mResHostiles == null) {
+            return;
         }
         try {
             String sourceId = (String) mCfgSourceId.invoke(config);
             Player owner = mCfgOwner != null ? (Player) mCfgOwner.invoke(config) : null;
-            boolean isVehicleSource = sourceId != null && sourceId.startsWith("vehicle_");
+            double radius = mCfgRadius != null ? ((Number) mCfgRadius.invoke(config)).doubleValue() : 256.0D;
+            boolean isBlockSource = sourceId != null && sourceId.startsWith("block_");
             VehicleEntity srcVehicle = null;
-            if (isVehicleSource) {
+            if (sourceId != null && sourceId.startsWith("vehicle_")) {
                 try {
                     int vehId = Integer.parseInt(sourceId.substring("vehicle_".length()));
                     Entity e = level.getEntity(vehId);
@@ -438,77 +511,46 @@ public final class RadarDatalink {
                     }
                 } catch (NumberFormatException ignored) {
                 }
-            } else if (owner != null && owner.getVehicle() instanceof VehicleEntity v
-                    && (sourceId == null || !sourceId.startsWith("block_"))) {
-                isVehicleSource = true;
+            } else if (!isBlockSource && owner != null && owner.getVehicle() instanceof VehicleEntity v) {
                 srcVehicle = v;
             }
-            if (!isVehicleSource) {
-                return scanResult;
+
+            // Never allow non-radar optical gun trucks (e.g. ZU-23) to act as radar datalink emitters
+            if (srcVehicle != null && (!HullClassifier.isGroundHull(srcVehicle) || !HullClassifier.hasOwnAirRadar(srcVehicle))) {
+                return;
+            }
+            if (srcVehicle == null && !isBlockSource) {
+                return;
             }
 
             List<Integer> rawHostiles = (List<Integer>) mResHostiles.invoke(scanResult);
-            List<Integer> rawNeutrals = (List<Integer>) mResNeutrals.invoke(scanResult);
-            List<?> rawPlayers = mResPlayers != null ? (List<?>) mResPlayers.invoke(scanResult) : List.of();
-            Object dimLoc = mResDim != null ? mResDim.invoke(scanResult) : level.dimension().location();
-
-            List<Integer> airHostileIds = new ArrayList<>(rawHostiles.size());
-            List<Entity> airHostileEntities = new ArrayList<>(rawHostiles.size());
-            for (Integer id : rawHostiles) {
-                if (id == null) continue;
-                Entity e = level.getEntity(id);
-                if (isAirRadarContact(e)) {
-                    airHostileIds.add(id);
-                    airHostileEntities.add(e);
-                }
-            }
-
-            List<Integer> airNeutralIds = new ArrayList<>(rawNeutrals.size());
-            for (Integer id : rawNeutrals) {
-                if (id == null) continue;
-                Entity e = level.getEntity(id);
-                if (isAirRadarContact(e)) {
-                    airNeutralIds.add(id);
-                }
-            }
-
-            List<Object> airPlayers = new ArrayList<>(rawPlayers.size());
-            for (Object info : rawPlayers) {
-                if (info == null) continue;
-                if (mPlayerInfoId == null) {
-                    try {
-                        mPlayerInfoId = info.getClass().getMethod("getId");
-                    } catch (Throwable ignored) {
-                    }
-                }
-                if (mPlayerInfoId != null) {
-                    Object pid = mPlayerInfoId.invoke(info);
-                    if (pid instanceof UUID uuid) {
-                        Player p = level.getPlayerByUUID(uuid);
-                        if (isAirRadarContact(p)) {
-                            airPlayers.add(info);
-                        }
+            List<Entity> airHostileEntities = new ArrayList<>();
+            if (rawHostiles != null) {
+                for (Integer id : rawHostiles) {
+                    if (id == null) continue;
+                    Entity e = level.getEntity(id);
+                    if (isAirRadarContact(e)) {
+                        airHostileEntities.add(e);
                     }
                 }
             }
 
-            // Ground radar vehicles publish their air tracks to RadarDatalink for allied AA & aircraft!
-            // Never allow non-radar optical gun trucks (e.g. ZU-23) to act as radar emitters.
-            if (srcVehicle != null && HullClassifier.isGroundHull(srcVehicle)) {
-                if (!HullClassifier.hasOwnAirRadar(srcVehicle)) {
-                    return mResCopy.invoke(scanResult, dimLoc, List.of(), List.of(), List.of());
-                }
-                double radius = mCfgRadius != null ? ((Number) mCfgRadius.invoke(config)).doubleValue() : 256.0D;
-                UUID ownerUuid = owner != null ? owner.getUUID() : null;
+            UUID ownerUuid = owner != null ? owner.getUUID() : null;
+            if (srcVehicle != null) {
                 if (ownerUuid == null && srcVehicle.getFirstPassenger() instanceof Mob m) {
                     ownerUuid = UnitCrewAdapter.getOwnerUuid(m);
                 }
                 publishFromVehicleRadar(level, srcVehicle, ownerUuid, radius, airHostileEntities);
+            } else {
+                Vec3 center = mCfgCenter != null ? (Vec3) mCfgCenter.invoke(config)
+                        : (owner != null ? owner.position() : null);
+                if (center != null) {
+                    // Negative key keeps block radar nodes disjoint from positive entity IDs
+                    int blockKey = -Math.max(1, Math.abs(sourceId.hashCode()));
+                    publishFromRadarBlock(level, blockKey, center, ownerUuid, radius, airHostileEntities);
+                }
             }
-
-            return mResCopy.invoke(scanResult, dimLoc, airHostileIds, airNeutralIds, airPlayers);
         } catch (Throwable ignored) {
-            return scanResult;
         }
     }
 
@@ -518,8 +560,8 @@ public final class RadarDatalink {
             if (radarReflectInit) return;
             try { mCfgSourceId = cfgCls.getMethod("getSourceId"); } catch (Throwable ignored) {}
             try { mCfgOwner = cfgCls.getMethod("getOwner"); } catch (Throwable ignored) {}
+            try { mCfgCenter = cfgCls.getMethod("getCenter"); } catch (Throwable ignored) {}
             try { mCfgRadius = cfgCls.getMethod("getRadius"); } catch (Throwable ignored) {}
-            try { mResDim = resCls.getMethod("component1"); } catch (Throwable ignored) {}
             try { mResHostiles = resCls.getMethod("getHostileIds"); } catch (Throwable ignored) {
                 try { mResHostiles = resCls.getMethod("component2"); } catch (Throwable ignored2) {}
             }
@@ -527,12 +569,6 @@ public final class RadarDatalink {
                 try { mResNeutrals = resCls.getMethod("component3"); } catch (Throwable ignored2) {}
             }
             try { mResPlayers = resCls.getMethod("component4"); } catch (Throwable ignored) {}
-            for (Method m : resCls.getMethods()) {
-                if ("copy".equals(m.getName()) && m.getParameterCount() == 4) {
-                    mResCopy = m;
-                    break;
-                }
-            }
             radarReflectInit = true;
         }
     }

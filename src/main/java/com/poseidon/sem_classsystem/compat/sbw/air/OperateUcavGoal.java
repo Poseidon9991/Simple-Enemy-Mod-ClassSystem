@@ -148,8 +148,9 @@ public class OperateUcavGoal extends Goal {
             if ((ucav.tickCount & 1) == 0) {
                 VehicleWeapons.IncomingMissileThreat threat = VehicleWeapons.findNearestIncomingMissile(ucav, this.unit);
                 if (threat != null) {
-                    if (threat.inFlareWindow() && this.decoyCooldown <= 0 && VehicleWeapons.tryReleaseDecoy(ucav)) {
-                        this.decoyCooldown = 36;
+                    if (threat.inFlareWindow() && this.decoyCooldown <= 0
+                            && AircraftCountermeasures.deployFlareAndChaff(ucav, this.unit, false)) {
+                        this.decoyCooldown = 24;
                     }
                     if (threat.inFlareWindow()) {
                         if (this.evadeTicks <= 0) {
@@ -456,6 +457,7 @@ public class OperateUcavGoal extends Goal {
         Vec3 pad = Vec3.atBottomCenterOf(runwayPos).add(0.0D, 1.0D, 0.0D);
         double dSq = horizDistSq(ucav.position(), pad);
         if (isUcavGroundedAt(ucav, pad.y, 0.85D) && dSq <= 7.5D * 7.5D) {
+            AircraftCountermeasures.refillCountermeasures(ucav);
             VehicleCrewCoordinator.setVehicleStatus(ucav, "PARKED");
             PlaneFlightController.submitOrder(ucav, PlaneFlightController.FlightMode.PARKED,
                     pad, ucav.getYRot(), false, 0.0F, 0.0D, 0.0F, true, true);

@@ -155,6 +155,8 @@ public class ClassSystemConfig {
     private static ForgeConfigSpec.DoubleValue SBW_PLANE_CRUISE_AGL;
     private static ForgeConfigSpec.DoubleValue SBW_PLANE_ENGAGE_RANGE;
     private static ForgeConfigSpec.DoubleValue SBW_PLANE_CAS_RANGE;
+    private static ForgeConfigSpec.BooleanValue SBW_AIRCRAFT_COUNTERMEASURES_ENABLED;
+    private static ForgeConfigSpec.DoubleValue SBW_AIRCRAFT_MAX_SINGLE_HIT_FRACTION;
     private static ForgeConfigSpec.DoubleValue SBW_HOSTILE_VEHICLE_CHANCE;
     private static ForgeConfigSpec.DoubleValue SBW_HOSTILE_HELI_CHANCE;
     private static ForgeConfigSpec.DoubleValue SBW_HOSTILE_PLANE_CHANCE;
@@ -663,6 +665,12 @@ public class ClassSystemConfig {
         SBW_PLANE_CAS_RANGE = BUILDER
                 .comment("Max radio CAS / airstrike call-in radius in blocks for AI fixed-wing aircraft.")
                 .defineInRange("planeCasRange", 640.0, 160.0, 1200.0);
+        SBW_AIRCRAFT_COUNTERMEASURES_ENABLED = BUILDER
+                .comment("Enable enhanced IR Flare + Radar Chaff countermeasures for airborne aircraft (AI and players).")
+                .define("aircraftCountermeasuresEnabled", true);
+        SBW_AIRCRAFT_MAX_SINGLE_HIT_FRACTION = BUILDER
+                .comment("Maximum fraction of max HP a single missile/blast hit can deal to an airborne aircraft (0.45 prevents 1-shot kills; set 1.0 for vanilla).")
+                .defineInRange("aircraftMaxSingleHitFraction", 0.45, 0.15, 1.0);
 
         BUILDER.push("pools");
         BUILDER.comment("Per-faction vehicle spawn pools (SBW / FCP 2.0 / Ultima Ratio entity IDs). Uninstalled IDs are skipped.");
@@ -1822,6 +1830,18 @@ public class ClassSystemConfig {
 
     public static double sbwPlaneCasRange() {
         return safeGet(SBW_PLANE_CAS_RANGE, 640.0);
+    }
+
+    public static boolean sbwAircraftCountermeasuresEnabled() {
+        try {
+            return SBW_AIRCRAFT_COUNTERMEASURES_ENABLED.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return true;
+        }
+    }
+
+    public static double sbwAircraftMaxSingleHitFraction() {
+        return safeGet(SBW_AIRCRAFT_MAX_SINGLE_HIT_FRACTION, 0.45);
     }
 
     public static double sbwHostileVehicleChance() {
