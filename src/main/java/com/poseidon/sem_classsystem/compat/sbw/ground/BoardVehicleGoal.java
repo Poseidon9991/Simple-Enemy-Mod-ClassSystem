@@ -470,7 +470,7 @@ public class BoardVehicleGoal extends Goal {
         }
         for (Entity p : this.targetVehicle.getPassengers()) {
             if (p instanceof Player pl) {
-                if (!UnitCrewAdapter.isSameOwnerOrSquad(this.unit, pl)) {
+                if (!UnitCrewAdapter.isAllied(this.unit, pl)) {
                     clearVehicle(this.unit);
                     return;
                 }
@@ -531,7 +531,7 @@ public class BoardVehicleGoal extends Goal {
         }
         for (Entity p : vehicle.getPassengers()) {
             if (p instanceof Player pl) {
-                if (!UnitCrewAdapter.isSameOwnerOrSquad(mob, pl)) return false;
+                if (!UnitCrewAdapter.isAllied(mob, pl)) return false;
             } else if (p instanceof Mob m && !UnitCrewAdapter.isAllied(mob, m)) {
                 return false;
             }

@@ -7,6 +7,7 @@ import com.poseidon.sem_classsystem.compat.sbw.FcpCompat;
 import com.poseidon.sem_classsystem.compat.sbw.HullClassifier;
 import com.poseidon.sem_classsystem.compat.sbw.MortarSupport;
 import com.poseidon.sem_classsystem.compat.sbw.UltimaRatioCompat;
+import com.poseidon.sem_classsystem.compat.sbw.RadarDatalink;
 import com.poseidon.sem_classsystem.compat.sbw.UnitCrewAdapter;
 import com.poseidon.sem_classsystem.compat.sbw.VehicleCrewCoordinator;
 import com.poseidon.sem_classsystem.compat.sbw.VehicleWeapons;
@@ -490,6 +491,12 @@ public class DriveVehicleGoal extends Goal {
     private void operateDriverWeapons(VehicleEntity vehicle, Entity target) {
         Entity aimTarget = target.getVehicle() != null ? target.getVehicle() : target;
         setDriverTurretTarget(vehicle, aimTarget.getStringUUID());
+        if (vehicle.level() instanceof ServerLevel sl
+                && (HullClassifier.roleOf(vehicle) == HullClassifier.Role.SPAA
+                || HullClassifier.isAirDefense(vehicle))
+                && RadarDatalink.isAirRadarContact(aimTarget)) {
+            RadarDatalink.recordLockedTarget(sl, UnitCrewAdapter.getOwnerUuid(this.unit), aimTarget);
+        }
 
         if (!VehicleWeapons.controlsVehicleWeapon(this.unit)) return;
 

@@ -72,7 +72,9 @@ public class SeekAbandonedVehicleGoal extends Goal {
     private VehicleEntity findUnmannedVehicle(boolean wantVeh, boolean wantMortar) {
         AABB box = this.unit.getBoundingBox().inflate(SEARCH_RANGE, 12.0D, SEARCH_RANGE);
         List<VehicleEntity> list = this.unit.level().getEntitiesOfClass(
-                VehicleEntity.class, box, v -> !v.isWreck() && v.getPassengers().size() < v.getMaxPassengers());
+                VehicleEntity.class, box,
+                v -> !v.isWreck() && (HullClassifier.isMortar(v) || HullClassifier.isType63(v)
+                        || v.getPassengers().size() < v.getMaxPassengers()));
         VehicleEntity best = null;
         double bestDistSq = Double.MAX_VALUE;
         for (VehicleEntity v : list) {

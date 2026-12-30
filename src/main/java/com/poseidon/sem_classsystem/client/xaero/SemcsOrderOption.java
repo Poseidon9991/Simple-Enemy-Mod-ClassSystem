@@ -133,6 +133,7 @@ public class SemcsOrderOption extends RightClickOption {
             boolean hasShip,
             boolean hasSsbn,
             boolean hasGroundVeh,
+            boolean hasSpAa,
             boolean hasEmplacement,
             boolean hasMortar,
             boolean hasArty,
@@ -176,10 +177,10 @@ public class SemcsOrderOption extends RightClickOption {
             Set<Integer> ids = UnitMarkerStore.selectedUnitIds();
             if (ids.isEmpty()) {
                 return new SelectionCtx(0, false, false, false, false, false, false, false, false,
-                        false, false, false, false, false, false, -1, -1);
+                        false, false, false, false, false, false, false, -1, -1);
             }
             boolean hasPlane = false, hasHeli = false, hasShip = false, hasSsbn = false;
-            boolean hasGroundVeh = false, hasEmplacement = false;
+            boolean hasGroundVeh = false, hasSpAa = false, hasEmplacement = false;
             boolean hasMortar = false, hasArty = false, hasDrone = false;
             boolean hasInfantry = false, hasMage = false, hasOnDuty = false;
 
@@ -199,7 +200,8 @@ public class SemcsOrderOption extends RightClickOption {
                     case "SHIP" -> hasShip = true;
                     case "SSBN" -> { hasShip = true; hasSsbn = true; hasArty = true; }
                     case "ARTY" -> { hasGroundVeh = true; hasArty = true; }
-                    case "CREW", "SPAA" -> hasGroundVeh = true;
+                    case "SPAA" -> { hasGroundVeh = true; hasSpAa = true; }
+                    case "CREW" -> hasGroundVeh = true;
                     case "TOW/EMPL" -> hasEmplacement = true;
                     case "MORTAR" -> hasMortar = true;
                     case "DRONE" -> hasDrone = true;
@@ -223,7 +225,8 @@ public class SemcsOrderOption extends RightClickOption {
                     VehicleMarker vm = UnitMarkerStore.vehicleMarkerForCrew(id);
                     if (vm != null) {
                         String st = vm.statusTag() != null ? vm.statusTag() : "";
-                        if ("PARKED".equals(st)) {
+                        if ("PARKED".equals(st) || "NO FUEL".equals(st)
+                                || "BOARDING".equals(st) || "EXFIL".equals(st)) {
                             airParked++;
                         } else if (!st.isEmpty()) {
                             airAirborne++;
@@ -242,7 +245,7 @@ public class SemcsOrderOption extends RightClickOption {
             }
             return new SelectionCtx(
                     ids.size(),
-                    hasPlane, hasHeli, hasShip, hasSsbn, hasGroundVeh, hasEmplacement,
+                    hasPlane, hasHeli, hasShip, hasSsbn, hasGroundVeh, hasSpAa, hasEmplacement,
                     hasMortar, hasArty, hasDrone, hasInfantry, hasMage, hasOnDuty,
                     airCount > 0 && airParked == airCount,
                     airCount > 0 && airAirborne == airCount,
@@ -278,8 +281,16 @@ public class SemcsOrderOption extends RightClickOption {
             if ("SHIP".equals(role) || "SSBN".equals(role)) return "gui.sem_classsystem.map.taxi_rtb_pier";
             return "gui.sem_classsystem.map.taxi_rtb";
         }
-        if (action == Action.ATTACK_THAT && (attackTargetLabel == null || attackTargetLabel.isEmpty())) {
-            return "gui.sem_classsystem.map.attack_designated";
+        if (action == Action.ATTACK_THAT) {
+            if (attackTargetLabel == null || attackTargetLabel.isEmpty()) {
+                return "gui.sem_classsystem.map.attack_designated";
+            }
+            if (ctx.hasSpAa() && veh != null
+                    && ("PLANE".equals(veh.roleTag()) || "HELI".equals(veh.roleTag()) || "DRONE".equals(veh.roleTag()))) {
+                return (veh.crewAllegiance() == 1 || veh.crewAllegiance() == 3)
+                        ? "gui.sem_classsystem.map.aa_lock_ally"
+                        : "gui.sem_classsystem.map.aa_lock_target";
+            }
         }
         if (action == Action.SBW_PARK_DEPOT) {
             if (clickedPad != null) return "gui.sem_classsystem.map.park_this_pad";
@@ -293,7 +304,7 @@ public class SemcsOrderOption extends RightClickOption {
             if (veh != null && !veh.label().isEmpty()
                     && ("PLANE".equals(veh.roleTag()) || "HELI".equals(veh.roleTag()))
                     && veh.ownedCrewIds() != null && veh.ownedCrewIds().length > 0
-                    && ctx.count() <= 0) {
+                    && !(ctx.hasAirVeh() && !ctx.allAirAirborne())) {
                 return "gui.sem_classsystem.map.launch_target_aircraft";
             }
             if (ctx.isOnlyPlanes() || (ctx.hasPlane() && !ctx.hasHeli())) {
@@ -313,7 +324,8 @@ public class SemcsOrderOption extends RightClickOption {
             if (action == Action.SBW_MAN_MORTAR && veh.isMortar()) {
                 return "gui.sem_classsystem.map.man_target_mortar";
             }
-            if (action == Action.SBW_DISMOUNT && veh.ownedCrewIds() != null && veh.ownedCrewIds().length > 0) {
+            if (action == Action.SBW_DISMOUNT && veh.ownedCrewIds() != null && veh.ownedCrewIds().length > 0
+                    && !ctx.hasMountedOrCrew()) {
                 return "gui.sem_classsystem.map.dismount_target_vehicle";
             }
         }
@@ -355,11 +367,13 @@ public class SemcsOrderOption extends RightClickOption {
         } else if (clickedVeh != null && !clickedVeh.label().isEmpty()
                 && ((action == Action.SBW_BOARD_VEH && !clickedVeh.isMortar() && !"DRONE".equals(clickedVeh.roleTag()))
                 || (action == Action.SBW_MAN_MORTAR && clickedVeh.isMortar())
-                || (action == Action.SBW_DISMOUNT && clickedHasOwnCrew)
-                || (action == Action.SBW_HELI_TAKEOFF && clickedHasOwnCrew && selectedCount <= 0
+                || (action == Action.SBW_DISMOUNT && clickedHasOwnCrew && !ctx.hasMountedOrCrew())
+                || (action == Action.SBW_HELI_TAKEOFF && clickedHasOwnCrew
+                && !(ctx.hasAirVeh() && !ctx.allAirAirborne())
                 && ("PLANE".equals(clickedVeh.roleTag()) || "HELI".equals(clickedVeh.roleTag()))))) {
-            int countArg = ((action == Action.SBW_DISMOUNT || action == Action.SBW_HELI_TAKEOFF) && selectedCount <= 0)
-                    ? clickedVeh.ownedCrewIds().length : selectedCount;
+            boolean useClickedCrew = (action == Action.SBW_DISMOUNT && !ctx.hasMountedOrCrew())
+                    || (action == Action.SBW_HELI_TAKEOFF && !(ctx.hasAirVeh() && !ctx.allAirAirborne()));
+            int countArg = useClickedCrew ? clickedVeh.ownedCrewIds().length : selectedCount;
             setNameFormatArgs(clickedVeh.label(), countArg);
         } else {
             setNameFormatArgs(selectedCount);
@@ -497,13 +511,16 @@ public class SemcsOrderOption extends RightClickOption {
                     SBW_HELI_AIRLIFT, SBW_HELI_EXFIL -> {
                 Set<Integer> ids = UnitMarkerStore.selectedUnitIds();
                 VehicleMarker clickedVeh = UnitMarkerStore.rightClickedVehicle();
+                SelectionCtx selCtx = SelectionCtx.build();
+                boolean useClickedCrew = clickedVeh != null
+                        && clickedVeh.ownedCrewIds() != null && clickedVeh.ownedCrewIds().length > 0
+                        && ((this.action == Action.SBW_DISMOUNT && !selCtx.hasMountedOrCrew())
+                        || (this.action == Action.SBW_HELI_TAKEOFF && !(selCtx.hasAirVeh() && !selCtx.allAirAirborne())));
                 int[] rawIds;
-                if (!ids.isEmpty()) {
-                    rawIds = ids.stream().mapToInt(Integer::intValue).toArray();
-                } else if ((this.action == Action.SBW_DISMOUNT || this.action == Action.SBW_HELI_TAKEOFF)
-                        && clickedVeh != null
-                        && clickedVeh.ownedCrewIds() != null && clickedVeh.ownedCrewIds().length > 0) {
+                if (useClickedCrew) {
                     rawIds = clickedVeh.ownedCrewIds();
+                } else if (!ids.isEmpty()) {
+                    rawIds = ids.stream().mapToInt(Integer::intValue).toArray();
                 } else {
                     return;
                 }
@@ -718,7 +735,7 @@ public class SemcsOrderOption extends RightClickOption {
                 case SBW_HELI_LAND -> sbwLoaded && ctx.hasAirVeh() && !ctx.allAirParked();
                 case SBW_HELI_TAKEOFF -> sbwLoaded && ((ctx.hasAirVeh() && !ctx.allAirAirborne()) || clickedParkedOwnAir);
                 case SBW_HELI_AIRLIFT -> sbwLoaded && (ctx.hasHeli() || (ctx.hasInfantry() && hasOwnedHeli));
-                case SBW_HELI_EXFIL -> sbwLoaded && ctx.hasHeli();
+                case SBW_HELI_EXFIL -> sbwLoaded && (ctx.hasHeli() || (ctx.hasInfantry() && hasOwnedHeli));
                 case SBW_PARK_DEPOT, SBW_PARK_HERE -> sbwLoaded && ctx.hasParkableVeh();
                 case SBW_ASSIGN_HOME_PAD -> sbwLoaded && ctx.hasParkableVeh() && clickedPad != null;
                 case SBW_BEACH_ASSAULT -> sbwLoaded && ctx.hasShip() && !ctx.hasSsbn();

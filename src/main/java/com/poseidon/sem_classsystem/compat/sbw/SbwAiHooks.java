@@ -382,10 +382,12 @@ public final class SbwAiHooks {
                             && canBoardVehicle(level, mob, ve)) {
                         targetVeh = ve;
                     } else {
+                        BlockPos anchor = targetPos != null ? targetPos : mob.blockPosition();
                         java.util.UUID lastParked = BoardVehicleGoal.getLastParkedVehicleUuid(mob);
                         if (lastParked != null && level.getEntity(lastParked) instanceof VehicleEntity prev
                                 && prev.isAlive() && !prev.isWreck() && HullClassifier.isBoardableVehicle(prev)
                                 && !HullClassifier.isType63(prev)
+                                && prev.distanceToSqr(anchor.getX() + 0.5D, anchor.getY(), anchor.getZ() + 0.5D) <= 32.0D * 32.0D
                                 && (!HullClassifier.isHelicopterHull(prev) || UnitCrewAdapter.canFlyHelicopters(mob))
                                 && (!HullClassifier.isAirplaneHull(prev) || UnitCrewAdapter.canFlyAirplanes(mob))
                                 && prev.getPassengers().size() < prev.getMaxPassengers()
@@ -393,7 +395,6 @@ public final class SbwAiHooks {
                             targetVeh = prev;
                         }
                         if (targetVeh == null) {
-                            BlockPos anchor = targetPos != null ? targetPos : mob.blockPosition();
                             targetVeh = findNearestBoardableVehicle(level, mob, anchor, 32.0D);
                         }
                     }
@@ -996,6 +997,15 @@ public final class SbwAiHooks {
                     } else { // PRESET_RTB (15)
                         clearCrewDutyAndMission(level, veh, driver, sender);
                         BoardVehicleGoal.clearParkFieldSpot(driver);
+                        if (driver instanceof PmcUnitEntity drvPmc) {
+                            var ord = drvPmc.getOrder();
+                            if (ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.MOVE_TO_POSITION
+                                    || ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FOLLOW_COMMANDER
+                                    || ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FORM_WEDGE
+                                    || ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FORM_COLUMN) {
+                                drvPmc.setOrder(net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.HOLD_POSITION);
+                            }
+                        }
                         byte padKind = plane ? DepotSavedData.KIND_RUNWAY
                                 : (ship ? DepotSavedData.KIND_PIER : DepotSavedData.KIND_DEPOT);
                         double searchR = (plane || ship) ? 512.0D : 256.0D;
@@ -1177,9 +1187,18 @@ public final class SbwAiHooks {
                     boolean isArty = HullClassifier.roleOf(activeVeh) == HullClassifier.Role.ARTILLERY
                             || UltimaRatioCompat.isTriomphant(activeVeh);
                     boolean isPlane = HullClassifier.isAirplaneHull(activeVeh);
+                    boolean isAaOrRadar = HullClassifier.roleOf(activeVeh) == HullClassifier.Role.SPAA
+                            || HullClassifier.isAirDefense(activeVeh)
+                            || UltimaRatioCompat.isRadarVehicle(activeVeh);
                     for (Entity p : activeVeh.getPassengers()) {
                         if (p instanceof PmcUnitEntity crewPmc && UnitCrewAdapter.isSameOwnerOrSquad(crewPmc, sender)) {
                             applyDesignatedAttack(crewPmc, livingTarget, targetVehId);
+                        }
+                    }
+                    if (isAaOrRadar && RadarDatalink.isAirRadarContact(lockEnt)) {
+                        RadarDatalink.recordLockedTarget(level, sender.getUUID(), lockEnt);
+                        if (UltimaRatioCompat.isRadarVehicle(activeVeh)) {
+                            UltimaRatioCompat.lockRadarOnTarget(activeVeh, lockEnt.getId());
                         }
                     }
                     if (isArty || isPlane) {

@@ -115,8 +115,10 @@ public final class PlaneTerrainScanner {
 
         float breakSign = 0.0F;
         if (cliffAhead) {
-            Vec3 leftDir = rotateY(dir, Math.toRadians(35.0D));
-            Vec3 rightDir = rotateY(dir, Math.toRadians(-35.0D));
+            // For dir = (-sin(yaw), 0, cos(yaw)), rotateY(dir, rad) yields (-sin(yaw + rad), 0, cos(yaw + rad)):
+            // negative rad probes LEFT (yaw - 35), positive rad probes RIGHT (yaw + 35).
+            Vec3 leftDir = rotateY(dir, Math.toRadians(-35.0D));
+            Vec3 rightDir = rotateY(dir, Math.toRadians(35.0D));
             var lHit = level.clip(new ClipContext(origin, origin.add(leftDir.scale(lookDist)),
                     ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, plane));
             var rHit = level.clip(new ClipContext(origin, origin.add(rightDir.scale(lookDist)),
@@ -173,7 +175,14 @@ public final class PlaneTerrainScanner {
 
     // Plans an approach corridor onto a RunwayBlock or flat landing spot (IAF 60m upwind of touchdown).
     public static ApproachPlan planLandingApproach(Level level, BlockPos targetPos, @Nullable BlockState targetState) {
-        Vec3 touchPos = new Vec3(targetPos.getX() + 0.5D, targetPos.getY() + 1.0D, targetPos.getZ() + 0.5D);
+        double touchY;
+        if (targetState != null && targetState.getBlock() instanceof RunwayBlock) {
+            touchY = targetPos.getY() + 1.0D;
+        } else {
+            int surf = surfaceAtLoaded(level, targetPos.getX(), targetPos.getZ());
+            touchY = surf != Integer.MIN_VALUE ? surf : (targetPos.getY() + 1.0D);
+        }
+        Vec3 touchPos = new Vec3(targetPos.getX() + 0.5D, touchY, targetPos.getZ() + 0.5D);
         float bestYaw;
         if (targetState != null && targetState.getBlock() instanceof RunwayBlock) {
             bestYaw = RunwayBlock.runwayYawDegrees(targetState);

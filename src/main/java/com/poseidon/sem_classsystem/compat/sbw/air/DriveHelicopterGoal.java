@@ -433,20 +433,20 @@ public class DriveHelicopterGoal extends Goal {
             tickExfilPickupHold(heli, tag);
             return;
         }
-        if (airliftStage == AIRLIFT_INSERT) {
-            if (tickAirliftInsert(heli, tag, cruiseAgl)) {
-                return;
-            }
-        }
-
-        boolean hasPlayerAboard = HeliTransportSupport.hasPlayerPassenger(heli);
 
         // 3C. Hard No-Fuel Ground Lock: owned PMC/BHQ helicopter cannot launch or spool with 0 energy
+        //     Checked before AIRLIFT_INSERT so an empty-fuel transport heli never tries to lift off.
         if ((heli.onGround() || tag.getBoolean(NBT_HELI_PARKED) || tag.getBoolean(NBT_HELI_TAKEOFF))
                 && !VehicleWeapons.hasFuelForFlight(heli, this.unit)) {
-            boolean triedLaunch = tag.getBoolean(NBT_HELI_TAKEOFF);
+            boolean triedLaunch = tag.getBoolean(NBT_HELI_TAKEOFF) || airliftStage == AIRLIFT_INSERT;
             if (triedLaunch) {
                 tag.remove(NBT_HELI_TAKEOFF);
+                if (airliftStage == AIRLIFT_INSERT) {
+                    tag.remove(NBT_HELI_AIRLIFT_STAGE);
+                    tag.remove(NBT_HELI_AIRLIFT_DROP);
+                    tag.remove(NBT_HELI_AIRLIFT_LANDED_AT);
+                    tag.remove(NBT_HELI_AIRLIFT_ROSTER);
+                }
                 notifyOwner(heli, "[Aircraft] " + heli.getDisplayName().getString()
                         + " has 0% fuel — recharge before launching!", net.minecraft.ChatFormatting.RED);
             }
@@ -458,6 +458,14 @@ public class DriveHelicopterGoal extends Goal {
                     heli.getYRot(), false, 0.0F, 0.0D, 0.0F);
             return;
         }
+
+        if (airliftStage == AIRLIFT_INSERT) {
+            if (tickAirliftInsert(heli, tag, cruiseAgl)) {
+                return;
+            }
+        }
+
+        boolean hasPlayerAboard = HeliTransportSupport.hasPlayerPassenger(heli);
 
         // 4. Target acquisition & Combat / Move / Patrol logic
         OrderType order = (this.unit instanceof PmcUnitEntity pmc) ? pmc.getOrder() : OrderType.FREE_FIRE;
@@ -799,9 +807,11 @@ public class DriveHelicopterGoal extends Goal {
             float aimYaw;
 
             if (doorGunnerOrbit) {
-                // Smooth circular orbit presenting the occupied door gunner side toward target
+                // Smooth circular orbit presenting the occupied door gunner side toward target:
+                // sidePref = +1 (left door) needs orbitDir = -1 (CCW, target on left);
+                // sidePref = -1 (right door) needs orbitDir = +1 (CW, target on right).
                 int sidePref = com.poseidon.sem_classsystem.compat.sbw.VehicleCrewCoordinator.preferredDoorGunnerSide(heli);
-                double orbitDir = sidePref != 0 ? (double) sidePref : (((heli.getId() & 1) == 0) ? 1.0D : -1.0D);
+                double orbitDir = doorGunnerOrbitDirection(sidePref, heli.getId());
                 if (Double.isNaN(this.orbitAngleRad)) {
                     this.orbitAngleRad = Math.atan2(hp.z - tp.z, hp.x - tp.x);
                 } else {
@@ -810,7 +820,7 @@ public class DriveHelicopterGoal extends Goal {
                 destX = tp.x + Math.cos(this.orbitAngleRad) * desiredStandoff;
                 destZ = tp.z + Math.sin(this.orbitAngleRad) * desiredStandoff;
                 mode = HeliFlightController.FlightMode.FLYING;
-                aimYaw = sideGunnerYaw(hp, tp, (int) orbitDir);
+                aimYaw = sideGunnerYaw(hp, tp, -(int) orbitDir);
             } else if (this.combatRangeState == 1) {
                 Vec3 dir = new Vec3(dx / Math.max(1.0D, distH), 0.0D, dz / Math.max(1.0D, distH));
                 destX = tp.x - dir.x * desiredStandoff;
@@ -1813,8 +1823,14 @@ public class DriveHelicopterGoal extends Goal {
         return (float) (Mth.atan2(-dx, dz) * (180.0D / Math.PI));
     }
 
-    // Transport door gunners face sideways out the left (+1) or right (-1) doors: present that beam smoothly
-    private static float sideGunnerYaw(Vec3 from, Vec3 to, int sideSign) {
+    // sidePref = +1 (left door) -> orbitDir = -1 (CCW, target on left);
+    // sidePref = -1 (right door) -> orbitDir = +1 (CW, target on right).
+    public static double doorGunnerOrbitDirection(int sidePref, int entityId) {
+        return sidePref != 0 ? -(double) sidePref : (((entityId & 1) == 0) ? 1.0D : -1.0D);
+    }
+
+    // Door gunners face sideways out the left (+1) or right (-1) doors: present that beam smoothly
+    public static float sideGunnerYaw(Vec3 from, Vec3 to, int sideSign) {
         float bear = yawTowards(from, to);
         float side = sideSign >= 0 ? -78.0F : 78.0F;
         return Mth.wrapDegrees(bear + side);

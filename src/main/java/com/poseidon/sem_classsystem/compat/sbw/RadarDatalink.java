@@ -308,18 +308,20 @@ public final class RadarDatalink {
         LOCKS_BY_DIM.clear();
     }
 
-    public record CuedResult(@Nullable Entity target, boolean linkedToRadar, double boostedRange) {}
+    public record CuedResult(@Nullable Entity target, boolean linkedToRadar, double boostedRange,
+                             boolean coversFullEnvelope) {}
 
     // Queries nearby deployed allied ground radars for cued air targets for SPAA / SAM vehicles.
     public static CuedResult queryForAa(ServerLevel level, VehicleEntity aaVehicle, Mob gunner,
                                         double baseAaRange, boolean isVls) {
         Map<Integer, RadarNode> nodes = BY_DIM.get(level.dimension());
         if (nodes == null || nodes.isEmpty()) {
-            return new CuedResult(null, false, baseAaRange);
+            return new CuedResult(null, false, baseAaRange, false);
         }
         long now = level.getGameTime();
         Vec3 aaPos = aaVehicle.position();
         boolean linked = false;
+        boolean coversAll = false;
         double maxBoosted = baseAaRange;
         Entity best = null;
         double bestScore = Double.MAX_VALUE;
@@ -332,9 +334,14 @@ public final class RadarDatalink {
                 continue;
             }
             if (!isAlliedNode(level, node, gunner)) continue;
-            if (node.pos.distanceToSqr(aaPos) > DATALINK_RADIUS_SQ) continue;
+            double distSqToNode = node.pos.distanceToSqr(aaPos);
+            if (distSqToNode > DATALINK_RADIUS_SQ) continue;
 
             linked = true;
+            double distToNode = Math.sqrt(distSqToNode);
+            if (node.airTrackUuids.isEmpty() && (node.radarRange - distToNode) >= baseAaRange) {
+                coversAll = true;
+            }
             double candidateRange = computeBoostedRange(baseAaRange, node.radarRange, isVls);
             if (candidateRange > maxBoosted) {
                 maxBoosted = candidateRange;
@@ -359,7 +366,7 @@ public final class RadarDatalink {
                 }
             }
         }
-        return new CuedResult(best, linked, maxBoosted);
+        return new CuedResult(best, linked, maxBoosted, coversAll && best == null);
     }
 
     // Queries allied / teammate ground radars to feed long-range hostile air tracks to allied aircraft

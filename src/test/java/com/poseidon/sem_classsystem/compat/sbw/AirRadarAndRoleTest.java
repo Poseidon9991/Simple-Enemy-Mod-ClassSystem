@@ -356,4 +356,16 @@ class AirRadarAndRoleTest {
                 "Airborne aircraft/heli/drone/missile should be eligible for radar lock-on");
         assertFalse(UnitCrewAdapter.canAutoScavengeVehicles(null));
     }
+
+    @Test
+    void doorGunnerOrbitPresentsArmedDoorToTarget() {
+        assertEquals(-1.0D, com.poseidon.sem_classsystem.compat.sbw.air.DriveHelicopterGoal
+                .doorGunnerOrbitDirection(1, 0), "left door -> CCW orbit");
+        assertEquals(1.0D, com.poseidon.sem_classsystem.compat.sbw.air.DriveHelicopterGoal
+                .doorGunnerOrbitDirection(-1, 0), "right door -> CW orbit");
+        assertEquals(1.0D, com.poseidon.sem_classsystem.compat.sbw.air.DriveHelicopterGoal
+                .doorGunnerOrbitDirection(0, 2));
+        assertEquals(-1.0D, com.poseidon.sem_classsystem.compat.sbw.air.DriveHelicopterGoal
+                .doorGunnerOrbitDirection(0, 3));
+    }
 }

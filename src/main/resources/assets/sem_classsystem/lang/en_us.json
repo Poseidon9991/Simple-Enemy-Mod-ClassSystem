@@ -233,6 +233,8 @@
   "gui.sem_classsystem.map.free_fire": "§a☄§r Weapons free (%d unit(s))",
   "gui.sem_classsystem.map.cease_fire": "§a✋§r Cease fire (%d unit(s))",
   "gui.sem_classsystem.map.attack_that": "§c✖§r Attack %s (%d unit(s))",
+  "gui.sem_classsystem.map.aa_lock_target": "§c◎§r Lock & Shoot Down %s (%d AA)",
+  "gui.sem_classsystem.map.aa_lock_ally": "§c⚠§r Lock & Shoot Down ALLY %s (%d AA)",
   "gui.sem_classsystem.map.attack_designated": "§c✖§r Attack designated target (%d unit(s))",
   "gui.sem_classsystem.map.guard_chunk": "§e▣§r Guard this chunk (%d unit(s))",
   "gui.sem_classsystem.map.patrol_chunk": "§e⟳§r Patrol this chunk (%d unit(s))",

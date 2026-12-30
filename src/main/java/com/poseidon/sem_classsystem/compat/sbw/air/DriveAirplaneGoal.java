@@ -446,7 +446,7 @@ public class DriveAirplaneGoal extends Goal {
                 && planeRole != HullClassifier.Role.PLANE_TRANSPORT)
                 ? VehicleCrewCoordinator.resolveDesignatedTargetEntity(plane, this.unit)
                 : null;
-        LivingEntity target = (casMission != null || designatedTarget != null || ceaseFire
+        Entity target = (casMission != null || designatedTarget != null || ceaseFire
                 || planeRole == HullClassifier.Role.PLANE_TRANSPORT)
                 ? null : resolveTarget(plane);
         Entity designatedEmptyVeh = designatedTarget;
@@ -642,7 +642,7 @@ public class DriveAirplaneGoal extends Goal {
                 tickFighterAirCombat(plane, combatEntity, ceaseFire, cruiseAgl);
             } else {
                 VehicleCrewCoordinator.setVehicleStatus(plane, "CAS");
-                LivingEntity strikeLiving = target != null ? target
+                LivingEntity strikeLiving = target instanceof LivingEntity tl ? tl
                         : (combatEntity instanceof LivingEntity le ? le : null);
                 Entity strikeEntity = combatEntity;
                 Vec3 fallbackPos = strikeLiving == null && strikeEntity != null
@@ -991,9 +991,9 @@ public class DriveAirplaneGoal extends Goal {
                     }
                 } else if (isScalp) {
                     float yawErr = Math.abs(Mth.wrapDegrees(aimYaw - plane.getYRot()));
-                    if (yawErr <= 24.0F && distH >= 130.0D && plane.canShoot(this.unit)) {
+                    if (yawErr <= 24.0F && distH >= 85.0D && plane.canShoot(this.unit)) {
                         this.missileLockTicks++;
-                        if (this.missileLockTicks >= 10) {
+                        if (this.missileLockTicks >= 6) {
                             plane.vehicleShoot(this.unit, (UUID) null, aimPoint);
                             this.missileLockTicks = 0;
                             if (fromRadioMission) {
@@ -1002,6 +1002,19 @@ public class DriveAirplaneGoal extends Goal {
                             this.attackPhase = AttackPhase.EGRESS;
                             this.phaseTicks = 0;
                             this.committedAttackSlot = -1;
+                            this.egressAnchor = computeEgressPoint(plane, tp, dx, dz, distH);
+                        }
+                    } else if (distH < 85.0D) {
+                        int gunSlot = findPlaneCannonSlot(plane);
+                        if (gunSlot >= 0) {
+                            plane.changeWeapon(0, gunSlot, false);
+                            this.committedAttackSlot = gunSlot;
+                            this.missileLockTicks = 0;
+                        } else {
+                            this.attackPhase = AttackPhase.EGRESS;
+                            this.phaseTicks = 0;
+                            this.committedAttackSlot = -1;
+                            this.missileLockTicks = 0;
                             this.egressAnchor = computeEgressPoint(plane, tp, dx, dz, distH);
                         }
                     } else {
@@ -1694,7 +1707,8 @@ public class DriveAirplaneGoal extends Goal {
 
     private void tickControlledLanding(VehicleEntity plane, BlockPos landPos, double cruiseAgl) {
         UnitCrewAdapter.setInCombat(this.unit, false);
-        Vec3 touch = new Vec3(landPos.getX() + 0.5D, landPos.getY() + 1.0D, landPos.getZ() + 0.5D);
+        double groundY = PlaneTerrainScanner.surfaceAtLoaded(plane.level(), landPos.getX(), landPos.getZ());
+        Vec3 touch = new Vec3(landPos.getX() + 0.5D, groundY, landPos.getZ() + 0.5D);
         double dHorizSq = horizDistSq(plane.position(), touch);
         if (isSafelyGroundedAt(plane, touch.y, 0.85D) && dHorizSq <= 7.0D * 7.0D) {
             CompoundTag tag = UnitCrewAdapter.data(this.unit);
@@ -1983,25 +1997,28 @@ public class DriveAirplaneGoal extends Goal {
     }
 
     @Nullable
-    private LivingEntity resolveTarget(VehicleEntity plane) {
+    private Entity resolveTarget(VehicleEntity plane) {
         HullClassifier.Role role = HullClassifier.roleOf(plane);
         int airMode = getAirMode(this.unit);
         boolean preferAir = role == HullClassifier.Role.PLANE_FIGHTER || airMode == AIR_MODE_CAP;
         double baseRange = ClassSystemConfig.sbwPlaneEngageRange();
         double range = preferAir ? Math.max(baseRange, 480.0D) : Math.max(baseRange, 340.0D);
-        // Check allied ground radar datalink first for BVR air contacts (up to 640m!)
+        // Check allied ground radar datalink first for BVR air contacts (up to 640m, including drones & unmanned UCAVs)
         if (airMode != AIR_MODE_CAS && plane.level() instanceof ServerLevel sl) {
             Entity cued = com.poseidon.sem_classsystem.compat.sbw.RadarDatalink.queryForAircraft(
                     sl, plane, this.unit, range);
-            if (cued instanceof LivingEntity le && UnitCrewAdapter.isValidTarget(this.unit, le)) {
-                return le;
-            }
-            if (cued instanceof VehicleEntity v && v.getFirstPassenger() instanceof LivingEntity driver
-                    && UnitCrewAdapter.isValidTarget(this.unit, driver)) {
-                return driver;
+            if (cued != null && VehicleWeapons.isValidAirDefenseTarget(this.unit, cued)) {
+                return cued;
             }
         }
-        return VehicleCrewCoordinator.resolvePrimaryTarget(plane, this.unit, range, preferAir, airMode);
+        LivingEntity primary = VehicleCrewCoordinator.resolvePrimaryTarget(plane, this.unit, range, preferAir, airMode);
+        if (primary != null) {
+            return primary;
+        }
+        if (airMode != AIR_MODE_CAS) {
+            return VehicleWeapons.resolveAirDefenseTarget(plane, this.unit, Math.min(range, 260.0D), null);
+        }
+        return null;
     }
 
     private static boolean isSafelyGroundedAt(VehicleEntity plane, double targetY, double margin) {

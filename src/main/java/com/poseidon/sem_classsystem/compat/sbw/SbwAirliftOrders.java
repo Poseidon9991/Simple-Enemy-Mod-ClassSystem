@@ -167,6 +167,7 @@ final class SbwAirliftOrders {
         int freeSeats = Math.max(0, heli.getMaxPassengers() - heli.getPassengers().size());
         int recalled = 0;
         boolean pilotAssigned = heli.getFirstPassenger() != null;
+        Mob assignedPilot = null;
         List<UUID> expectedIds = new ArrayList<>();
         for (Mob troop : recallTroops) {
             if (recalled >= freeSeats) break;
@@ -186,19 +187,21 @@ final class SbwAirliftOrders {
             if (!pilotAssigned && UnitCrewAdapter.canFlyHelicopters(troop)) {
                 seat = 0;
                 pilotAssigned = true;
+                assignedPilot = troop;
             }
             BoardVehicleGoal.assignVehicle(troop, heli, seat);
             expectedIds.add(troop.getUUID());
             recalled++;
         }
 
-        if (heli.getFirstPassenger() instanceof Mob pilot && UnitCrewAdapter.isSameOwnerOrSquad(pilot, sender)) {
-            if (pilot instanceof PmcUnitEntity pilotPmc && pilotPmc.getOrder() == OrderType.HOLD_POSITION) {
+        Mob exfilPilot = heli.getFirstPassenger() instanceof Mob p ? p : assignedPilot;
+        if (exfilPilot != null && UnitCrewAdapter.isSameOwnerOrSquad(exfilPilot, sender)) {
+            if (exfilPilot instanceof PmcUnitEntity pilotPmc && pilotPmc.getOrder() == OrderType.HOLD_POSITION) {
                 pilotPmc.setOrder(OrderType.FREE_FIRE);
             }
-            BoardVehicleGoal.clearParkDepot(pilot);
-            BoardVehicleGoal.clearParkFieldSpot(pilot);
-            DriveHelicopterGoal.orderExfil(pilot, lz, expectedIds);
+            BoardVehicleGoal.clearParkDepot(exfilPilot);
+            BoardVehicleGoal.clearParkFieldSpot(exfilPilot);
+            DriveHelicopterGoal.orderExfil(exfilPilot, lz, expectedIds);
         }
 
         String exfilMsg = recalled > 0

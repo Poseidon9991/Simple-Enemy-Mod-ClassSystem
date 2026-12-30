@@ -48,6 +48,8 @@ public class OperateUcavGoal extends Goal {
     private int parkDwellTicks = 0;
     private int depotTotalTicks = 0;
     private boolean rtbAlertSent = false;
+    private int evadeTicks = 0;
+    private float evadeBreakYaw = 0.0F;
 
     public OperateUcavGoal(Mob unit) {
         this.unit = unit;
@@ -59,10 +61,24 @@ public class OperateUcavGoal extends Goal {
         if (!UnitCrewAdapter.canFlyAirplanes(this.unit)) return false;
         if (!UcavSupport.hasClaim(this.unit)) return false;
         VehicleEntity ucav = UcavSupport.resolveClaimedUcav(this.unit);
-        if (ucav == null || UcavSupport.isOperatedByPlayer(ucav)) {
-            if (ucav == null && this.unit.tickCount % 40 == 0) {
-                UcavSupport.releaseClaim(this.unit);
+        if (ucav == null) {
+            // Only release claim if the UCAV was actually destroyed/wrecked — NEVER on transient chunk unload!
+            if (this.activeUcav != null) {
+                Entity.RemovalReason reason = this.activeUcav.getRemovalReason();
+                if (this.activeUcav.isWreck() || (reason != null && reason.shouldDestroy())) {
+                    UcavSupport.releaseClaim(this.unit);
+                    this.activeUcav = null;
+                }
+            } else if (this.unit.level() instanceof ServerLevel sl) {
+                UUID claimId = UcavSupport.getClaimUuid(this.unit);
+                Entity raw = claimId != null ? sl.getEntity(claimId) : null;
+                if (raw != null && (!(raw instanceof VehicleEntity rv) || !rv.isAlive() || rv.isWreck())) {
+                    UcavSupport.releaseClaim(this.unit);
+                }
             }
+            return false;
+        }
+        if (UcavSupport.isOperatedByPlayer(ucav)) {
             return false;
         }
         return true;
@@ -90,6 +106,7 @@ public class OperateUcavGoal extends Goal {
         this.parkDwellTicks = 0;
         this.depotTotalTicks = 0;
         this.rtbAlertSent = false;
+        this.evadeTicks = 0;
         VehicleEntity ucav = UcavSupport.resolveClaimedUcav(this.unit);
         if (ucav != null) {
             this.activeUcav = ucav;
@@ -126,23 +143,34 @@ public class OperateUcavGoal extends Goal {
         CompoundTag tag = UnitCrewAdapter.data(this.unit);
         double cruiseAgl = Math.max(66.0D, ClassSystemConfig.sbwPlaneCruiseAgl() + 14.0D);
 
-        // UCAV missile defense: pop flares in optimal window + break 90 deg perpendicular
-        if (!ucav.onGround() && (ucav.tickCount & 1) == 0) {
-            VehicleWeapons.IncomingMissileThreat threat = VehicleWeapons.findNearestIncomingMissile(ucav, this.unit);
-            if (threat != null) {
-                if (threat.inFlareWindow() && this.decoyCooldown <= 0 && VehicleWeapons.tryReleaseDecoy(ucav)) {
-                    this.decoyCooldown = 36;
-                }
-                if (threat.inFlareWindow()) {
-                    VehicleCrewCoordinator.setVehicleStatus(ucav, "EVADING");
-                    float breakYaw = Mth.wrapDegrees(yawTowards(ucav.position(), threat.missilePos()) + 90.0F);
-                    double safeY = PlaneTerrainScanner.safeCruiseAltitude(ucav, ucav.getX(), ucav.getZ(), cruiseAgl);
-                    PlaneFlightController.submitOrder(ucav, PlaneFlightController.FlightMode.CRUISE,
-                            new Vec3(ucav.getX(), Math.max(ucav.getY() + 12.0D, safeY), ucav.getZ()),
-                            breakYaw, true, -14.0F, 1.32D, 54.0F, false, false);
-                    return;
+        // UCAV missile defense: pop flares in optimal window + sustained 90 deg break (no odd/even tick oscillation)
+        if (!ucav.onGround()) {
+            if ((ucav.tickCount & 1) == 0) {
+                VehicleWeapons.IncomingMissileThreat threat = VehicleWeapons.findNearestIncomingMissile(ucav, this.unit);
+                if (threat != null) {
+                    if (threat.inFlareWindow() && this.decoyCooldown <= 0 && VehicleWeapons.tryReleaseDecoy(ucav)) {
+                        this.decoyCooldown = 36;
+                    }
+                    if (threat.inFlareWindow()) {
+                        if (this.evadeTicks <= 0) {
+                            float side = ((ucav.getId() & 1) == 0) ? 90.0F : -90.0F;
+                            this.evadeBreakYaw = Mth.wrapDegrees(yawTowards(ucav.position(), threat.missilePos()) + side);
+                        }
+                        this.evadeTicks = 28;
+                    }
                 }
             }
+            if (this.evadeTicks > 0) {
+                this.evadeTicks--;
+                VehicleCrewCoordinator.setVehicleStatus(ucav, "EVADING");
+                double safeY = PlaneTerrainScanner.safeCruiseAltitude(ucav, ucav.getX(), ucav.getZ(), cruiseAgl);
+                PlaneFlightController.submitOrder(ucav, PlaneFlightController.FlightMode.CRUISE,
+                        new Vec3(ucav.getX(), Math.max(ucav.getY() + 12.0D, safeY), ucav.getZ()),
+                        this.evadeBreakYaw, true, -14.0F, 1.32D, 54.0F, false, false);
+                return;
+            }
+        } else {
+            this.evadeTicks = 0;
         }
 
         // 1. Runway RTB / Parking
@@ -427,7 +455,7 @@ public class OperateUcavGoal extends Goal {
         }
         Vec3 pad = Vec3.atBottomCenterOf(runwayPos).add(0.0D, 1.0D, 0.0D);
         double dSq = horizDistSq(ucav.position(), pad);
-        if (ucav.onGround() && dSq <= 7.5D * 7.5D) {
+        if (isUcavGroundedAt(ucav, pad.y, 0.85D) && dSq <= 7.5D * 7.5D) {
             VehicleCrewCoordinator.setVehicleStatus(ucav, "PARKED");
             PlaneFlightController.submitOrder(ucav, PlaneFlightController.FlightMode.PARKED,
                     pad, ucav.getYRot(), false, 0.0F, 0.0D, 0.0F, true, true);
@@ -449,8 +477,9 @@ public class OperateUcavGoal extends Goal {
     }
 
     private void tickControlledLanding(VehicleEntity ucav, BlockPos landPos, double cruiseAgl) {
-        Vec3 touch = new Vec3(landPos.getX() + 0.5D, landPos.getY() + 1.0D, landPos.getZ() + 0.5D);
-        if (ucav.onGround() && horizDistSq(ucav.position(), touch) <= 7.0D * 7.0D) {
+        double groundY = PlaneTerrainScanner.surfaceAtLoaded(ucav.level(), landPos.getX(), landPos.getZ());
+        Vec3 touch = new Vec3(landPos.getX() + 0.5D, groundY, landPos.getZ() + 0.5D);
+        if (isUcavGroundedAt(ucav, touch.y, 0.85D) && horizDistSq(ucav.position(), touch) <= 7.0D * 7.0D) {
             CompoundTag tag = UnitCrewAdapter.data(this.unit);
             tag.remove("semcs_plane_land_pos");
             tag.putBoolean("semcs_plane_parked", true);
@@ -462,6 +491,16 @@ public class OperateUcavGoal extends Goal {
         }
         VehicleCrewCoordinator.setVehicleStatus(ucav, "LANDING");
         flyLanding(ucav, landPos, cruiseAgl);
+    }
+
+    private static boolean isUcavGroundedAt(VehicleEntity ucav, double targetY, double margin) {
+        if (ucav.onGround()) return true;
+        if (Math.abs(ucav.getY() - targetY) > margin) return false;
+        BlockPos below = ucav.blockPosition().below();
+        var level = ucav.level();
+        if (!level.getBlockState(below).getCollisionShape(level, below).isEmpty()) return true;
+        BlockPos below2 = below.below();
+        return !level.getBlockState(below2).getCollisionShape(level, below2).isEmpty();
     }
 
     private void flyLanding(VehicleEntity ucav, BlockPos targetPos, double cruiseAgl) {

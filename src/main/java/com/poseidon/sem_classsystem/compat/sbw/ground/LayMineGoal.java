@@ -95,6 +95,7 @@ public class LayMineGoal extends Goal {
             return false;
         }
         int count = Mth.clamp(beltCount, 1, 5);
+        pullMinesIntoInventory(mob, count);
         double dx = center.getX() + 0.5D - mob.getX();
         double dz = center.getZ() + 0.5D - mob.getZ();
         float approachYaw = (dx * dx + dz * dz) > 0.25D
@@ -443,6 +444,65 @@ public class LayMineGoal extends Goal {
         return count;
     }
 
+    private static boolean canAccessMineContainer(Mob mob, BlockPos pos, BlockEntity be) {
+        if (!(mob.level() instanceof net.minecraft.server.level.ServerLevel sl)) return true;
+        java.util.UUID mobOwner = UnitCrewAdapter.getOwnerUuid(mob);
+        if (be instanceof com.poseidon.sem_classsystem.block.VehicleDepotBlockEntity depot) {
+            java.util.UUID depotOwner = depot.ownerUuid();
+            if (depotOwner != null && !com.poseidon.sem_classsystem.world.DepotSavedData.canAccess(sl, mobOwner, depotOwner)) {
+                return false;
+            }
+        }
+        java.util.UUID chunkOwner = com.poseidon.sem_classsystem.world.PlayerChunkClaims
+                .get(sl.getServer().overworld())
+                .ownerOf(sl.dimension().location().toString(), pos);
+        if (chunkOwner != null && !com.poseidon.sem_classsystem.world.DepotSavedData.canAccess(sl, mobOwner, chunkOwner)) {
+            return false;
+        }
+        return true;
+    }
+
+    // Pull needed mines from nearby allied crate into sapper inventory before marching to a distant belt.
+    private static void pullMinesIntoInventory(Mob mob, int wantCount) {
+        int have = countInventoryMines(mob);
+        if (have >= wantCount) return;
+        var invCap = mob.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve();
+        if (invCap.isEmpty()) return;
+        IItemHandler dst = invCap.get();
+        int need = wantCount - have;
+        BlockPos center = mob.blockPosition();
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        for (int dx = -CRATE_SEARCH_RADIUS; dx <= CRATE_SEARCH_RADIUS && need > 0; dx++) {
+            for (int dz = -CRATE_SEARCH_RADIUS; dz <= CRATE_SEARCH_RADIUS && need > 0; dz++) {
+                for (int dy = -2; dy <= 2 && need > 0; dy++) {
+                    m.set(center.getX() + dx, center.getY() + dy, center.getZ() + dz);
+                    if (!mob.level().hasChunkAt(m)) continue;
+                    BlockEntity be = mob.level().getBlockEntity(m);
+                    if (be == null || !canAccessMineContainer(mob, m, be)) continue;
+                    var cap = be.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve();
+                    if (cap.isEmpty()) continue;
+                    IItemHandler src = cap.get();
+                    for (int i = 0; i < src.getSlots() && need > 0; i++) {
+                        ItemStack s = src.getStackInSlot(i);
+                        if (classifyItem(s) == null) continue;
+                        int take = Math.min(need, s.getCount());
+                        ItemStack sim = src.extractItem(i, take, true);
+                        ItemStack rem = net.minecraftforge.items.ItemHandlerHelper.insertItemStacked(dst, sim.copy(), true);
+                        int fit = sim.getCount() - rem.getCount();
+                        if (fit > 0) {
+                            ItemStack pulled = src.extractItem(i, fit, false);
+                            ItemStack left = net.minecraftforge.items.ItemHandlerHelper.insertItemStacked(dst, pulled, false);
+                            if (!left.isEmpty()) {
+                                net.minecraftforge.items.ItemHandlerHelper.insertItemStacked(src, left, false);
+                            }
+                            need -= (pulled.getCount() - left.getCount());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private static int countNearbyContainerMines(Mob mob, BlockPos center) {
         int count = 0;
         BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
@@ -452,7 +512,7 @@ public class LayMineGoal extends Goal {
                     m.set(center.getX() + dx, center.getY() + dy, center.getZ() + dz);
                     if (!mob.level().hasChunkAt(m)) continue;
                     BlockEntity be = mob.level().getBlockEntity(m);
-                    if (be == null) continue;
+                    if (be == null || !canAccessMineContainer(mob, m, be)) continue;
                     var cap = be.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve();
                     if (cap.isEmpty()) continue;
                     IItemHandler h = cap.get();
@@ -478,7 +538,7 @@ public class LayMineGoal extends Goal {
                     m.set(center.getX() + dx, center.getY() + dy, center.getZ() + dz);
                     if (!mob.level().hasChunkAt(m)) continue;
                     BlockEntity be = mob.level().getBlockEntity(m);
-                    if (be == null) continue;
+                    if (be == null || !canAccessMineContainer(mob, m, be)) continue;
                     var cap = be.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve();
                     if (cap.isEmpty()) continue;
                     IItemHandler h = cap.get();

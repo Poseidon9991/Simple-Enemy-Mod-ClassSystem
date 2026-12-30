@@ -6,6 +6,7 @@ import com.poseidon.sem_classsystem.compat.sbw.VehicleWeapons;
 import com.poseidon.sem_classsystem.compat.sbw.ground.BoardVehicleGoal;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.BlockTags;
@@ -47,13 +48,16 @@ public final class HeliTransportSupport {
 
     public static final class PlayerRopeSlide {
         final UUID playerId;
+        final ResourceKey<Level> dimension;
         final double anchorX;
         final double anchorZ;
         final double groundY;
         final long startTick;
 
-        PlayerRopeSlide(UUID playerId, double anchorX, double anchorZ, double groundY, long startTick) {
+        PlayerRopeSlide(UUID playerId, ResourceKey<Level> dimension,
+                        double anchorX, double anchorZ, double groundY, long startTick) {
             this.playerId = playerId;
+            this.dimension = dimension;
             this.anchorX = anchorX;
             this.anchorZ = anchorZ;
             this.groundY = groundY;
@@ -93,6 +97,9 @@ public final class HeliTransportSupport {
         if (HeliTerrainScanner.isWaterOrHazard(heli.level(), bx, bz)) {
             ax = heli.getX() - rx * sideOff;
             az = heli.getZ() - rz * sideOff;
+            if (HeliTerrainScanner.isWaterOrHazard(heli.level(), Mth.floor(ax), Mth.floor(az))) {
+                return false;
+            }
         }
         double groundY = resolveFloorY(heli.level(), ax, az, heli.getY());
         double agl = heli.getY() - groundY;
@@ -105,7 +112,7 @@ public final class HeliTransportSupport {
         player.setDeltaMovement(0.0D, -0.36D, 0.0D);
         player.hurtMarked = true;
         PLAYER_ROPES.put(player.getUUID(),
-                new PlayerRopeSlide(player.getUUID(), ax, az, groundY, heli.level().getGameTime()));
+                new PlayerRopeSlide(player.getUUID(), heli.level().dimension(), ax, az, groundY, heli.level().getGameTime()));
         return true;
     }
 
@@ -115,6 +122,7 @@ public final class HeliTransportSupport {
         var it = PLAYER_ROPES.entrySet().iterator();
         while (it.hasNext()) {
             PlayerRopeSlide rs = it.next().getValue();
+            if (!rs.dimension.equals(level.dimension())) continue;
             ServerPlayer player = level.getServer().getPlayerList().getPlayer(rs.playerId);
             if (player == null || !player.isAlive() || player.level() != level || player.isPassenger()) {
                 if (player != null && player.isNoGravity()) {

@@ -147,6 +147,13 @@ public final class VehicleCrewCoordinator {
             if (p instanceof Mob m && m.isAlive() && UnitCrewAdapter.isCrewCapable(m)) {
                 m.setTarget(null);
                 UnitCrewAdapter.setInCombat(m, false);
+                if (m instanceof PmcUnitEntity pmc) {
+                    pmc.getPersistentData().remove(com.poseidon.sem_classsystem.compat.TurretAllyCompat.NBT_ATTACK_VEHICLE_ID);
+                    if (pmc.getOrder() == OrderType.ATTACK_THAT_TARGET) {
+                        pmc.setAttackTargetId(-1);
+                        pmc.setOrder(OrderType.FREE_FIRE);
+                    }
+                }
             }
         }
     }
@@ -378,8 +385,9 @@ public final class VehicleCrewCoordinator {
             int tid = pmc.getAttackTargetId();
             if (tid >= 0) {
                 Entity raw = vehicle.level().getEntity(tid);
-                if (raw != null && raw != vehicle && raw.isAlive()) {
-                    if (raw instanceof LivingEntity le && UnitCrewAdapter.isValidTarget(requester, le)) {
+                if (raw != null && raw != vehicle && raw.isAlive() && !raw.isSpectator()) {
+                    if (raw instanceof LivingEntity le && le != requester
+                            && (le.getVehicle() == null || le.getVehicle() != vehicle)) {
                         return le;
                     }
                     if (raw instanceof VehicleEntity tv && !tv.isWreck()) {

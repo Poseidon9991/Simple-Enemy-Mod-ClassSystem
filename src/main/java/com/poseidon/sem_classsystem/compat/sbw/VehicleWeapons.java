@@ -283,9 +283,36 @@ public final class VehicleWeapons {
         try {
             if (gun.hasInfiniteBackupAmmo(vehicle)) return true;
             if (gun.ammo.get() > 0 || gun.virtualAmmo.get() > 0) return true;
-            return gun.countBackupAmmo(vehicle) > 0
+            if (gun.countBackupAmmo(vehicle) > 0
                     || gun.currentAvailableAmmo(vehicle) > 0
-                    || vehicle.getAmmo(gun) > 0;
+                    || vehicle.getAmmo(gun) > 0) {
+                return true;
+            }
+            net.minecraftforge.items.IItemHandler fcpHold = null;
+            if (FcpCompat.hasHold(vehicle)) {
+                var hold = FcpCompat.getHold(vehicle);
+                if (hold != null) {
+                    fcpHold = new net.minecraftforge.items.wrapper.InvWrapper(hold);
+                    if (gun.countBackupAmmo(fcpHold) > 0) return true;
+                }
+            }
+            List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
+            if (consumers != null && consumers.size() > 1) {
+                int orig = gun.selectedAmmoType.get();
+                try {
+                    for (int i = 0; i < consumers.size(); i++) {
+                        if (i == orig) continue;
+                        gun.selectedAmmoType.set(i);
+                        if (gun.countBackupAmmo(vehicle) > 0
+                                || (fcpHold != null && gun.countBackupAmmo(fcpHold) > 0)) {
+                            return true;
+                        }
+                    }
+                } finally {
+                    gun.selectedAmmoType.set(orig);
+                }
+            }
+            return false;
         } catch (Throwable ignored) {
             return true;
         }
@@ -2207,8 +2234,12 @@ public final class VehicleWeapons {
 
     public static boolean isValidAirDefenseTarget(Mob gunner, @Nullable Entity target) {
         if (target == null || !target.isAlive() || target.isSpectator()) return false;
+        if (target == gunner || (gunner.getVehicle() != null && target == gunner.getVehicle())) return false;
         boolean explicitOrder = com.poseidon.sem_classsystem.compat.TurretAllyCompat.isExplicitAttackTarget(gunner, target);
         if (target instanceof LivingEntity le) {
+            if (explicitOrder) {
+                return le.getVehicle() == null || le.getVehicle() != gunner.getVehicle();
+            }
             return UnitCrewAdapter.isValidTarget(gunner, le);
         }
         if (target instanceof MissileProjectile missile) {
@@ -2246,6 +2277,19 @@ public final class VehicleWeapons {
                 for (Entity p : airVeh.getPassengers()) {
                     if (p instanceof LivingEntity le && UnitCrewAdapter.isValidTarget(gunner, le)) {
                         return true;
+                    }
+                }
+                // Unmanned enemy UCAVs (MQ-9 Reaper / VSR-700) have 0 passengers — check AI/player operator
+                if (airVeh.getPassengers().isEmpty()) {
+                    Mob ucavOp = com.poseidon.sem_classsystem.compat.sbw.air.UcavSupport.getAiOperator(airVeh);
+                    if (ucavOp != null) {
+                        return UnitCrewAdapter.isValidTarget(gunner, ucavOp);
+                    }
+                    java.util.UUID ctrlUuid = UltimaRatioCompat.getUcavController(airVeh);
+                    if (ctrlUuid != null && gunner.level() instanceof ServerLevel sl) {
+                        java.util.UUID gunnerOwner = UnitCrewAdapter.getOwnerUuid(gunner);
+                        if (gunnerOwner == null) return !UnitCrewAdapter.isFriendlyNpcFaction(gunner);
+                        return !DepotSavedData.canAccess(sl, gunnerOwner, ctrlUuid);
                     }
                 }
             }
@@ -2295,9 +2339,10 @@ public final class VehicleWeapons {
             }
         }
 
-        // If an allied radar covers the sky and sees zero air contacts, only scan 64m for close self-defense
-        // (for gun SPAAGs) instead of walking a 768x652x768 block AABB every scan cycle.
-        boolean radarClearedSky = cued != null && cued.linkedToRadar() && !isVls;
+        // Only skip full AABB scan when the linked radar genuinely has zero tracks AND its range
+        // covers this AA vehicle's full envelope (never blind non-VLS SAMs or shrink SPAAGs when a target
+        // was merely rejected or the radar is far away).
+        boolean radarClearedSky = cued != null && cued.coversFullEnvelope() && !isVls;
         if (radarClearedSky && samOnly) {
             return null;
         }
@@ -2405,6 +2450,13 @@ public final class VehicleWeapons {
             if (crewReserve < 0) return false;
             return (countSodayoLoadedBarrels(sodayo) + crewReserve) <= 4;
         }
+        net.minecraftforge.items.IItemHandler fcpHold = null;
+        if (FcpCompat.hasHold(vehicle)) {
+            var hold = FcpCompat.getHold(vehicle);
+            if (hold != null) {
+                fcpHold = new net.minecraftforge.items.wrapper.InvWrapper(hold);
+            }
+        }
         int maxSeats = Math.max(1, vehicle.getMaxPassengers());
         for (int s = 0; s < maxSeats; s++) {
             SeatInfo seat = vehicle.getSeat(s);
@@ -2418,8 +2470,23 @@ public final class VehicleWeapons {
                     if (gun.hasInfiniteBackupAmmo(vehicle)) continue;
                     List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
                     if (consumers == null || consumers.isEmpty()) continue;
-                    int backup = gun.countBackupAmmo(vehicle);
-                    if (backup > 0) continue;
+                    int totalBackup = Math.max(0, gun.countBackupAmmo(vehicle))
+                            + (fcpHold != null ? Math.max(0, gun.countBackupAmmo(fcpHold)) : 0);
+                    if (totalBackup == 0 && consumers.size() > 1) {
+                        int orig = gun.selectedAmmoType.get();
+                        try {
+                            for (int i = 0; i < consumers.size(); i++) {
+                                if (i == orig) continue;
+                                gun.selectedAmmoType.set(i);
+                                totalBackup += Math.max(0, gun.countBackupAmmo(vehicle))
+                                        + (fcpHold != null ? Math.max(0, gun.countBackupAmmo(fcpHold)) : 0);
+                                if (totalBackup > 0) break;
+                            }
+                        } finally {
+                            gun.selectedAmmoType.set(orig);
+                        }
+                    }
+                    if (totalBackup > 0) continue;
                     int avail = gun.currentAvailableAmmo(vehicle);
                     Integer magObj = gun.get(GunProp.MAGAZINE);
                     int mag = magObj != null ? Math.max(1, magObj) : 1;

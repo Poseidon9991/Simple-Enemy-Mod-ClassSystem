@@ -179,8 +179,8 @@ public class DriveShipGoal extends Goal {
             BoardVehicleGoal.tryQueueAutoPierRtb(sl, this.unit, vehicle, 0.45F, 0.20F);
         }
 
-        // Dedicated Naval Pier RTB / docking / queue flow
-        if (!holdPos && vehicle.level() instanceof ServerLevel sl && tickPierParking(sl, vehicle, isSub, ceaseFire)) {
+        // Dedicated Naval Pier RTB / docking / queue flow (must run even under HOLD_POSITION, which PARK_AT_DEPOT sets)
+        if (vehicle.level() instanceof ServerLevel sl && tickPierParking(sl, vehicle, isSub, ceaseFire)) {
             return;
         }
 
@@ -201,11 +201,6 @@ public class DriveShipGoal extends Goal {
         if (target == null) {
             UnitCrewAdapter.setInCombat(this.unit, false);
             setDriverTurretTarget(vehicle, "");
-            if (holdPos) {
-                NavalNavigator.holdStation(vehicle);
-                VehicleCrewCoordinator.setVehicleStatus(vehicle, "HOLD");
-                return;
-            }
             BlockPos fieldSpot = BoardVehicleGoal.getParkFieldSpot(this.unit);
             if (fieldSpot != null) {
                 Vec3 dest = new Vec3(fieldSpot.getX() + 0.5D, vehicle.getY(), fieldSpot.getZ() + 0.5D);
@@ -216,6 +211,11 @@ public class DriveShipGoal extends Goal {
                     NavalNavigator.holdStation(vehicle);
                     VehicleCrewCoordinator.setVehicleStatus(vehicle, "MOORED");
                 }
+                return;
+            }
+            if (holdPos) {
+                NavalNavigator.holdStation(vehicle);
+                VehicleCrewCoordinator.setVehicleStatus(vehicle, "HOLD");
                 return;
             }
             tickIdleNavigation(vehicle, order, false);
@@ -378,8 +378,9 @@ public class DriveShipGoal extends Goal {
             this.decoyCooldown = 140;
         }
 
-        // Trigger crash-dive & relocation when taking hits or falling below 70% HP
-        if (tookDamage || hpFrac < 0.70F) {
+        // Trigger crash-dive & relocation ONLY when actually taking hits or missile threat (not static HP!)
+        boolean underMissile = VehicleWeapons.hasIncomingGroundMissileThreat(vehicle, this.unit);
+        if (tookDamage || underMissile) {
             if (this.evasionTicks <= 0 || this.evasionDest == null) {
                 this.evasionTicks = SSBN_EVASION_TICKS;
                 if (vehicle.level() instanceof ServerLevel sl) {
@@ -432,11 +433,6 @@ public class DriveShipGoal extends Goal {
         }
 
         UnitCrewAdapter.setInCombat(this.unit, false);
-        if (holdPos) {
-            NavalNavigator.holdStation(vehicle);
-            VehicleCrewCoordinator.setVehicleStatus(vehicle, forceSurface ? "SURFACED" : "HOLD");
-            return;
-        }
         BlockPos fieldSpot = BoardVehicleGoal.getParkFieldSpot(this.unit);
         if (fieldSpot != null) {
             Vec3 dest = new Vec3(fieldSpot.getX() + 0.5D, vehicle.getY(), fieldSpot.getZ() + 0.5D);
@@ -447,6 +443,11 @@ public class DriveShipGoal extends Goal {
                 NavalNavigator.holdStation(vehicle);
                 VehicleCrewCoordinator.setVehicleStatus(vehicle, "MOORED");
             }
+            return;
+        }
+        if (holdPos) {
+            NavalNavigator.holdStation(vehicle);
+            VehicleCrewCoordinator.setVehicleStatus(vehicle, forceSurface ? "SURFACED" : "HOLD");
             return;
         }
         if (moveOrder || followOrder) {
@@ -691,10 +692,11 @@ public class DriveShipGoal extends Goal {
     }
 
     private static Vec3 applyShipFormationOffset(VehicleEntity self, Vec3 dest) {
-        // Naval escort screen: surface ships automatically hold bow/beam escort stations around an allied SSBN.
+        // Naval escort screen: only form around an allied SSBN when dest is already near the SSBN
+        // (never hijack explicit Move/Follow orders sailing away from the SSBN!).
         if (!UltimaRatioCompat.isTriomphant(self)) {
             VehicleEntity ssbn = findNearbyAlliedSsbn(self);
-            if (ssbn != null) {
+            if (ssbn != null && horizDistSq(dest, ssbn.position()) <= 48.0D * 48.0D) {
                 double yawRad = Math.toRadians(ssbn.getYRot());
                 double fwdX = -Math.sin(yawRad);
                 double fwdZ = Math.cos(yawRad);

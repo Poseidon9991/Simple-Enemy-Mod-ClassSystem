@@ -757,10 +757,12 @@ public final class PlaneFlightController {
                 : Mth.clamp(vCruise * order.speedFraction, 0.34D, vCruise * 0.72D);
         order.currentSpeed = Mth.lerp(0.12D, order.currentSpeed, targetSpeed);
 
-        // Gentle descent capped strictly below SBW crash threshold (lastTickSpeed > 0.4)
+        // Gentle descent capped strictly below SBW crash threshold (lastTickSpeed > 0.4);
+        // apply firm negative touchdown bias in final flare so wheels settle cleanly onto deck instead of floating.
         double dy = order.targetPos.y - pos.y;
         double maxSink = flare ? 0.11D : 0.18D;
-        double vyCmd = Mth.clamp(dy * 0.10D, -maxSink, 0.18D);
+        boolean finalWheelTouch = flare && distH <= 6.5D && pos.y <= order.targetPos.y + 1.4D && !plane.onGround();
+        double vyCmd = finalWheelTouch ? -0.09D : Mth.clamp(dy * 0.10D, -maxSink, 0.18D);
         float targetPitch = plane.onGround() ? 0.0F : (flare ? -5.0F : Mth.clamp((float) (-vyCmd * 26.0D), -8.0F, 12.0F));
         plane.setXRot(HeliFlightController.lerpAngle(plane.getXRot(), targetPitch, 0.16F));
 

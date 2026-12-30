@@ -238,29 +238,36 @@ public class ManType63Goal extends Goal {
         Vec3 shootPos = this.type63.getShootPos(1.0F);
         boolean preferHigh = missionPos == null
                 || MortarSupport.getMissionArcMode(this.unit) != com.poseidon.sem_classsystem.item.ArtilleryRadioItem.ARC_FLAT;
+        // Type63Entity clamps turretXRot to [-getTurretMaxPitch(), -getTurretMinPitch()] = [-60, +5]
+        float minXRot = -Math.max(5.0F, this.type63.getTurretMaxPitch());
+        float maxXRot = -this.type63.getTurretMinPitch();
+        if (minXRot > maxXRot) {
+            minXRot = -60.0F;
+            maxXRot = 5.0F;
+        }
         Vec3 launch = VehicleMissileAim.computeArtilleryAimVector(this.type63, shootPos, scattered, vel, grav, preferHigh);
         float targetPitch = launch != null ? (float) -VehicleVecUtils.getXRotFromVector(launch) : Float.NaN;
-        if (launch == null || targetPitch < -5.0F || targetPitch > 60.0F) {
+        if (launch == null || targetPitch < minXRot || targetPitch > maxXRot) {
             Vec3 altArc = VehicleMissileAim.computeArtilleryAimVector(this.type63, shootPos, scattered, vel, grav, !preferHigh);
             if (altArc != null) {
                 float altPitch = (float) -VehicleVecUtils.getXRotFromVector(altArc);
-                if (altPitch >= -5.0F && altPitch <= 60.0F) {
+                if (altPitch >= minXRot && altPitch <= maxXRot) {
                     launch = altArc;
                     targetPitch = altPitch;
                 }
             }
         }
-        if (launch == null || Float.isNaN(targetPitch) || targetPitch < -5.0F || targetPitch > 60.0F) {
+        if (launch == null || Float.isNaN(targetPitch) || targetPitch < minXRot || targetPitch > maxXRot) {
             if (!scattered.equals(aimPos)) {
                 this.laidAimPos = aimPos;
                 this.laidScatteredPos = aimPos;
                 launch = VehicleMissileAim.computeArtilleryAimVector(this.type63, shootPos, aimPos, vel, grav, preferHigh);
                 targetPitch = launch != null ? (float) -VehicleVecUtils.getXRotFromVector(launch) : Float.NaN;
-                if (launch == null || targetPitch < -5.0F || targetPitch > 60.0F) {
+                if (launch == null || targetPitch < minXRot || targetPitch > maxXRot) {
                     Vec3 altArc = VehicleMissileAim.computeArtilleryAimVector(this.type63, shootPos, aimPos, vel, grav, !preferHigh);
                     if (altArc != null) {
                         float altPitch = (float) -VehicleVecUtils.getXRotFromVector(altArc);
-                        if (altPitch >= -5.0F && altPitch <= 60.0F) {
+                        if (altPitch >= minXRot && altPitch <= maxXRot) {
                             launch = altArc;
                             targetPitch = altPitch;
                         }
@@ -268,7 +275,7 @@ public class ManType63Goal extends Goal {
                 }
                 scattered = aimPos;
             }
-            if (launch == null || Float.isNaN(targetPitch) || targetPitch < -5.0F || targetPitch > 60.0F) {
+            if (launch == null || Float.isNaN(targetPitch) || targetPitch < minXRot || targetPitch > maxXRot) {
                 this.laidAimPos = null;
                 this.laidScatteredPos = null;
                 return;

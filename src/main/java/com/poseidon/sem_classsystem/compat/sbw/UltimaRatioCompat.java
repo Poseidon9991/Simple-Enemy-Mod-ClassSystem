@@ -452,6 +452,14 @@ public final class UltimaRatioCompat {
         }
     }
 
+    public static void lockRadarOnTarget(VehicleEntity vehicle, int entityId) {
+        if (!isRadarVehicle(vehicle) || mRadarLock == null) return;
+        try {
+            mRadarLock.invoke(vehicle, entityId);
+        } catch (Throwable ignored) {
+        }
+    }
+
     // Drives mobile radar trucks (mamba_radar / samp_t_ng): folds dish while moving,
     // deploys dish under open sky when stationary (linking owner player to MobileRadar),
     // and tracks the highest-priority hostile airborne contact.
@@ -508,6 +516,14 @@ public final class UltimaRatioCompat {
             }
         }
         List<Entity> airContacts = findSortedHostileAirForRadar(vehicle, crew, range);
+        // Honor explicit commander radar lock-on (even against an ally aircraft!)
+        Entity explicitLock = VehicleCrewCoordinator.resolveDesignatedTargetEntity(vehicle, crew);
+        if (explicitLock != null && RadarDatalink.isAirRadarContact(explicitLock)
+                && vehicle.distanceToSqr(explicitLock) <= range * range) {
+            airContacts = new java.util.ArrayList<>(airContacts);
+            airContacts.remove(explicitLock);
+            airContacts.add(0, explicitLock);
+        }
         if (vehicle.level() instanceof ServerLevel sl) {
             RadarDatalink.publish(sl, vehicle, crew, range, airContacts);
         }

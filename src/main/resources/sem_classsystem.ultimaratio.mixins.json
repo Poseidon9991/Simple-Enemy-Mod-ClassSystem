@@ -7,7 +7,8 @@
   "refmap": "sem_classsystem.refmap.json",
   "mixins": [
     "MixinUrMambaFriendly",
-    "MixinUrServalLadFriendly"
+    "MixinUrServalLadFriendly",
+    "MixinUrCaesarAi"
   ],
   "client": [],
   "server": [],

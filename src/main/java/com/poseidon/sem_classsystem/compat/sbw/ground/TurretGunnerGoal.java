@@ -220,6 +220,12 @@ public class TurretGunnerGoal extends Goal {
 
         UnitCrewAdapter.setInCombat(this.unit, true);
         Entity aimTarget = target.getVehicle() != null ? target.getVehicle() : target;
+        if (vehicle.level() instanceof net.minecraft.server.level.ServerLevel sl
+                && (role == HullClassifier.Role.SPAA || HullClassifier.isAirDefense(vehicle))
+                && com.poseidon.sem_classsystem.compat.sbw.RadarDatalink.isAirRadarContact(aimTarget)) {
+            com.poseidon.sem_classsystem.compat.sbw.RadarDatalink.recordLockedTarget(
+                    sl, UnitCrewAdapter.getOwnerUuid(this.unit), aimTarget);
+        }
         if (!UltimaRatioCompat.isVlsSam(vehicle)) {
             if (seat == vehicle.getTurretControllerIndex()) {
                 vehicle.setAiTurretTargetUUID(aimTarget.getStringUUID());

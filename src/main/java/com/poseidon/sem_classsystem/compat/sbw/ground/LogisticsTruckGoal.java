@@ -136,14 +136,19 @@ public class LogisticsTruckGoal extends Goal {
             this.depotPos = DepotSavedData.get(sl).findNearestForKind(
                     sl, truck.blockPosition(), ship ? 512.0D : SEARCH_DEPOT_R, owner, kind);
             if (this.clientVehicle == null || !needsFieldService(this.clientVehicle)) {
-                this.clientVehicle = findNeediestAlly(sl, truck, owner);
+                this.clientVehicle = findNeediestAlly(sl, truck, owner, ship);
             }
         }
 
-        // Priority 1: top up own energy/ammo when empty at depot
-        boolean truckLowFuel = truck.hasEnergyStorage() && truck.getMaxEnergy() > 0
-                && truck.getEnergy() < truck.getMaxEnergy() * 0.35D;
-        if ((this.clientVehicle == null || truckLowFuel) && this.depotPos != null) {
+        // Priority 1: top up own energy/ammo at depot with 35%->90% hysteresis (no ping-pong thrashing!)
+        double fuelFrac = (truck.hasEnergyStorage() && truck.getMaxEnergy() > 0)
+                ? (double) truck.getEnergy() / truck.getMaxEnergy() : 1.0D;
+        if (fuelFrac < 0.35D) {
+            this.reloadingAtDepot = true;
+        } else if (this.reloadingAtDepot && fuelFrac >= 0.90D && hasSupplyCargo(truck)) {
+            this.reloadingAtDepot = false;
+        }
+        if ((this.clientVehicle == null || this.reloadingAtDepot) && this.depotPos != null) {
             Vec3 loadPt = ship
                     ? NavalNodeEvaluator.findDockBerth(sl, this.depotPos, truck)
                     : Vec3.atBottomCenterOf(this.depotPos);
@@ -156,7 +161,11 @@ public class LogisticsTruckGoal extends Goal {
                 hold(truck, ship);
                 VehicleCrewCoordinator.setVehicleStatus(truck, "LOGI LOAD");
                 if (truck.tickCount % 10 == 0) {
-                    pullSuppliesFromDepot(sl, this.depotPos, truck);
+                    boolean pulled = pullSuppliesFromDepot(sl, this.depotPos, truck);
+                    if (!pulled && fuelFrac >= 0.35D) {
+                        // Depot is empty/topped off — leave depot if a client needs service
+                        this.reloadingAtDepot = false;
+                    }
                 }
             }
             return;
@@ -166,14 +175,25 @@ public class LogisticsTruckGoal extends Goal {
         if (this.clientVehicle != null && this.clientVehicle.isAlive() && !this.clientVehicle.isWreck()) {
             Vec3 dest = this.clientVehicle.position();
             if (truck.distanceToSqr(this.clientVehicle) > SERVICE_RANGE_SQ) {
+                this.dryServiceTicks = 0;
                 steerTo(truck, dest, ship, 0.90D);
                 VehicleCrewCoordinator.setVehicleStatus(truck, "LOGI HAUL");
             } else {
                 hold(truck, ship);
                 VehicleCrewCoordinator.setVehicleStatus(truck, "LOGI SERV");
                 if (truck.tickCount % 10 == 0) {
-                    transferToClient(truck, this.clientVehicle);
-                    if (!needsFieldService(this.clientVehicle)) {
+                    boolean moved = transferToClient(truck, this.clientVehicle);
+                    if (!moved) {
+                        this.dryServiceTicks += 10;
+                        if (this.dryServiceTicks >= 30) {
+                            this.dryServiceTicks = 0;
+                            this.clientVehicle = null;
+                            this.reloadingAtDepot = true;
+                        }
+                    } else {
+                        this.dryServiceTicks = 0;
+                    }
+                    if (this.clientVehicle != null && !needsFieldService(this.clientVehicle)) {
                         this.clientVehicle = null;
                     }
                 }
@@ -210,12 +230,16 @@ public class LogisticsTruckGoal extends Goal {
     }
 
     @Nullable
-    private static VehicleEntity findNeediestAlly(ServerLevel sl, VehicleEntity truck, UUID owner) {
+    private static VehicleEntity findNeediestAlly(ServerLevel sl, VehicleEntity truck, UUID owner, boolean ship) {
         AABB box = truck.getBoundingBox().inflate(SEARCH_ALLY_R, 48.0D, SEARCH_ALLY_R);
         VehicleEntity best = null;
         double bestScore = Double.MAX_VALUE;
         for (VehicleEntity v : sl.getEntitiesOfClass(VehicleEntity.class, box,
                 cand -> cand != truck && cand.isAlive() && !cand.isWreck())) {
+            boolean domainMatch = ship
+                    ? HullClassifier.isShipHull(v)
+                    : (HullClassifier.isGroundHull(v) || (HullClassifier.isAirHull(v) && v.onGround()));
+            if (!domainMatch) continue;
             if (!needsFieldService(v)) continue;
             boolean alliedOwned = false;
             for (Entity p : v.getPassengers()) {
@@ -240,19 +264,35 @@ public class LogisticsTruckGoal extends Goal {
         return best;
     }
 
-    private static void pullSuppliesFromDepot(ServerLevel sl, BlockPos depotPos, VehicleEntity truck) {
-        if (!sl.isLoaded(depotPos)) return;
+    private static boolean hasSupplyCargo(VehicleEntity truck) {
+        IItemHandler h = itemHandlerOf(truck);
+        if (h == null) return false;
+        for (int i = 0; i < h.getSlots(); i++) {
+            if (!h.getStackInSlot(i).isEmpty()) return true;
+        }
+        return false;
+    }
+
+    private boolean reloadingAtDepot = false;
+    private int dryServiceTicks = 0;
+
+    private static boolean pullSuppliesFromDepot(ServerLevel sl, BlockPos depotPos, VehicleEntity truck) {
+        if (!sl.isLoaded(depotPos)) return false;
         BlockEntity be = sl.getBlockEntity(depotPos);
-        if (!(be instanceof VehicleDepotBlockEntity depot)) return;
+        if (!(be instanceof VehicleDepotBlockEntity depot)) return false;
+        boolean movedAny = false;
         if (truck.hasEnergyStorage() && depot.energyStored() > 0) {
             IEnergyStorage te = truck.getEnergyStorage();
             if (te != null && te.canReceive()) {
                 int got = te.receiveEnergy(Math.min(4_000, depot.energyStored()), false);
-                if (got > 0) depot.energyStorage().extractEnergy(got, false);
+                if (got > 0) {
+                    depot.energyStorage().extractEnergy(got, false);
+                    movedAny = true;
+                }
             }
         }
         IItemHandler dst = itemHandlerOf(truck);
-        if (dst == null) return;
+        if (dst == null) return movedAny;
         IItemHandler src = depot.itemHandler();
         for (int i = 0; i < src.getSlots(); i++) {
             ItemStack s = src.getStackInSlot(i);
@@ -264,13 +304,16 @@ public class LogisticsTruckGoal extends Goal {
                 ItemStack pulled = src.extractItem(i, fit, false);
                 ItemStack left = ItemHandlerHelper.insertItemStacked(dst, pulled, false);
                 if (!left.isEmpty()) ItemHandlerHelper.insertItemStacked(src, left, false);
+                movedAny = true;
                 break;
             }
         }
+        return movedAny;
     }
 
-    private static void transferToClient(VehicleEntity truck, VehicleEntity client) {
-        // Transfer up to 2,500 FE while keeping a 10% reserve for the truck itself
+    private static boolean transferToClient(VehicleEntity truck, VehicleEntity client) {
+        boolean transferred = false;
+        // Transfer up to 2,500 FE while keeping a 15% reserve for the truck itself
         if (truck.hasEnergyStorage() && client.hasEnergyStorage()
                 && truck.getEnergy() > truck.getMaxEnergy() * 0.15D) {
             IEnergyStorage srcE = truck.getEnergyStorage();
@@ -278,7 +321,10 @@ public class LogisticsTruckGoal extends Goal {
             if (srcE != null && dstE != null && srcE.canExtract() && dstE.canReceive()) {
                 int canGive = Math.min(2_500, srcE.extractEnergy(2_500, true));
                 int accepted = dstE.receiveEnergy(canGive, false);
-                if (accepted > 0) srcE.extractEnergy(accepted, false);
+                if (accepted > 0) {
+                    srcE.extractEnergy(accepted, false);
+                    transferred = true;
+                }
             }
         }
         IItemHandler src = itemHandlerOf(truck);
@@ -291,6 +337,7 @@ public class LogisticsTruckGoal extends Goal {
                     if (!s.isEmpty() && s.is(Items.IRON_INGOT)) {
                         if (!src.extractItem(i, 1, false).isEmpty()) {
                             client.heal(25.0F);
+                            transferred = true;
                         }
                         break;
                     }
@@ -308,11 +355,13 @@ public class LogisticsTruckGoal extends Goal {
                         ItemStack moved = src.extractItem(i, fit, false);
                         ItemStack left = ItemHandlerHelper.insertItemStacked(dst, moved, false);
                         if (!left.isEmpty()) ItemHandlerHelper.insertItemStacked(src, left, false);
+                        transferred = true;
                         break;
                     }
                 }
             }
         }
+        return transferred;
     }
 
     @Nullable
