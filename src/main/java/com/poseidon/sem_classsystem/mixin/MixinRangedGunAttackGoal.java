@@ -703,10 +703,11 @@ public abstract class MixinRangedGunAttackGoal {
             return;
         }
 
-        // Kneel stance (crouch): only when not actively sprinting/moving in CQB
+        // Kneel stance (crouch): pinned units always duck low; otherwise crouch when stationary outside CQB
+        boolean pinned = com.poseidon.sem_classsystem.entity.ai.UnitSuppressionSupport.isPinned(this.mob);
         boolean shouldKneel = this.mob.onGround()
-                && !moving
-                && dist >= (cls == WeaponClass.SHOTGUN || cls == WeaponClass.SMG ? 12.0D : 5.5D);
+                && (pinned || (!moving
+                && dist >= (cls == WeaponClass.SHOTGUN || cls == WeaponClass.SMG ? 12.0D : 5.5D)));
 
         if (shouldKneel) {
             if (!this.semcs$crouching) {
@@ -810,6 +811,10 @@ public abstract class MixinRangedGunAttackGoal {
                     target = "Lnet/minecraft/world/entity/ai/sensing/Sensing;hasLineOfSight(Lnet/minecraft/world/entity/Entity;)Z"),
             require = 0)
     private boolean semcs$hasCombatLineOfSight(Sensing sensing, Entity entity) {
+        if (entity instanceof LivingEntity living
+                && com.poseidon.sem_classsystem.world.SmokeVision.isVisionBlocked(this.mob, living)) {
+            return false;
+        }
         if (sensing.hasLineOfSight(entity)) {
             return true;
         }
@@ -823,6 +828,10 @@ public abstract class MixinRangedGunAttackGoal {
             at = @At("RETURN"), cancellable = true, remap = false, require = 0)
     private void semcs$hasCachedRoughCombatLineOfSight(LivingEntity entity,
                                                        CallbackInfoReturnable<Boolean> cir) {
+        if (entity != null && com.poseidon.sem_classsystem.world.SmokeVision.isVisionBlocked(this.mob, entity)) {
+            cir.setReturnValue(false);
+            return;
+        }
         if (!cir.getReturnValueZ() && entity != null
                 && WeaponClassSupport.hasCombatLineOfSight(this.mob, entity)) {
             cir.setReturnValue(true);
@@ -835,6 +844,10 @@ public abstract class MixinRangedGunAttackGoal {
     @Inject(method = "hasLineOfSightToTarget",
             at = @At("HEAD"), cancellable = true, remap = false)
     private void semcs$indirectFire(LivingEntity entity, CallbackInfoReturnable<Boolean> cir) {
+        if (entity != null && com.poseidon.sem_classsystem.world.SmokeVision.isVisionBlocked(this.mob, entity)) {
+            cir.setReturnValue(false);
+            return;
+        }
         boolean sees = WeaponClassSupport.hasCombatLineOfSight(this.mob, entity);
         if (sees) {
             if (entity == this.target) {

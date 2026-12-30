@@ -27,6 +27,16 @@ public class TanyaArmorRenderer extends GeoArmorRenderer<BhqArmorItem> {
     private static final int PIPE_SEGMENTS = 16;
     private static final int PIPE_SIDES = 6;
     private static final float PIPE_RADIUS_PX = 0.40F;
+    private static final float[] PIPE_COS = new float[PIPE_SIDES];
+    private static final float[] PIPE_SIN = new float[PIPE_SIDES];
+
+    static {
+        for (int k = 0; k < PIPE_SIDES; k++) {
+            double ang = 2.0D * Math.PI * k / PIPE_SIDES;
+            PIPE_COS[k] = (float) Math.cos(ang);
+            PIPE_SIN[k] = (float) Math.sin(ang);
+        }
+    }
 
     private boolean capturedStart;
     private boolean capturedEnd;
@@ -35,8 +45,28 @@ public class TanyaArmorRenderer extends GeoArmorRenderer<BhqArmorItem> {
     private final Vector3f startGeoDir = new Vector3f();
     private final Vector3f endGeoDir = new Vector3f();
 
+    // Pre-allocated scratch buffers so articulated Bezier hose renders with zero per-frame heap allocations.
+    private final Vector3f[] pipeCenters = new Vector3f[PIPE_SEGMENTS + 1];
+    private final Vector3f[][] pipeRings = new Vector3f[PIPE_SEGMENTS + 1][PIPE_SIDES];
+    private final Vector3f scratchP1 = new Vector3f();
+    private final Vector3f scratchP2 = new Vector3f();
+    private final Vector3f scratchPrev = new Vector3f();
+    private final Vector3f scratchNext = new Vector3f();
+    private final Vector3f scratchTang = new Vector3f();
+    private final Vector3f scratchN1 = new Vector3f();
+    private final Vector3f scratchN2 = new Vector3f();
+    private final Vector3f scratchUpRef = new Vector3f();
+    private final Vector3f scratchNormA = new Vector3f();
+    private final Vector3f scratchNormB = new Vector3f();
+
     public TanyaArmorRenderer() {
         super(new BhqArmorModel());
+        for (int s = 0; s <= PIPE_SEGMENTS; s++) {
+            this.pipeCenters[s] = new Vector3f();
+            for (int k = 0; k < PIPE_SIDES; k++) {
+                this.pipeRings[s][k] = new Vector3f();
+            }
+        }
     }
 
     @Override
@@ -151,25 +181,24 @@ public class TanyaArmorRenderer extends GeoArmorRenderer<BhqArmorItem> {
         float ctrl = Math.max((1.6F / 16.0F) * entityScale, dist * 0.44F);
         Vector3f p0 = this.startGeoPos;
         Vector3f p3 = this.endGeoPos;
-        Vector3f p1 = new Vector3f(p0).fma(ctrl, this.startGeoDir)
+        Vector3f p1 = this.scratchP1.set(p0).fma(ctrl, this.startGeoDir)
                 .add(0.0F, -(0.6F / 16.0F) * entityScale, -(0.35F / 16.0F) * entityScale);
-        Vector3f p2 = new Vector3f(p3).fma(ctrl * 0.85F, this.endGeoDir);
+        Vector3f p2 = this.scratchP2.set(p3).fma(ctrl * 0.85F, this.endGeoDir);
 
         float baseRadius = (PIPE_RADIUS_PX / 16.0F) * entityScale;
-        Vector3f[] centers = new Vector3f[PIPE_SEGMENTS + 1];
-        Vector3f[][] rings = new Vector3f[PIPE_SEGMENTS + 1][PIPE_SIDES];
+        Vector3f[] centers = this.pipeCenters;
+        Vector3f[][] rings = this.pipeRings;
 
-        Vector3f ptPrev = new Vector3f();
-        Vector3f ptNext = new Vector3f();
-        Vector3f tang = new Vector3f();
-        Vector3f n1 = new Vector3f();
-        Vector3f n2 = new Vector3f();
-        Vector3f upRef = new Vector3f();
+        Vector3f ptPrev = this.scratchPrev;
+        Vector3f ptNext = this.scratchNext;
+        Vector3f tang = this.scratchTang;
+        Vector3f n1 = this.scratchN1;
+        Vector3f n2 = this.scratchN2;
+        Vector3f upRef = this.scratchUpRef;
 
         for (int s = 0; s <= PIPE_SEGMENTS; s++) {
             float t = (float) s / (float) PIPE_SEGMENTS;
-            Vector3f center = evalBezier(p0, p1, p2, p3, t, new Vector3f());
-            centers[s] = center;
+            Vector3f center = evalBezier(p0, p1, p2, p3, t, centers[s]);
 
             evalBezier(p0, p1, p2, p3, Math.max(0.0F, t - 0.02F), ptPrev);
             evalBezier(p0, p1, p2, p3, Math.min(1.0F, t + 0.02F), ptNext);
@@ -190,10 +219,9 @@ public class TanyaArmorRenderer extends GeoArmorRenderer<BhqArmorItem> {
 
             float rad = baseRadius * ((s == 0 || s == PIPE_SEGMENTS) ? 1.18F : 1.0F);
             for (int k = 0; k < PIPE_SIDES; k++) {
-                float ang = (float) (2.0 * Math.PI * k / PIPE_SIDES);
-                float ca = (float) Math.cos(ang) * rad;
-                float sa = (float) Math.sin(ang) * rad;
-                rings[s][k] = new Vector3f(center).fma(ca, n1).fma(sa, n2);
+                float ca = PIPE_COS[k] * rad;
+                float sa = PIPE_SIN[k] * rad;
+                rings[s][k].set(center).fma(ca, n1).fma(sa, n2);
             }
         }
 
@@ -201,8 +229,8 @@ public class TanyaArmorRenderer extends GeoArmorRenderer<BhqArmorItem> {
         Matrix3f normalMat = poseStack.last().normal();
         float u0 = 242.0F / 256.0F;
         float u1 = 252.0F / 256.0F;
-        Vector3f normA = new Vector3f();
-        Vector3f normB = new Vector3f();
+        Vector3f normA = this.scratchNormA;
+        Vector3f normB = this.scratchNormB;
 
         for (int s = 0; s < PIPE_SEGMENTS; s++) {
             int row = (s == 0 || s == PIPE_SEGMENTS - 1) ? 254 : (243 + (s % 8));

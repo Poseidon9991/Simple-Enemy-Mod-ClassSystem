@@ -24,11 +24,15 @@
     "MixinPlaneEngine",
     "MixinShipEngine",
     "MixinSbwProjectileChunkLoad",
-    "MixinSeekingWeaponWarning"
+    "MixinSeekingWeaponWarning",
+    "MixinSbwRadarAirOnly",
+    "MixinSbwRadarSetTarget"
   ],
   "client": [
     "MixinSbwUnitRenderer",
-    "MixinSbwPassengerRender"
+    "MixinSbwPassengerRender",
+    "MixinVehicleRenderOpt",
+    "MixinVehiclePerfClient"
   ],
   "server": [],
   "injectors": {

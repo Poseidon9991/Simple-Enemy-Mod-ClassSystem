@@ -26,6 +26,9 @@ import org.joml.Vector3f;
  */
 public class UnitBackHolsterLayer<T extends LivingEntity, M extends EntityModel<T>> extends RenderLayer<T, M> {
 
+    private static final double LOD_DIST_SQ = 80.0D * 80.0D;
+    private final Quaternionf scratchRot = new Quaternionf();
+
     public UnitBackHolsterLayer(RenderLayerParent<T, M> parent) {
         super(parent);
     }
@@ -35,6 +38,11 @@ public class UnitBackHolsterLayer<T extends LivingEntity, M extends EntityModel<
                        float limbSwing, float limbSwingAmount, float partialTicks, float ageInTicks,
                        float netHeadYaw, float headPitch) {
         if (!entity.isAlive()) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.gameRenderer != null && mc.gameRenderer.getMainCamera().getPosition().distanceToSqr(
+                entity.getX(), entity.getY(), entity.getZ()) > LOD_DIST_SQ) {
             return;
         }
         ItemStack stack = UnitCrewPresentation.getBackHolsteredGun(entity);
@@ -64,7 +72,7 @@ public class UnitBackHolsterLayer<T extends LivingEntity, M extends EntityModel<
                 Vector3f scale = show.getScale();
                 poseStack.translate(-pos.x() / 16.0F, 1.5F - pos.y() / 16.0F, pos.z() / 16.0F);
                 poseStack.scale(-scale.x(), -scale.y(), scale.z());
-                Quaternionf rotation = new Quaternionf();
+                Quaternionf rotation = this.scratchRot.identity();
                 MathUtil.toQuaternion(
                         (float) Math.toRadians(rotate.x),
                         (float) Math.toRadians(rotate.y),

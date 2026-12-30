@@ -3,6 +3,7 @@
 // only exist on the client, so this must never load on a server.
 package com.poseidon.sem_classsystem.mixin;
 
+import com.poseidon.sem_classsystem.client.IaPoseBridgeCompat;
 import com.poseidon.sem_classsystem.client.TanyaFlightAnim;
 import com.poseidon.sem_classsystem.client.UnitProceduralAnimState;
 import com.poseidon.sem_classsystem.client.UnitProceduralPoses;
@@ -209,6 +210,11 @@ public abstract class MixinUnitModelCrouch {
             UnitProceduralPoses.applyUnitFlightPose(living, ageInTicks, holdsGun,
                     this.unit, this.head, this.body,
                     this.rightArm, this.leftArm, this.rightLeg, this.leftLeg);
+        }
+
+        // Interactive Animation soft-compat: switch bone rest pivots for single actor boarding draw
+        if ((Object) this instanceof net.minecraft.client.model.HierarchicalModel<?> hm) {
+            IaPoseBridgeCompat.applyIfSceneActor(entity, hm.root());
         }
     }
 }

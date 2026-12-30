@@ -87,7 +87,8 @@ public abstract class MixinTacticalManagerGoal {
     // the forced-rush gate before SEM's own logic consumes the flag.
     @Inject(method = "tick", at = @At("HEAD"), cancellable = true)
     private void semcs$tuneAndGateRush(CallbackInfo ci) {
-        if (UnitCrewPresentation.shouldHideHeldWeapon(this.unit)) {
+        if (UnitCrewPresentation.shouldHideHeldWeapon(this.unit)
+                || com.poseidon.sem_classsystem.entity.UnitDownedSupport.isDowned(this.unit)) {
             ci.cancel();
             return;
         }
@@ -133,6 +134,15 @@ public abstract class MixinTacticalManagerGoal {
             this.unit.setSoldierState(SoldierState.TACTICAL_MOV);
         }
         semcs$evasiveReload();
+        // Pinned under heavy suppressing fire: dive for cover & crouch
+        if (!semcs$isHoldOrPost() && !semcs$isProneStance()
+                && cls != WeaponClass.SHOTGUN
+                && com.poseidon.sem_classsystem.entity.ai.UnitSuppressionSupport.isPinned(this.unit)) {
+            if (this.unit.getSoldierState() == SoldierState.ENGAGE) {
+                this.unit.setSoldierState(SoldierState.SEEK_COVER);
+            }
+            this.unit.setShiftKeyDown(true);
+        }
         semcs$breakCoverStall(cls);
         semcs$kiteIfTooClose(cls);
         semcs$strafeAndSpread(cls);
@@ -227,6 +237,30 @@ public abstract class MixinTacticalManagerGoal {
         }
 
         double dist = this.unit.distanceTo(target);
+        boolean targetSuppressed = com.poseidon.sem_classsystem.entity.ai.UnitSuppressionSupport.isSuppressed(target);
+        boolean sameSquadPin = com.poseidon.sem_classsystem.entity.ai.UnitSuppressionSupport
+                .isSuppressedBySameSquad(target, this.unit);
+
+        // Fix-and-Flank squad tactic: when an ally (especially same-squad Suppressor) pins the target,
+        // Breachers (SMG) and Sweepers (SHOTGUN) break cover and swing wide onto the flank.
+        double flankTriggerRange = sameSquadPin ? 48.0D : 42.0D;
+        if (targetSuppressed && dist <= flankTriggerRange && dist > 6.5D) {
+            this.unit.releaseMovementLock();
+            this.unit.setFlankingActive(true);
+            this.unit.setFlankingStartTick(this.unit.level().getGameTime());
+            if (this.unit.isShiftKeyDown()) {
+                this.unit.setShiftKeyDown(false);
+            }
+            this.unit.setSoldierState(SoldierState.TACTICAL_MOV);
+            this.unit.setSprinting(dist > 8.5D);
+            if ((this.unit.tickCount + this.unit.getId()) % 8 == 0 || this.unit.getNavigation().isDone()) {
+                double arc = sameSquadPin ? 44.0D : 38.0D;
+                double speed = sameSquadPin ? Math.max(1.26D, this.RUSH_SPEED * 1.20D) : Math.max(1.20D, this.RUSH_SPEED * 1.15D);
+                semcs$moveWithFlankArc(target, Math.min(9.0D, dist * 0.72D), arc, speed, 22);
+            }
+            return;
+        }
+
         if (cls == WeaponClass.SMG) {
             // Breachers only break cover to flank when the target is within 24 blocks and hidden.
             SoldierState state = this.unit.getSoldierState();

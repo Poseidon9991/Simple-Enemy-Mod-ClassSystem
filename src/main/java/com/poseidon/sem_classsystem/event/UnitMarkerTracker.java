@@ -68,6 +68,7 @@ public final class UnitMarkerTracker {
     private static final Map<UUID, Integer> LAST_CLAIMS_HASH = new java.util.HashMap<>();
     private static final Map<UUID, Integer> LAST_INTEL_HASH = new java.util.HashMap<>();
     private static final Map<UUID, Integer> LAST_VEHICLES_HASH = new java.util.HashMap<>();
+    private static final Map<UUID, Integer> LAST_BRIGADES_HASH = new java.util.HashMap<>();
 
     private UnitMarkerTracker() {
     }
@@ -79,6 +80,8 @@ public final class UnitMarkerTracker {
             return;
         }
         PlayerChunkClaims claims = PlayerChunkClaims.get(event.getServer().overworld());
+        com.poseidon.sem_classsystem.world.BrigadeSavedData brigades =
+                com.poseidon.sem_classsystem.world.BrigadeSavedData.get(event.getServer().overworld());
 
         // The full-level entity enumeration inside collect() is identical
         // for every viewer in a dimension - run it once per level per sync
@@ -88,16 +91,30 @@ public final class UnitMarkerTracker {
             if (!(player.level() instanceof ServerLevel level)) {
                 continue;
             }
+            List<LivingEntity> levelUnits = unitsByLevel.computeIfAbsent(level, UnitMarkerTracker::unitsIn);
+            reconcileSquadLeaders(brigades, player.getUUID(), levelUnits);
             List<net.minecraft.core.BlockPos> radars = ownerRadars(level, claims, player.getUUID());
             List<net.minecraft.world.phys.Vec3> reconDrones = com.poseidon.sem_classsystem.compat.sbw.SbwCompat
                     .collectOwnedDronePositions(level, player.getUUID());
-            List<UnitMarker> markers = collect(level, player,
-                    unitsByLevel.computeIfAbsent(level, UnitMarkerTracker::unitsIn),
-                    radars,
-                    reconDrones);
+            Set<Integer> lockedIds = com.poseidon.sem_classsystem.compat.sbw.SbwCompat
+                    .collectLockedEntityIds(level, player);
+            Set<Integer> radarAirIds = com.poseidon.sem_classsystem.compat.sbw.SbwCompat
+                    .collectRadarAirEntityIds(level, player);
+            List<UnitMarker> markers = collect(level, player, brigades, levelUnits, radars, reconDrones,
+                    lockedIds, radarAirIds);
             SemcsNetwork.CHANNEL.send(
                     PacketDistributor.PLAYER.with(() -> player),
                     new PacketSyncUnitMarkers(markers));
+
+            var bSnap = brigades.snapshotFor(player.getUUID());
+            int bHash = bSnap.hashCode();
+            Integer prevBHash = LAST_BRIGADES_HASH.put(player.getUUID(), bHash);
+            if (prevBHash == null || prevBHash != bHash) {
+                SemcsNetwork.CHANNEL.send(
+                        PacketDistributor.PLAYER.with(() -> player),
+                        new com.poseidon.sem_classsystem.network.PacketSyncBrigades(
+                                bSnap.brigades(), bSnap.squads(), bSnap.controlGroups()));
+            }
             String dim = level.dimension().location().toString();
             if (com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()) {
                 List<com.poseidon.sem_classsystem.map.VehicleMarker> vMarkers = com.poseidon.sem_classsystem.compat.sbw.SbwCompat
@@ -161,7 +178,64 @@ public final class UnitMarkerTracker {
         LAST_CLAIMS_HASH.remove(event.getEntity().getUUID());
         LAST_INTEL_HASH.remove(event.getEntity().getUUID());
         LAST_VEHICLES_HASH.remove(event.getEntity().getUUID());
+        LAST_BRIGADES_HASH.remove(event.getEntity().getUUID());
         com.poseidon.sem_classsystem.world.AlertFeed.removePlayer(event.getEntity().getUUID());
+    }
+
+    public static void syncBrigadesNow(ServerPlayer player) {
+        if (!(player.level() instanceof ServerLevel level)) return;
+        var brigades = com.poseidon.sem_classsystem.world.BrigadeSavedData.get(level);
+        var snap = brigades.snapshotFor(player.getUUID());
+        LAST_BRIGADES_HASH.put(player.getUUID(), snap.hashCode());
+        SemcsNetwork.CHANNEL.send(
+                PacketDistributor.PLAYER.with(() -> player),
+                new com.poseidon.sem_classsystem.network.PacketSyncBrigades(
+                        snap.brigades(), snap.squads(), snap.controlGroups()));
+    }
+
+    // Ensures every active squad with living members has a living Squad Leader:
+    // if the current leader is missing/dead, automatically promotes the highest-XP survivor.
+    private static void reconcileSquadLeaders(
+            com.poseidon.sem_classsystem.world.BrigadeSavedData brigades,
+            UUID ownerId, List<LivingEntity> levelUnits) {
+        Map<String, List<PmcUnitEntity>> bySquad = new java.util.HashMap<>();
+        for (LivingEntity e : levelUnits) {
+            if (e instanceof PmcUnitEntity pmc && pmc.isAlive() && ownerId.equals(pmc.getOwnerUUID())) {
+                String sq = com.poseidon.sem_classsystem.entity.Squads.squad(pmc);
+                if (!sq.isEmpty()) {
+                    bySquad.computeIfAbsent(sq, k -> new ArrayList<>()).add(pmc);
+                }
+            }
+        }
+        for (Map.Entry<String, List<PmcUnitEntity>> entry : bySquad.entrySet()) {
+            String sqId = entry.getKey();
+            List<PmcUnitEntity> members = entry.getValue();
+            var rec = brigades.createOrGetSquad(ownerId, sqId, "", 0);
+            if (rec == null) continue;
+            UUID curLeader = rec.leaderUuid();
+            boolean leaderAlive = false;
+            if (curLeader != null) {
+                for (PmcUnitEntity m : members) {
+                    if (curLeader.equals(m.getUUID())) {
+                        leaderAlive = true;
+                        break;
+                    }
+                }
+            }
+            if (!leaderAlive && !members.isEmpty()) {
+                PmcUnitEntity best = members.get(0);
+                int bestXp = UnitVeterancy.xp(best);
+                for (int i = 1; i < members.size(); i++) {
+                    PmcUnitEntity cand = members.get(i);
+                    int xp = UnitVeterancy.xp(cand);
+                    if (xp > bestXp || (xp == bestXp && cand.getId() < best.getId())) {
+                        best = cand;
+                        bestXp = xp;
+                    }
+                }
+                brigades.setSquadLeader(ownerId, sqId, best.getUUID());
+            }
+        }
     }
 
     @SubscribeEvent(priority = EventPriority.HIGH)
@@ -183,7 +257,10 @@ public final class UnitMarkerTracker {
         LAST_CLAIMS_HASH.clear();
         LAST_INTEL_HASH.clear();
         LAST_VEHICLES_HASH.clear();
+        LAST_BRIGADES_HASH.clear();
         com.poseidon.sem_classsystem.world.AlertFeed.clearAll();
+        com.poseidon.sem_classsystem.world.SmokeVision.clearAll();
+        com.poseidon.sem_classsystem.entity.ai.UnitSuppressionSupport.clearAll();
         com.poseidon.sem_classsystem.compat.sbw.SbwCompat.onServerStopping();
     }
 
@@ -243,12 +320,14 @@ public final class UnitMarkerTracker {
     }
 
     private static List<UnitMarker> collect(ServerLevel level, ServerPlayer viewer,
+            com.poseidon.sem_classsystem.world.BrigadeSavedData brigades,
             List<LivingEntity> units, List<net.minecraft.core.BlockPos> radars,
-            List<net.minecraft.world.phys.Vec3> reconDrones) {
+            List<net.minecraft.world.phys.Vec3> reconDrones,
+            Set<Integer> lockedIds, Set<Integer> radarAirIds) {
         List<UnitMarker> out = new ArrayList<>();
         // Current dimension only - your own units map at any distance, and
         // strangers (plus VDF village militia) must be "spotted" within SPOT_RANGE
-        // (or within INTEL_RADIUS of an active Comms Radar / 110m of an owned drone).
+        // (or within INTEL_RADIUS of an active Comms Radar / 110m of an owned drone / radar-locked).
         for (LivingEntity unit : units) {
             boolean isVdf = unit instanceof com.poseidon.sem_classsystem.entity.VdfUnitEntity;
             UnitMarker.Allegiance allegiance;
@@ -260,7 +339,10 @@ public final class UnitMarkerTracker {
             } else {
                 allegiance = UnitMarker.Allegiance.HOSTILE;
             }
+            boolean radarLocked = lockedIds.contains(unit.getId());
             if (allegiance != UnitMarker.Allegiance.OWN
+                    && !radarLocked
+                    && !radarAirIds.contains(unit.getId())
                     && unit.distanceToSqr(viewer) > SPOT_RANGE_SQR
                     && !nearAnyRadarOrDrone(unit, radars, reconDrones)) {
                 continue;
@@ -306,6 +388,12 @@ public final class UnitMarkerTracker {
                     morale = com.poseidon.sem_classsystem.needs.UnitNeeds.morale(pmc);
                 }
             }
+            String sqId = unit instanceof PmcUnitEntity pmc && allegiance == UnitMarker.Allegiance.OWN
+                    ? com.poseidon.sem_classsystem.entity.Squads.squad(pmc) : "";
+            String brigadeName = !sqId.isEmpty() ? brigades.resolveBrigadeName(viewer.getUUID(), sqId) : "";
+            int sqColor = !sqId.isEmpty() ? brigades.resolveSquadColor(viewer.getUUID(), sqId) : 0;
+            boolean isLeader = !sqId.isEmpty()
+                    && brigades.isSquadLeader(viewer.getUUID(), sqId, unit.getUUID());
             out.add(new UnitMarker(
                     unit.getId(),
                     unit.getX(), unit.getY(), unit.getZ(),
@@ -322,15 +410,18 @@ public final class UnitMarkerTracker {
                     faction == null ? -1 : faction.ordinal(),
                     ammoRounds, ammoInfinite, hasFood, hasMedical,
                     hunger, energy, morale, sleeping,
-                    unit instanceof PmcUnitEntity pmc
-                            && allegiance == UnitMarker.Allegiance.OWN
-                            ? com.poseidon.sem_classsystem.entity.Squads.squad(pmc) : "",
+                    sqId,
                     allegiance == UnitMarker.Allegiance.OWN && unit instanceof net.minecraft.world.entity.Mob mob
                             ? java.util.Objects.requireNonNullElse(
                                     com.poseidon.sem_classsystem.compat.sbw.SbwCompat.getUnitSbwBadge(mob), "")
                             : "",
                     unit.isPassenger()
-                            && com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isVehicle(unit.getVehicle())));
+                            && com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isVehicle(unit.getVehicle()),
+                    brigadeName,
+                    sqColor,
+                    isLeader,
+                    allegiance == UnitMarker.Allegiance.OWN ? unit.getUUID() : null,
+                    radarLocked));
         }
         return out;
     }

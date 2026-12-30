@@ -35,7 +35,15 @@ public class PacketSbwOrder {
         SET_AIR_MODE,
         SHIP_BEACH_ASSAULT,
         SUB_TOGGLE_DEPTH,
-        TOGGLE_LOGISTICS_MODE
+        TOGGLE_LOGISTICS_MODE,
+        HELI_AIRLIFT,
+        PASSENGER_GO_LAND,
+        PASSENGER_GO_MOVE,
+        PASSENGER_HOLD,
+        PASSENGER_RTB,
+        PASSENGER_ATTACK,
+        PASSENGER_RAPPEL,
+        LAY_MINEFIELD
     }
 
     private final Action action;
@@ -49,6 +57,23 @@ public class PacketSbwOrder {
         this.unitIds = unitIds != null ? unitIds : new int[0];
         this.targetPos = targetPos;
         this.targetEntityId = targetEntityId;
+    }
+
+    Action action() {
+        return this.action;
+    }
+
+    int[] unitIds() {
+        return this.unitIds;
+    }
+
+    @Nullable
+    BlockPos targetPos() {
+        return this.targetPos;
+    }
+
+    int targetEntityId() {
+        return this.targetEntityId;
     }
 
     public static void encode(PacketSbwOrder msg, FriendlyByteBuf buf) {
@@ -91,7 +116,7 @@ public class PacketSbwOrder {
             if (sender == null || !(sender.level() instanceof ServerLevel)) {
                 return;
             }
-            SbwCompat.handleOrder(sender, msg.action.ordinal(), msg.unitIds, msg.targetPos, msg.targetEntityId);
+            SbwCompat.handleOrder(sender, msg.action, msg.unitIds, msg.targetPos, msg.targetEntityId);
         });
         ctx.get().setPacketHandled(true);
     }

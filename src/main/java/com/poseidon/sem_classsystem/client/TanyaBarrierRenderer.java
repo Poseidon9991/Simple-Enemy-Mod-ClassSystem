@@ -202,14 +202,22 @@ public final class TanyaBarrierRenderer {
         }
     }
 
+    private static final java.util.Map<ResourceLocation, RenderType> EMISSIVE_RT_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static RenderType cachedEmissive(ResourceLocation tex) {
+        return EMISSIVE_RT_CACHE.computeIfAbsent(tex, RenderType::entityTranslucentEmissive);
+    }
+
     // ---- 2. Spherical Hex Shield + Multi-Ring Runic Casting Mandala --------
     @SubscribeEvent
     public static void onRenderWorld(RenderLevelStageEvent event) {
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) {
             return;
         }
-        boolean hasTanyaState = ClientTanyaState.hasAnyState();
-        if (!hasTanyaState && BLAST_EFFECTS.isEmpty() && SPELL_FLASHES.isEmpty()) {
+        long nowMs = System.currentTimeMillis();
+        boolean hasTanyaVisual = ClientTanyaState.hasAnyWorldVisual(nowMs);
+        if (!hasTanyaVisual && BLAST_EFFECTS.isEmpty() && SPELL_FLASHES.isEmpty()) {
             return;
         }
         Minecraft mc = Minecraft.getInstance();
@@ -221,17 +229,16 @@ public final class TanyaBarrierRenderer {
         Vec3 camPos = event.getCamera().getPosition();
         float partialTick = event.getPartialTick();
         MultiBufferSource.BufferSource buffers = mc.renderBuffers().bufferSource();
-        long nowMs = System.currentTimeMillis();
 
         // A. Spherical Hexagonal Barriers
-        RenderType barrierType = RenderType.entityTranslucentEmissive(BARRIER_TEX);
+        RenderType barrierType = cachedEmissive(BARRIER_TEX);
         VertexConsumer barrierVc = null;
 
         List<LivingEntity> mandalaCasters = null;
         List<LivingEntity> hitBarrierEntities = null;
         List<EntityKineticBullet> manaBullets = null;
 
-        if (hasTanyaState) {
+        if (hasTanyaVisual) {
             boolean checkManaBullets = ClientTanyaState.hasAnyActiveCaster();
             for (Entity entity : mc.level.entitiesForRendering()) {
                 if (entity instanceof EntityKineticBullet bullet && bullet.isAlive()) {
@@ -641,7 +648,7 @@ public final class TanyaBarrierRenderer {
         if (alpha <= 0.03F) {
             return;
         }
-        RenderType rt = RenderType.entityTranslucentEmissive(FLASH_BEAM_TEX);
+        RenderType rt = cachedEmissive(FLASH_BEAM_TEX);
         VertexConsumer vc = buffers.getBuffer(rt);
         int strands = 4;
         int segs = 12;
@@ -695,7 +702,7 @@ public final class TanyaBarrierRenderer {
         if (alpha <= 0.02F) {
             return;
         }
-        RenderType rt = RenderType.entityTranslucentEmissive(FLASH_BEAM_TEX);
+        RenderType rt = cachedEmissive(FLASH_BEAM_TEX);
         VertexConsumer vc = buffers.getBuffer(rt);
         float speed = 1.7F + 2.6F * progress;
         for (int i = 0; i < count; i++) {
@@ -861,7 +868,7 @@ public final class TanyaBarrierRenderer {
                 float fireR = Math.max(1.2F, blast.radius * 0.72F * fEase);
                 float fireAlpha = Mth.clamp((1.0F - ft * ft) * 0.90F, 0.0F, 0.90F);
                 float fireHalf = fireR * 0.48F;
-                RenderType fireRt = RenderType.entityTranslucentEmissive(BLAST_FIREBALL_TEX);
+                RenderType fireRt = cachedEmissive(BLAST_FIREBALL_TEX);
                 VertexConsumer fireVc = buffers.getBuffer(fireRt);
                 float fR = 1.0F;
                 float fG = Mth.lerp(ft, 0.96F, 0.42F);
@@ -891,7 +898,7 @@ public final class TanyaBarrierRenderer {
                 float pillarH = blast.radius * (1.6F + 1.4F * pt);
                 float pillarW = Math.max(1.4F, blast.radius * 0.28F * (1.0F - 0.52F * pt));
                 float coreW = pillarW * 0.46F;
-                RenderType beamRt = RenderType.entityTranslucentEmissive(FLASH_BEAM_TEX);
+                RenderType beamRt = cachedEmissive(FLASH_BEAM_TEX);
                 VertexConsumer beamVc = buffers.getBuffer(beamRt);
                 Vector3f p0 = new Vector3f(center).add(0.0F, -1.0F, 0.0F);
                 Vector3f p1 = new Vector3f(center).add(0.0F, pillarH, 0.0F);
@@ -1018,7 +1025,7 @@ public final class TanyaBarrierRenderer {
         Matrix4f mat = poseStack.last().pose();
         Matrix3f nMat = poseStack.last().normal();
 
-        RenderType beamRt = RenderType.entityTranslucentEmissive(FLASH_BEAM_TEX);
+        RenderType beamRt = cachedEmissive(FLASH_BEAM_TEX);
         VertexConsumer beamVc = null;
 
         // 1. Brief tapered optical shot flash lance (crisp slim railgun trace, not a blocky plank)
@@ -1288,7 +1295,7 @@ public final class TanyaBarrierRenderer {
         if (alpha <= 0.01F || halfW <= 0.01F || halfH <= 0.01F) {
             return;
         }
-        RenderType rt = RenderType.entityTranslucentEmissive(tex);
+        RenderType rt = cachedEmissive(tex);
         VertexConsumer vc = buffers.getBuffer(rt);
 
         float cr = Mth.cos(rotRad);

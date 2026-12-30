@@ -3,6 +3,7 @@ package com.poseidon.sem_classsystem.compat.sbw.ground;
 import com.atsuishio.superbwarfare.entity.vehicle.MortarEntity;
 import com.atsuishio.superbwarfare.entity.vehicle.Type63Entity;
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
+import com.poseidon.sem_classsystem.compat.sbw.DragonRiseCompat;
 import com.poseidon.sem_classsystem.compat.sbw.HullClassifier;
 import com.poseidon.sem_classsystem.compat.sbw.MortarSupport;
 import com.poseidon.sem_classsystem.compat.sbw.UltimaRatioCompat;
@@ -80,7 +81,9 @@ public class SeekAbandonedVehicleGoal extends Goal {
             boolean isIndirectCrewWeapon = HullClassifier.isMortar(v) || HullClassifier.isType63(v);
             if (isIndirectCrewWeapon && (!wantMortar || MortarSupport.isClaimedByOther(v, this.unit))) continue;
             if (!isIndirectCrewWeapon) {
-                if (HullClassifier.roleOf(v) == HullClassifier.Role.ARTILLERY || UltimaRatioCompat.isTriomphant(v)) continue;
+                if (DragonRiseCompat.isUtilityBuilding(v)
+                        || HullClassifier.roleOf(v) == HullClassifier.Role.ARTILLERY
+                        || UltimaRatioCompat.isTriomphant(v)) continue;
                 if (!UnitCrewAdapter.canCrewVehicle(this.unit, v)) continue;
                 if (!HullClassifier.isGroundHull(v) && !HullClassifier.isAirHull(v) && !HullClassifier.isShipHull(v)) continue;
                 int openSeats = v.getMaxPassengers() - v.getPassengers().size();

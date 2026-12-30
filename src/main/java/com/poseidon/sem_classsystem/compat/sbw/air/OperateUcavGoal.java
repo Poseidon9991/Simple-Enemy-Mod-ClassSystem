@@ -93,12 +93,13 @@ public class OperateUcavGoal extends Goal {
         VehicleEntity ucav = UcavSupport.resolveClaimedUcav(this.unit);
         if (ucav != null) {
             this.activeUcav = ucav;
-            FcpCompat.startEngineNow(ucav);
             CompoundTag tag = UnitCrewAdapter.data(this.unit);
             if (UnitCrewAdapter.isOwned(this.unit) && ucav.onGround()
                     && !tag.getBoolean("semcs_plane_takeoff")
                     && !tag.contains("semcs_plane_land_pos")) {
                 tag.putBoolean("semcs_plane_parked", true);
+            } else if (VehicleWeapons.hasFuelForFlight(ucav, this.unit)) {
+                FcpCompat.startEngineNow(ucav);
             }
         }
     }
@@ -167,17 +168,30 @@ public class OperateUcavGoal extends Goal {
 
         Vec3 missionPos = MortarSupport.snapMissionAutoYIfLoaded(this.unit);
         Entity lockedMissionEnt = missionPos != null ? MortarSupport.getMissionTargetEntity(this.unit) : null;
-        LivingEntity target = (missionPos != null || ceaseFire) ? null : resolveTarget(ucav);
-        Entity designatedVeh = (target == null && missionPos == null && !ceaseFire)
+        Entity designatedVeh = (missionPos == null && !ceaseFire)
                 ? VehicleCrewCoordinator.resolveDesignatedTargetEntity(ucav, this.unit) : null;
+        LivingEntity target = (missionPos != null || designatedVeh != null || ceaseFire) ? null : resolveTarget(ucav);
 
-        // 2. Parked on ground until woken by Radio strike, takeoff, move order, or hostile target (not while HOLD/CEASE)
+        // 1B. Hard fuel gate on ground: owned PMC/BHQ UCAV cannot launch with 0 energy
+        if ((ucav.onGround() || tag.getBoolean("semcs_plane_parked") || tag.getBoolean("semcs_plane_takeoff"))
+                && !VehicleWeapons.hasFuelForFlight(ucav, this.unit)) {
+            if (tag.getBoolean("semcs_plane_takeoff")) {
+                tag.remove("semcs_plane_takeoff");
+            }
+            tag.putBoolean("semcs_plane_parked", true);
+            VehicleCrewCoordinator.setVehicleStatus(ucav, "NO FUEL");
+            PlaneFlightController.submitOrder(ucav, PlaneFlightController.FlightMode.PARKED,
+                    ucav.position(), ucav.getYRot(), false, 0.0F, 0.0D, 0.0F, true, true);
+            return;
+        }
+
+        // 2. Parked on ground until woken by explicit Launch, Radio strike, designated attack, or move order
         if (tag.getBoolean("semcs_plane_parked")) {
             boolean wakeForMove = moveOrder && this.unit instanceof PmcUnitEntity pmc
                     && pmc.getMoveToTarget() != null && pmc.getMoveToTarget().lengthSqr() > 1.0E-4D;
             if (!UnitCrewAdapter.isOwned(this.unit) || tag.getBoolean("semcs_plane_takeoff")
                     || missionPos != null || wakeForMove
-                    || ((target != null || designatedVeh != null) && !holdPos && !ceaseFire)) {
+                    || (designatedVeh != null && !ceaseFire)) {
                 tag.putBoolean("semcs_plane_parked", false);
                 tag.putBoolean("semcs_plane_takeoff", true);
                 this.takeoffPlan = null;
@@ -196,7 +210,7 @@ public class OperateUcavGoal extends Goal {
                 this.takeoffPlan = PlaneTerrainScanner.planTakeoff(ucav);
             }
             double agl = PlaneTerrainScanner.aglAt(ucav);
-            if (!ucav.onGround() && agl >= 32.0D) {
+            if (!ucav.onGround() && agl >= 40.0D) {
                 tag.remove("semcs_plane_takeoff");
                 this.takeoffPlan = null;
             } else {
@@ -204,9 +218,10 @@ public class OperateUcavGoal extends Goal {
                 PlaneFlightController.FlightMode mode = this.takeoffPlan.hasRunwayStrip()
                         ? PlaneFlightController.FlightMode.TAKEOFF_ROLL
                         : PlaneFlightController.FlightMode.TAKEOFF_STOL;
-                PlaneFlightController.submitOrder(ucav, mode,
-                        new Vec3(ucav.getX(), ucav.getY() + 30.0D, ucav.getZ()),
-                        this.takeoffPlan.headingYaw(), false, 0.0F, 0.88D, 10.0F, agl < 10.0D, false);
+                PlaneFlightController.submitTakeoffOrder(ucav, mode,
+                        new Vec3(ucav.getX(), ucav.getY() + 36.0D, ucav.getZ()),
+                        this.takeoffPlan.headingYaw(), 0.90D, 10.0F, agl < 14.0D,
+                        this.takeoffPlan.clearDistance());
                 return;
             }
         }
@@ -238,8 +253,8 @@ public class OperateUcavGoal extends Goal {
             }
         }
 
-        // 3B. Explicit MOVE_TO_POSITION or HOLD_POSITION overrides autonomous combat
-        if (missionPos == null && moveOrder && this.unit instanceof PmcUnitEntity pmc) {
+        // 3B. Explicit MOVE_TO_POSITION or HOLD_POSITION overrides autonomous combat (not explicit attack orders)
+        if (missionPos == null && designatedVeh == null && moveOrder && this.unit instanceof PmcUnitEntity pmc) {
             Vec3 dest = pmc.getMoveToTarget();
             if (dest != null && dest.lengthSqr() > 1.0E-4D) {
                 double distDest = Math.hypot(dest.x - ucav.getX(), dest.z - ucav.getZ());
@@ -260,7 +275,7 @@ public class OperateUcavGoal extends Goal {
                 }
             }
         }
-        if (missionPos == null && holdPos) {
+        if (missionPos == null && designatedVeh == null && holdPos) {
             UnitCrewAdapter.setInCombat(this.unit, false);
             VehicleCrewCoordinator.setVehicleStatus(ucav, "ISR");
             if (this.orbitCenter == null) this.orbitCenter = ucav.position();

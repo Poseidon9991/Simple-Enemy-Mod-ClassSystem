@@ -62,6 +62,14 @@ public class PacketSyncUnitMarkers {
             buf.writeUtf(m.squad(), 12);
             buf.writeUtf(m.sbwBadge() != null ? m.sbwBadge() : "", 12);
             buf.writeBoolean(m.mounted());
+            buf.writeUtf(m.brigade() != null ? m.brigade() : "", 18);
+            buf.writeInt(m.squadColor());
+            buf.writeBoolean(m.squadLeader());
+            buf.writeBoolean(m.entityUuid() != null);
+            if (m.entityUuid() != null) {
+                buf.writeUUID(m.entityUuid());
+            }
+            buf.writeBoolean(m.radarLocked());
         }
     }
 
@@ -109,7 +117,10 @@ public class PacketSyncUnitMarkers {
                     buf.readByte(), buf.readVarInt(), buf.readBoolean(),
                     buf.readBoolean(), buf.readBoolean(),
                     buf.readByte(), buf.readByte(), buf.readByte(), buf.readBoolean(),
-                    buf.readUtf(12), buf.readUtf(12), buf.readBoolean()));
+                    buf.readUtf(12), buf.readUtf(12), buf.readBoolean(),
+                    buf.readUtf(18), buf.readInt() & 0x00FFFFFF, buf.readBoolean(),
+                    buf.readBoolean() ? buf.readUUID() : null,
+                    buf.readBoolean()));
         }
         return new PacketSyncUnitMarkers(markers);
     }

@@ -30,12 +30,30 @@ public final class MedicInteractEvents {
         if (player == null || event.getHand() != InteractionHand.MAIN_HAND) {
             return;
         }
+        if (!(event.getTarget() instanceof PathfinderMob targetMob) || !targetMob.isAlive()) {
+            return;
+        }
+        // Revive a downed allied PMC/BHQ unit on right-click (empty hand or holding medical item)
+        if (targetMob instanceof PmcUnitEntity downedPmc
+                && com.poseidon.sem_classsystem.entity.UnitDownedSupport.isDowned(downedPmc)
+                && (downedPmc.isOwnedBy(player)
+                || (player.getTeam() != null && player.getTeam().equals(downedPmc.getTeam())))) {
+            if (!event.getLevel().isClientSide()) {
+                int pct = com.poseidon.sem_classsystem.entity.UnitDownedSupport.advancePlayerRevive(downedPmc, player, 22);
+                if (pct < 100) {
+                    player.displayClientMessage(Component.literal(
+                                    "Reviving " + downedPmc.getDisplayName().getString() + "... " + pct + "%")
+                            .withStyle(net.minecraft.ChatFormatting.AQUA), true);
+                }
+            }
+            event.setCanceled(true);
+            event.setCancellationResult(InteractionResult.SUCCESS);
+            return;
+        }
         if (!player.getMainHandItem().isEmpty()) {
             return;
         }
-        if (!(event.getTarget() instanceof PathfinderMob medic) || !medic.isAlive()) {
-            return;
-        }
+        PathfinderMob medic = targetMob;
         boolean friendly = (medic instanceof PmcUnitEntity pmc && pmc.isOwnedBy(player))
                 || medic instanceof VdfUnitEntity;
         if (!friendly || WeaponClassSupport.get(medic) != WeaponClass.MEDIC) {

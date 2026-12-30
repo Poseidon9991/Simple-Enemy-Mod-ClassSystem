@@ -35,6 +35,9 @@ public abstract class MixinSeekingWeaponWarning {
         Entity target = EntityFindUtil.findEntity(sender.level(), getUuid().toString());
         if (target != null && getLockOn()) {
             VehicleCrewCoordinator.recordLockWarning(target, true, sender.position());
+            if (sender.level() instanceof net.minecraft.server.level.ServerLevel sl) {
+                com.poseidon.sem_classsystem.compat.sbw.RadarDatalink.recordLockedTarget(sl, sender.getUUID(), target);
+            }
         }
     }
 }

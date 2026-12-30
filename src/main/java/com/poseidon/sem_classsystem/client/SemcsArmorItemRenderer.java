@@ -17,6 +17,9 @@ import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.ItemStack;
 import software.bernie.geckolib.renderer.GeoItemRenderer;
 
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
 // The geo files are authored in entity space (helmet cubes sit ~24-34px up,
 // vests ~12-25px, pants ~0-14px, boots ~0-6px). GeoItemRenderer places the
 // model origin at block center plus a 0.51 lift, so each piece is shifted
@@ -26,6 +29,7 @@ public class SemcsArmorItemRenderer extends GeoItemRenderer<BhqArmorItem> {
 
     private static final float SCALE = 0.65f;
     private static final float REST_Y = 0.35f;
+    private static final Map<String, ModelResourceLocation> FLAT_MODEL_IDS = new ConcurrentHashMap<>();
 
     public SemcsArmorItemRenderer() {
         super(new BhqArmorModel());
@@ -73,8 +77,9 @@ public class SemcsArmorItemRenderer extends GeoItemRenderer<BhqArmorItem> {
     private void renderFlat(ItemStack stack, ItemDisplayContext context, PoseStack poseStack,
                             MultiBufferSource bufferSource, int packedLight, int packedOverlay) {
         String piece = ((BhqArmorItem) stack.getItem()).piece();
-        BakedModel flat = Minecraft.getInstance().getModelManager().getModel(
-                new ModelResourceLocation(SemClassSystem.MODID, piece + "_flat", "inventory"));
+        ModelResourceLocation mrl = FLAT_MODEL_IDS.computeIfAbsent(piece,
+                p -> new ModelResourceLocation(SemClassSystem.MODID, p + "_flat", "inventory"));
+        BakedModel flat = Minecraft.getInstance().getModelManager().getModel(mrl);
         // Ensure flat GUI lighting is active so builtin/entity outer models
         // never shade the 2D sprite with oblique 3D directional light.
         Lighting.setupForFlatItems();

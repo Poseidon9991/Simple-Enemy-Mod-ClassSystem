@@ -73,21 +73,18 @@ public final class UnitNeeds {
     public static int hunger(PmcUnitEntity unit) {
         CompoundTag data = unit.getPersistentData();
         ensureInit(unit, data);
-        data.putLong(TAG_DEPOT_UNTIL, unit.level().getGameTime() + 40L);
         return (int) Math.ceil(data.getFloat(TAG_HUNGER));
     }
 
     public static int energy(PmcUnitEntity unit) {
         CompoundTag data = unit.getPersistentData();
         ensureInit(unit, data);
-        data.putLong(TAG_DEPOT_UNTIL, unit.level().getGameTime() + 40L);
         return (int) Math.ceil(data.getFloat(TAG_ENERGY));
     }
 
     public static int morale(PmcUnitEntity unit) {
         CompoundTag data = unit.getPersistentData();
         ensureInit(unit, data);
-        data.putLong(TAG_DEPOT_UNTIL, unit.level().getGameTime() + 40L);
         return Math.round(getMoraleFloat(data));
     }
 
@@ -167,8 +164,7 @@ public final class UnitNeeds {
             return;
         }
         CompoundTag data = unit.getPersistentData();
-        ensureInit(unit, data);
-        data.putLong(TAG_DEPOT_UNTIL, unit.level().getGameTime() + 40L);   // first contact: fed, rested, steady
+        ensureInit(unit, data);   // first contact: fed, rested, steady
         long now = unit.level().getGameTime();
         long elapsed = Math.min(now - data.getLong(TAG_LAST), 24000L * 3);   // cap offline catch-up at 3 days
         data.putLong(TAG_LAST, now);
@@ -360,7 +356,6 @@ public final class UnitNeeds {
         FoodProperties food = stack.getFoodProperties(unit);
         CompoundTag data = unit.getPersistentData();
         ensureInit(unit, data);
-        data.putLong(TAG_DEPOT_UNTIL, unit.level().getGameTime() + 40L);
         float hunger = data.getFloat(TAG_HUNGER)
                 + (food != null ? food.getNutrition() : 2);
         data.putFloat(TAG_HUNGER, Math.min(MAX, hunger));
@@ -377,7 +372,6 @@ public final class UnitNeeds {
         }
         CompoundTag data = unit.getPersistentData();
         ensureInit(unit, data);
-        data.putLong(TAG_DEPOT_UNTIL, unit.level().getGameTime() + 40L);
         data.putFloat(TAG_HUNGER, Math.min(MAX, data.getFloat(TAG_HUNGER) + 0.5F));
         data.putFloat(TAG_ENERGY, Math.min(MAX, data.getFloat(TAG_ENERGY) + 0.5F));
     }
@@ -411,7 +405,6 @@ public final class UnitNeeds {
         }
         CompoundTag data = unit.getPersistentData();
         ensureInit(unit, data);
-        data.putLong(TAG_DEPOT_UNTIL, unit.level().getGameTime() + 40L);
         setMoraleFloat(data, getMoraleFloat(data) + delta);
     }
 
@@ -419,7 +412,6 @@ public final class UnitNeeds {
     public static void restoreEnergy(PmcUnitEntity unit) {
         CompoundTag data = unit.getPersistentData();
         ensureInit(unit, data);
-        data.putLong(TAG_DEPOT_UNTIL, unit.level().getGameTime() + 40L);
         data.putFloat(TAG_ENERGY, Math.min(MAX, data.getFloat(TAG_ENERGY) + 1));
     }
 
@@ -527,7 +519,6 @@ public final class UnitNeeds {
         }
         CompoundTag data = unit.getPersistentData();
         ensureInit(unit, data);
-        data.putLong(TAG_DEPOT_UNTIL, unit.level().getGameTime() + 40L);
         data.putFloat(TAG_ENERGY, Math.min(MAX, data.getFloat(TAG_ENERGY) + 12.0F));
         addMorale(unit, 25);
         data.putInt(TAG_BARKED, data.getInt(TAG_BARKED) & ~(BARK_TIRED | BARK_SHAKEN));

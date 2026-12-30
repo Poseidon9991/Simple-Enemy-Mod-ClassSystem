@@ -14,7 +14,10 @@ import com.atsuishio.superbwarfare.item.gun.special.RepairToolItem;
 import com.atsuishio.superbwarfare.item.gun.special.TaserItem;
 import com.poseidon.sem_classsystem.config.ClassSystemConfig;
 import com.poseidon.sem_classsystem.event.TanyaFlightEvents;
+import com.poseidon.sem_classsystem.faction.ClassLoadouts;
+import com.poseidon.sem_classsystem.faction.WeaponClass;
 import com.tacz.guns.api.item.IGun;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
@@ -32,11 +35,14 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
-// Superb Warfare handheld weapon classification, smart AT/AA swap, real inventory
-// ammo check, and explosive splash safety for SEM + VDF units.
+// Superb Warfare handheld weapon classification, universal AT/AA inventory swap
+// (Javelin / Igla / RPG / TaCZ launchers -> destroy vehicle -> restore primary rifle),
+// real inventory ammo check, and explosive splash safety for ALL unit types.
 public final class SbwWeaponSupport {
 
     public enum SbwClass { SMALL_ARMS, SNIPER, AT, AA }
+
+    private static final String NBT_PRIMARY_SLOT = "semcs_sbw_primary_slot";
 
     private static final Set<String> EXCLUDED_IDS = Set.of(
             "superbwarfare:super_star_shooter",
@@ -45,6 +51,7 @@ public final class SbwWeaponSupport {
     );
 
     private static final double MIN_AT_SAFE_DIST_SQ = 7.0D * 7.0D;
+    private static final double AT_VS_LOW_AIR_MAX_DIST_SQ = 95.0D * 95.0D;
     private static final double ALLY_SPLASH_RADIUS = 5.0D;
     private static final Map<Item, Boolean> USABLE_ITEM_CACHE = new ConcurrentHashMap<>();
 
@@ -72,10 +79,37 @@ public final class SbwWeaponSupport {
         }
     }
 
+    public static boolean isTaCzLauncher(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        IGun igun = IGun.getIGunOrNull(stack);
+        if (igun == null) return false;
+        ResourceLocation gunId = igun.getGunId(stack);
+        return gunId != null && ClassLoadouts.inferClass(gunId) == WeaponClass.HEAVY;
+    }
+
+    public static boolean hasTaCzLauncherAmmo(Mob unit, ItemStack stack) {
+        if (!isTaCzLauncher(stack)) return false;
+        if (!UnitCrewAdapter.isOwned(unit)) return true;
+        IGun igun = IGun.getIGunOrNull(stack);
+        if (igun == null) return false;
+        if (igun.getCurrentAmmoCount(stack) > 0 || igun.hasBulletInBarrel(stack)) return true;
+        return com.poseidon.sem_classsystem.entity.UnitAmmoService.hasReserveAmmo(unit, stack);
+    }
+
     public static SbwClass classOf(Item item, @Nullable GunData gun) {
         if (item instanceof IglaItem) return SbwClass.AA;
-        if (item.getClass().getName().startsWith("com.atsuishio.superbwarfare.item.gun.launcher.")) {
+        String clsName = item.getClass().getName();
+        if (clsName.startsWith("com.atsuishio.superbwarfare.item.gun.launcher.")) {
             return SbwClass.AT;
+        }
+        ResourceLocation id = ForgeRegistries.ITEMS.getKey(item);
+        if (id != null) {
+            String p = id.getPath();
+            if (p.contains("igla") || p.contains("stinger") || p.contains("manpad")) return SbwClass.AA;
+            if (p.contains("javelin") || p.contains("rpg") || p.contains("m79") || p.contains("at4")
+                    || p.contains("carl_gustaf") || p.contains("bazooka") || p.contains("panzerfaust")) {
+                return SbwClass.AT;
+            }
         }
         Ammo ammoClass = null;
         boolean itemAmmo = false;
@@ -104,12 +138,11 @@ public final class SbwWeaponSupport {
         Entity root = target.getVehicle() != null ? target.getVehicle() : target;
         if (root instanceof VehicleEntity veh) {
             VehicleType vt = veh.getVehicleType();
-            if (HullClassifier.isHelicopterHull(veh)
+            return HullClassifier.isHelicopterHull(veh)
+                    || HullClassifier.isAirplaneHull(veh)
                     || vt == VehicleType.AIRPLANE
-                    || vt == VehicleType.DRONE) {
-                return true;
-            }
-            return false;
+                    || vt == VehicleType.HELICOPTER
+                    || vt == VehicleType.DRONE;
         }
         if (TanyaFlightEvents.isFlying(target)) {
             return true;
@@ -117,6 +150,13 @@ public final class SbwWeaponSupport {
         return !root.onGround() && root.fallDistance <= 0.5F
                 && root.level().isEmptyBlock(root.blockPosition().below(2))
                 && root.level().isEmptyBlock(root.blockPosition().below(3));
+    }
+
+    public static boolean isVehicleOrArmorTarget(LivingEntity target) {
+        if (target.getVehicle() instanceof VehicleEntity v && !v.isWreck()) {
+            return true;
+        }
+        return VehicleWeapons.isArmoredTarget(target);
     }
 
     public static boolean refusesTarget(Mob unit, LivingEntity target, SbwClass cls) {
@@ -150,78 +190,199 @@ public final class SbwWeaponSupport {
         };
     }
 
-    // Smart swap: if an owned unit carries both a rifle/gun and an SBW Javelin/Igla
-    // in its inventory, draw the launcher for armor/air targets and revert to rifle vs infantry.
-    public static void trySmartSwapForTarget(Mob unit, LivingEntity target) {
-        if (!UnitCrewAdapter.isOwned(unit) || !UnitCrewAdapter.canUseHandheldSbw(unit)) return;
+    public static boolean isHoldingLauncher(Mob unit) {
+        ItemStack held = unit.getMainHandItem();
+        if (isTaCzLauncher(held)) return true;
+        GunData gd = usableGun(held);
+        if (gd == null) return false;
+        SbwClass sc = classOf(held.getItem(), gd);
+        return sc == SbwClass.AT || sc == SbwClass.AA;
+    }
+
+    // Checks mainhand, offhand, and all inventory slots for any loaded AT or AA launcher.
+    public static boolean hasAnyLoadedAntiArmorWeapon(Mob unit, boolean airThreat) {
+        if (matchesLauncher(unit, unit.getMainHandItem(), airThreat, true)) return true;
+        if (matchesLauncher(unit, unit.getOffhandItem(), airThreat, true)) return true;
+        IItemHandler inv = UnitCrewAdapter.getInventory(unit);
+        if (inv == null) return false;
+        int startSlot = inv.getSlots() >= 18 ? 6 : 1;
+        for (int i = startSlot; i < inv.getSlots(); i++) {
+            if (matchesLauncher(unit, inv.getStackInSlot(i), airThreat, true)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchesLauncher(Mob unit, ItemStack stack, boolean airThreat, boolean allowAtFallbackForAir) {
+        if (stack.isEmpty()) return false;
+        GunData gd = usableGun(stack);
+        if (gd != null) {
+            SbwClass sc = classOf(stack.getItem(), gd);
+            if (airThreat) {
+                if (sc == SbwClass.AA && hasAmmo(unit, gd)) return true;
+                if (allowAtFallbackForAir && sc == SbwClass.AT && hasAmmo(unit, gd)) return true;
+            } else if (sc == SbwClass.AT && hasAmmo(unit, gd)) {
+                return true;
+            }
+            return false;
+        }
+        return !airThreat && isTaCzLauncher(stack) && hasTaCzLauncherAmmo(unit, stack);
+    }
+
+    // Universal smart swap for ALL units (PMC, BHQ, RU, US, Terrorist, VDF):
+    // - Enemy air/heli/plane -> draw Igla/AA launcher (or Javelin/AT if low/close).
+    // - Enemy tank/IFV/vehicle -> draw Javelin/RPG/AT launcher (or TaCZ RPG).
+    // - Enemy infantry, no target, or launcher out of ammo -> restore primary rifle/gun.
+    public static void trySmartSwapForTarget(Mob unit, @Nullable LivingEntity target) {
+        if (!UnitCrewAdapter.isCrewCapable(unit) || !UnitCrewAdapter.canUseHandheldSbw(unit)) return;
         IItemHandler inv = UnitCrewAdapter.getInventory(unit);
         if (inv == null) return;
 
-        boolean wantAa = isAirTarget(target);
-        boolean wantAt = !wantAa && VehicleWeapons.isArmoredTarget(target)
+        boolean wantAa = target != null && target.isAlive() && isAirTarget(target);
+        boolean allowAtVsAir = wantAa && unit.distanceToSqr(target) <= AT_VS_LOW_AIR_MAX_DIST_SQ;
+        boolean wantAt = target != null && target.isAlive() && !wantAa
+                && isVehicleOrArmorTarget(target)
                 && unit.distanceToSqr(target) >= MIN_AT_SAFE_DIST_SQ;
 
         ItemStack held = unit.getMainHandItem();
         GunData heldSbw = usableGun(held);
         SbwClass heldCls = heldSbw != null ? classOf(held.getItem(), heldSbw) : null;
+        boolean heldTaCzLauncher = isTaCzLauncher(held);
+        boolean heldAnyLauncher = (heldCls == SbwClass.AT || heldCls == SbwClass.AA || heldTaCzLauncher);
 
+        // Already holding the right weapon with ammo -> keep it
         if (wantAa && heldCls == SbwClass.AA && hasAmmo(unit, heldSbw)) return;
-        if (wantAt && heldCls == SbwClass.AT && hasAmmo(unit, heldSbw)) return;
-        if (!wantAa && !wantAt && (heldCls == null || (heldCls != SbwClass.AT && heldCls != SbwClass.AA))) return;
+        if (wantAt && ((heldCls == SbwClass.AT && hasAmmo(unit, heldSbw))
+                || (heldTaCzLauncher && hasTaCzLauncherAmmo(unit, held)))) {
+            return;
+        }
+        if (!wantAa && !wantAt && !heldAnyLauncher) return;
 
-        int desiredSlot = -1;
-        // Skip slot 0 (mainhand), slot 1 (offhand), and slots 2..5 (armor) on 18-slot PMC inventories.
         int startSlot = inv.getSlots() >= 18 ? 6 : 1;
-        for (int i = startSlot; i < inv.getSlots(); i++) {
-            ItemStack s = inv.getStackInSlot(i);
-            if (s.isEmpty()) continue;
-            GunData gd = usableGun(s);
-            if (gd != null) {
-                SbwClass sc = classOf(s.getItem(), gd);
-                if (wantAa && sc == SbwClass.AA && hasAmmo(unit, gd)) {
-                    desiredSlot = i;
-                    break;
-                }
-                if (wantAt && sc == SbwClass.AT && hasAmmo(unit, gd)) {
-                    desiredSlot = i;
-                    break;
-                }
-                if (!wantAa && !wantAt && sc != SbwClass.AT && sc != SbwClass.AA && hasAmmo(unit, gd)) {
-                    desiredSlot = i;
-                    break;
-                }
-            } else if (!wantAa && !wantAt && IGun.getIGunOrNull(s) != null) {
-                desiredSlot = i;
-                break;
+        int desiredSlot = -1;
+
+        if (wantAa || wantAt) {
+            // Priority 1: Exact SBW AA (for air) or SBW AT (for armor)
+            desiredSlot = findSlotMatching(unit, inv, startSlot, wantAa, false, false);
+            // Priority 2: Fallback AT vs close/low helicopter, or TaCZ RPG vs ground armor
+            if (desiredSlot < 0 && wantAa && allowAtVsAir) {
+                if (heldCls == SbwClass.AT && hasAmmo(unit, heldSbw)) return;
+                desiredSlot = findSlotMatching(unit, inv, startSlot, false, false, false);
             }
+            if (desiredSlot < 0 && wantAt) {
+                desiredSlot = findSlotMatching(unit, inv, startSlot, false, true, false);
+            }
+            // If we want AA/AT but don't have one (or current launcher ran dry), fall back to primary rifle
+            if (desiredSlot < 0 && heldAnyLauncher) {
+                desiredSlot = findPrimaryReturnSlot(unit, inv, startSlot);
+            }
+        } else {
+            // Target gone or ordinary infantry: swap launcher back to primary gun
+            desiredSlot = findPrimaryReturnSlot(unit, inv, startSlot);
         }
 
-        if (desiredSlot >= startSlot) {
-            if (inv instanceof IItemHandlerModifiable mod) {
-                ItemStack picked = mod.getStackInSlot(desiredSlot).copy();
-                ItemStack prev = mod.getStackInSlot(0).copy();
-                mod.setStackInSlot(0, picked);
-                mod.setStackInSlot(desiredSlot, prev);
-                unit.setItemInHand(InteractionHand.MAIN_HAND, mod.getStackInSlot(0));
-            } else {
-                ItemStack picked = inv.extractItem(desiredSlot, 1, false);
-                if (!picked.isEmpty()) {
-                    ItemStack prev = inv.extractItem(0, 1, false);
-                    ItemStack rem0 = inv.insertItem(0, picked, false);
-                    if (!rem0.isEmpty()) {
-                        inv.insertItem(desiredSlot, rem0, false);
-                        if (!prev.isEmpty()) inv.insertItem(0, prev, false);
-                        return;
-                    }
-                    if (!prev.isEmpty()) {
-                        ItemStack remPrev = inv.insertItem(desiredSlot, prev, false);
-                        if (!remPrev.isEmpty()) {
-                            unit.spawnAtLocation(remPrev);
-                        }
-                    }
-                    unit.setItemInHand(InteractionHand.MAIN_HAND, inv.getStackInSlot(0));
+        if (desiredSlot >= 1 && desiredSlot < inv.getSlots()) {
+            boolean drawingLauncher = (wantAa || wantAt)
+                    && matchesLauncher(unit, inv.getStackInSlot(desiredSlot), wantAa, allowAtVsAir);
+            if (swapSlots(unit, inv, desiredSlot)) {
+                CompoundTag data = UnitCrewAdapter.data(unit);
+                if (drawingLauncher && !heldAnyLauncher) {
+                    data.putInt(NBT_PRIMARY_SLOT, desiredSlot);
+                } else if (!drawingLauncher) {
+                    data.remove(NBT_PRIMARY_SLOT);
                 }
             }
         }
+    }
+
+    private static int findSlotMatching(Mob unit, IItemHandler inv, int startSlot,
+                                        boolean wantAa, boolean wantTaCzRpg, boolean includeOffhand) {
+        // Also check offhand slot 1 if it holds a launcher
+        if (inv.getSlots() > 1 && isCandidate(unit, inv.getStackInSlot(1), wantAa, wantTaCzRpg)) {
+            return 1;
+        }
+        for (int i = startSlot; i < inv.getSlots(); i++) {
+            if (isCandidate(unit, inv.getStackInSlot(i), wantAa, wantTaCzRpg)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isCandidate(Mob unit, ItemStack s, boolean wantAa, boolean wantTaCzRpg) {
+        if (s.isEmpty()) return false;
+        if (wantTaCzRpg) {
+            return isTaCzLauncher(s) && hasTaCzLauncherAmmo(unit, s);
+        }
+        GunData gd = usableGun(s);
+        if (gd == null) return false;
+        SbwClass sc = classOf(s.getItem(), gd);
+        return wantAa ? (sc == SbwClass.AA && hasAmmo(unit, gd))
+                : (sc == SbwClass.AT && hasAmmo(unit, gd));
+    }
+
+    private static int findPrimaryReturnSlot(Mob unit, IItemHandler inv, int startSlot) {
+        CompoundTag data = UnitCrewAdapter.data(unit);
+        if (data.contains(NBT_PRIMARY_SLOT)) {
+            int remembered = data.getInt(NBT_PRIMARY_SLOT);
+            if (remembered >= 1 && remembered < inv.getSlots()
+                    && isNonLauncherPrimary(unit, inv.getStackInSlot(remembered))) {
+                return remembered;
+            }
+        }
+        for (int i = startSlot; i < inv.getSlots(); i++) {
+            if (isNonLauncherPrimary(unit, inv.getStackInSlot(i))) {
+                return i;
+            }
+        }
+        if (inv.getSlots() > 1 && isNonLauncherPrimary(unit, inv.getStackInSlot(1))) {
+            return 1;
+        }
+        return -1;
+    }
+
+    private static boolean isNonLauncherPrimary(Mob unit, ItemStack s) {
+        if (s.isEmpty()) return false;
+        if (IGun.getIGunOrNull(s) != null && !isTaCzLauncher(s)) {
+            return true;
+        }
+        GunData gd = usableGun(s);
+        if (gd != null) {
+            SbwClass sc = classOf(s.getItem(), gd);
+            return sc != SbwClass.AT && sc != SbwClass.AA && hasAmmo(unit, gd);
+        }
+        return false;
+    }
+
+    private static boolean swapSlots(Mob unit, IItemHandler inv, int desiredSlot) {
+        if (inv instanceof IItemHandlerModifiable mod) {
+            ItemStack picked = mod.getStackInSlot(desiredSlot).copy();
+            ItemStack prev = mod.getStackInSlot(0).copy();
+            mod.setStackInSlot(0, picked);
+            mod.setStackInSlot(desiredSlot, prev);
+            unit.setItemInHand(InteractionHand.MAIN_HAND, mod.getStackInSlot(0));
+            if (desiredSlot == 1) {
+                unit.setItemInHand(InteractionHand.OFF_HAND, mod.getStackInSlot(1));
+            }
+            return true;
+        }
+        ItemStack picked = inv.extractItem(desiredSlot, 1, false);
+        if (picked.isEmpty()) return false;
+        ItemStack prev = inv.extractItem(0, 1, false);
+        ItemStack rem0 = inv.insertItem(0, picked, false);
+        if (!rem0.isEmpty()) {
+            inv.insertItem(desiredSlot, rem0, false);
+            if (!prev.isEmpty()) inv.insertItem(0, prev, false);
+            return false;
+        }
+        if (!prev.isEmpty()) {
+            ItemStack remPrev = inv.insertItem(desiredSlot, prev, false);
+            if (!remPrev.isEmpty()) {
+                unit.spawnAtLocation(remPrev);
+            }
+        }
+        unit.setItemInHand(InteractionHand.MAIN_HAND, inv.getStackInSlot(0));
+        return true;
     }
 }

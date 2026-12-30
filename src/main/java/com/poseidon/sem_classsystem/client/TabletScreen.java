@@ -93,6 +93,13 @@ public class TabletScreen extends Screen {
     private FilterMode filterMode = FilterMode.ALL;
     private String searchQuery = "";
     private boolean searchFocused = false;
+    private String squadFilterId = "";
+    private String brigadeFilterId = "";
+    private boolean squadOrgMode = false;
+    private String orgNameInput = "";
+    private boolean orgInputFocused = false;
+    private int[] orgInputRect = null;
+    private int orgScroll = 0, maxOrgScroll = 0, orgTop = 0, orgH = 0;
 
     // Focused entity for right-hand telemetry inspector & designated hostile on radar
     private int focusedUnitId = -1;
@@ -107,7 +114,8 @@ public class TabletScreen extends Screen {
     private int poolMode = 0; // 0 = Spawn Pools, 1 = Role Lists
     private String selectedPoolKey = "RU_GROUND";
     private String selectedRoleKey = "TANK";
-    private boolean poolFilterMatch = true;
+    private boolean poolFilterMatch = false;
+    private String catalogRoleFilter = "ALL";
     private String poolQuery = "";
     private int poolLeftScroll = 0, poolRightScroll = 0;
     private int poolLeftTop = 0, poolLeftH = 0, maxPoolLeftScroll = 0;
@@ -274,12 +282,14 @@ public class TabletScreen extends Screen {
             renderUnitTooltip(g, this.hoveredUnit, mouseX, mouseY);
         } else if (this.hoveredCatalog != null) {
             String ov = UnitMarkerStore.worldRoleOverrideOf(this.hoveredCatalog.id());
+            String effRole = ov != null ? ov : this.hoveredCatalog.autoRole();
+            String packName = packDisplayName(this.hoveredCatalog.id());
             List<Component> tip = List.of(
                     Component.literal(this.hoveredCatalog.name()).withStyle(net.minecraft.ChatFormatting.GOLD),
-                    Component.literal(this.hoveredCatalog.id()).withStyle(net.minecraft.ChatFormatting.GRAY),
-                    Component.literal("Category: " + this.hoveredCatalog.category()
-                            + "  •  Role: " + (ov != null ? ov + " (Override)" : this.hoveredCatalog.autoRole()))
-                            .withStyle(ov != null ? net.minecraft.ChatFormatting.AQUA : net.minecraft.ChatFormatting.GREEN));
+                    Component.literal("Role: " + readableRoleName(effRole) + (ov != null ? " (Override)" : ""))
+                            .withStyle(ov != null ? net.minecraft.ChatFormatting.AQUA : net.minecraft.ChatFormatting.GREEN),
+                    Component.literal("Pack: " + packName + "  •  ID: " + this.hoveredCatalog.id())
+                            .withStyle(net.minecraft.ChatFormatting.GRAY));
             g.renderTooltip(this.font, tip, Optional.empty(), mouseX, mouseY);
         } else if (this.hoveredDepot != null) {
             VehicleMarker occ = depotOccupant(this.hoveredDepot, currentDim());
@@ -571,6 +581,9 @@ public class TabletScreen extends Screen {
         }
         ly += 17;
 
+        // 1a. Brigade & Squad Hierarchy Filter Strip
+        ly = renderSquadHierarchyBar(g, mouseX, mouseY, lx, ly, lw);
+
         // 1b. Needs Summary Bar (only shown when [needs].enabled telemetry is active)
         ly = renderNeedsSummaryBar(g, mouseX, mouseY, lx, ly, lw);
 
@@ -630,6 +643,8 @@ public class TabletScreen extends Screen {
                 g.fill(lx, ry, lx + lw - 4, ry + ROW_H - 1, rowBg);
                 if (sel || focused) {
                     g.fill(lx, ry, lx + 2, ry + ROW_H - 1, focused ? COL_CYAN : COL_ACCENT_HI);
+                } else if (m.squadColor() != 0) {
+                    g.fill(lx, ry, lx + 2, ry + ROW_H - 1, 0xFF000000 | m.squadColor());
                 }
 
                 // Checkbox
@@ -639,9 +654,10 @@ public class TabletScreen extends Screen {
                     g.fill(colCheck + 2, ry + 6, colCheck + 6, ry + 10, COL_ACCENT_HI);
                 }
 
-                // Mage / Urgent-Needs prefix + Callsign
+                // Leader star + Mage / Urgent-Needs prefix + Callsign
                 ClientTanyaState.Entry ts = ClientTanyaState.get(m.entityId());
-                String prefix = (ts != null && ts.flying) ? "[AIR] " : "";
+                String prefix = m.squadLeader() ? "\u2605 " : "";
+                if (ts != null && ts.flying) prefix += "[AIR] ";
                 if (m.hunger() >= 0 && compact) {
                     if (m.hunger() <= 0) prefix += "[STRV] ";
                     else if (m.morale() < 30) prefix += "[SHK] ";
@@ -649,8 +665,9 @@ public class TabletScreen extends Screen {
                 String name = prefix
                         + (m.rankTitle().isEmpty() ? "" : m.rankTitle() + " ")
                         + (m.name().isEmpty() ? "Unit #" + m.entityId() : m.name());
+                int nameCol = sel ? COL_ACCENT_HI : (m.squadLeader() ? 0xFFFACC15 : COL_TEXT);
                 g.drawString(this.font, this.font.plainSubstrByWidth(name, wName - 2),
-                        colName, ry + 4, sel ? COL_ACCENT_HI : COL_TEXT, false);
+                        colName, ry + 4, nameCol, false);
 
                 renderClassBadge(g, m, colClass, ry + 3, wClass - 2);
                 renderHp(g, m, colHp, ry + 4, wHp - 2);
@@ -676,18 +693,249 @@ public class TabletScreen extends Screen {
         }
         renderScrollbar(g, lx + lw - 4, this.listTop, this.listH, contentPx, rScroll);
 
-        // 4. Right-hand Unit Telemetry & Action Inspector
+        // 4. Right-hand Unit Telemetry OR Brigade/Squad Org Manager
         if (showDetail) {
-            renderSquadInspector(g, mouseX, mouseY, lx + lw + 6, this.contentY, detailW, this.contentH - bottomBarH - 3, units);
+            if (this.squadOrgMode) {
+                renderSquadOrgPanel(g, mouseX, mouseY, lx + lw + 6, this.contentY, detailW, this.contentH - bottomBarH - 3);
+            } else {
+                renderSquadInspector(g, mouseX, mouseY, lx + lw + 6, this.contentY, detailW, this.contentH - bottomBarH - 3, units);
+            }
         }
 
         // 5. Bottom Sticky Order Bar
         renderOrderBar(g, mouseX, mouseY, units);
     }
 
+    private int renderSquadHierarchyBar(GuiGraphics g, int mouseX, int mouseY, int x, int y, int w) {
+        int curX = x;
+        int endX = x + w;
+        int orgW = this.font.width("ORG") + 8;
+        drawActionBtn(g, mouseX, mouseY, curX, y, orgW, 13, "ORG",
+                this.squadOrgMode ? 0xFF065F46 : 0xFF1A263C,
+                this.squadOrgMode ? 0xFF3BF59C : COL_CYAN, () -> {
+                    this.squadOrgMode = !this.squadOrgMode;
+                    this.orgInputFocused = false;
+                });
+        curX += orgW + 3;
+
+        boolean anyFilter = !this.brigadeFilterId.isEmpty() || !this.squadFilterId.isEmpty();
+        int allW = this.font.width("ALL") + 6;
+        drawActionBtn(g, mouseX, mouseY, curX, y, allW, 13, "ALL",
+                !anyFilter ? 0xFF1D4ED8 : COL_PANEL, !anyFilter ? 0xFFFFFFFF : COL_SUB, () -> {
+                    this.brigadeFilterId = "";
+                    this.squadFilterId = "";
+                    this.scroll = 0;
+                });
+        curX += allW + 3;
+
+        for (var b : UnitMarkerStore.brigades()) {
+            String label = "\u2605" + b.name();
+            int bw = Math.min(78, this.font.width(label) + 8);
+            if (curX + bw > endX - 36) break;
+            boolean act = b.id().equals(this.brigadeFilterId);
+            int accent = 0xFF000000 | (b.colorRgb() != 0 ? b.colorRgb() : 0x3BF59C);
+            drawActionBtn(g, mouseX, mouseY, curX, y, bw, 13,
+                    this.font.plainSubstrByWidth(label, bw - 4),
+                    act ? 0xFF1E3A5F : COL_PANEL_ALT, act ? 0xFFFFFFFF : accent, () -> {
+                        if (b.id().equals(this.brigadeFilterId)) {
+                            this.brigadeFilterId = "";
+                        } else {
+                            this.brigadeFilterId = b.id();
+                            this.squadFilterId = "";
+                        }
+                        this.scroll = 0;
+                    });
+            g.fill(curX, y, curX + 2, y + 13, accent);
+            curX += bw + 2;
+        }
+
+        for (var s : UnitMarkerStore.squads()) {
+            int sw = Math.min(62, this.font.width(s.name()) + 8);
+            if (curX + sw > endX - 36) break;
+            boolean act = s.id().equals(this.squadFilterId);
+            int accent = 0xFF000000 | (s.colorRgb() != 0 ? s.colorRgb() : 0x38BDF8);
+            drawActionBtn(g, mouseX, mouseY, curX, y, sw, 13,
+                    this.font.plainSubstrByWidth(s.name(), sw - 4),
+                    act ? 0xFF164E63 : COL_PANEL, act ? 0xFFFFFFFF : accent, () -> {
+                        if (s.id().equals(this.squadFilterId)) {
+                            this.squadFilterId = "";
+                        } else {
+                            this.squadFilterId = s.id();
+                            this.brigadeFilterId = "";
+                        }
+                        this.scroll = 0;
+                    });
+            g.fill(curX, y, curX + 2, y + 13, accent);
+            curX += sw + 2;
+        }
+
+        if (anyFilter) {
+            int selW = 32;
+            drawActionBtn(g, mouseX, mouseY, endX - selW, y, selW, 13, "SEL", 0xFF164E63, COL_ACCENT_HI, () -> {
+                int n = !this.squadFilterId.isEmpty()
+                        ? UnitMarkerStore.selectSquad(this.squadFilterId, false)
+                        : UnitMarkerStore.selectBrigade(this.brigadeFilterId, false);
+                showFeedback("Selected " + n + " unit(s)", COL_ACCENT_HI);
+            });
+        }
+        return y + 16;
+    }
+
+    private void renderSquadOrgPanel(GuiGraphics g, int mouseX, int mouseY, int x, int y, int w, int h) {
+        drawPanelFrame(g, x, y, w, h, "BRIGADE & SQUAD ORG");
+        this.orgInputRect = null;
+        int px = x + 6;
+        int pw = w - 12;
+        int py = y + 17;
+
+        drawActionBtn(g, mouseX, mouseY, x + w - 58, y + 2, 54, 11, "TELEMETRY", 0xFF1A2D4A, COL_CYAN,
+                () -> { this.squadOrgMode = false; this.orgInputFocused = false; });
+
+        boolean inHov = mouseX >= px && mouseX < px + pw && mouseY >= py && mouseY < py + 14;
+        g.fill(px, py, px + pw, py + 14, COL_PANEL_DARK);
+        g.fill(px, py + 13, px + pw, py + 14,
+                this.orgInputFocused ? COL_ACCENT_HI : (inHov ? COL_ACCENT : COL_BORDER));
+        String disp = this.orgNameInput.isEmpty()
+                ? (this.orgInputFocused ? "|" : "Name (blank = auto)...")
+                : this.font.plainSubstrByWidth(this.orgNameInput, pw - 8) + (this.orgInputFocused ? "|" : "");
+        g.drawString(this.font, disp, px + 3, py + 3,
+                this.orgNameInput.isEmpty() && !this.orgInputFocused ? COL_MUTED : COL_TEXT, false);
+        this.orgInputRect = new int[]{px, py, pw, 14};
+        py += 17;
+
+        int halfW = (pw - 4) / 2;
+        int[] selIds = UnitMarkerStore.selectedUnitIds().stream().mapToInt(Integer::intValue).toArray();
+        drawActionBtn(g, mouseX, mouseY, px, py, halfW, 14, "+ BRIGADE", 0xFF1E3A5F, COL_ACCENT_HI, () -> {
+            SemcsNetwork.CHANNEL.sendToServer(new com.poseidon.sem_classsystem.network.PacketSquadAction(
+                    com.poseidon.sem_classsystem.network.PacketSquadAction.Action.CREATE_BRIGADE,
+                    this.orgNameInput, "", 0, new int[0]));
+            this.orgNameInput = "";
+            this.orgInputFocused = false;
+            UiSounds.confirm();
+        });
+        drawActionBtn(g, mouseX, mouseY, px + halfW + 4, py, halfW, 14,
+                selIds.length > 0 ? "+ SQUAD (" + selIds.length + ")" : "+ SQUAD",
+                0xFF065F46, 0xFF3BF59C, () -> {
+                    SemcsNetwork.CHANNEL.sendToServer(new com.poseidon.sem_classsystem.network.PacketSquadAction(
+                            com.poseidon.sem_classsystem.network.PacketSquadAction.Action.CREATE_SQUAD,
+                            this.orgNameInput, this.brigadeFilterId, 0, selIds));
+                    this.orgNameInput = "";
+                    this.orgInputFocused = false;
+                    UiSounds.confirm();
+                });
+        py += 18;
+
+        this.orgTop = py;
+        this.orgH = Math.max(20, y + h - py - 22);
+        var brigs = UnitMarkerStore.brigades();
+        var sqs = UnitMarkerStore.squads();
+        int rowH = 16;
+        int totalPx = 12 + Math.max(1, brigs.size()) * rowH + 14 + Math.max(1, sqs.size()) * rowH;
+        this.maxOrgScroll = Math.max(0, totalPx - this.orgH);
+        this.orgScroll = Mth.clamp(this.orgScroll, 0, this.maxOrgScroll);
+
+        g.fill(px, this.orgTop, px + pw, this.orgTop + this.orgH, COL_PANEL_DARK);
+        g.enableScissor(px, this.orgTop, px + pw - 4, this.orgTop + this.orgH);
+        int cy = this.orgTop - this.orgScroll;
+
+        g.drawString(this.font, "BRIGADES (" + brigs.size() + ")", px + 2, cy + 2, COL_ACCENT, false);
+        cy += 12;
+        if (brigs.isEmpty()) {
+            g.drawString(this.font, "None yet - click + BRIGADE", px + 4, cy + 3, COL_MUTED, false);
+            cy += rowH;
+        } else {
+            for (var b : brigs) {
+                if (cy + rowH > this.orgTop && cy < this.orgTop + this.orgH) {
+                    int col = 0xFF000000 | (b.colorRgb() != 0 ? b.colorRgb() : 0x3BF59C);
+                    g.fill(px + 1, cy, px + pw - 5, cy + rowH - 1, COL_PANEL_ALT);
+                    g.fill(px + 2, cy + 2, px + 10, cy + rowH - 3, col);
+                    addClick(px + 2, cy + 2, 8, rowH - 5, () -> SemcsNetwork.CHANNEL.sendToServer(
+                            new com.poseidon.sem_classsystem.network.PacketSquadAction(
+                                    com.poseidon.sem_classsystem.network.PacketSquadAction.Action.CYCLE_BRIGADE_COLOR,
+                                    b.id(), "", 0, new int[0])));
+                    int rx = px + pw - 6;
+                    drawActionBtn(g, mouseX, mouseY, rx - 13, cy + 1, 13, 13, "X", 0xFF4C1D24, COL_BAD, () ->
+                            SemcsNetwork.CHANNEL.sendToServer(new com.poseidon.sem_classsystem.network.PacketSquadAction(
+                                    com.poseidon.sem_classsystem.network.PacketSquadAction.Action.DELETE_BRIGADE,
+                                    b.id(), "", 0, new int[0])));
+                    drawActionBtn(g, mouseX, mouseY, rx - 37, cy + 1, 22, 13, "SEL", 0xFF164E63, COL_CYAN, () -> {
+                        int n = UnitMarkerStore.selectBrigade(b.id(), false);
+                        showFeedback("Selected " + b.name() + " (" + n + ")", COL_CYAN);
+                    });
+                    String label = this.font.plainSubstrByWidth(b.name(), Math.max(24, pw - 54));
+                    g.drawString(this.font, label, px + 13, cy + 4, COL_TEXT, false);
+                }
+                cy += rowH;
+            }
+        }
+
+        cy += 2;
+        g.drawString(this.font, "SQUADS (" + sqs.size() + ")", px + 2, cy + 2, COL_CYAN, false);
+        cy += 12;
+        if (sqs.isEmpty()) {
+            g.drawString(this.font, "Select units -> click + SQUAD", px + 4, cy + 3, COL_MUTED, false);
+            cy += rowH;
+        } else {
+            for (var s : sqs) {
+                if (cy + rowH > this.orgTop && cy < this.orgTop + this.orgH) {
+                    int col = 0xFF000000 | (s.colorRgb() != 0 ? s.colorRgb() : 0x38BDF8);
+                    g.fill(px + 1, cy, px + pw - 5, cy + rowH - 1, COL_PANEL);
+                    g.fill(px + 2, cy + 2, px + 10, cy + rowH - 3, col);
+                    addClick(px + 2, cy + 2, 8, rowH - 5, () -> SemcsNetwork.CHANNEL.sendToServer(
+                            new com.poseidon.sem_classsystem.network.PacketSquadAction(
+                                    com.poseidon.sem_classsystem.network.PacketSquadAction.Action.CYCLE_SQUAD_COLOR,
+                                    s.id(), "", 0, new int[0])));
+                    int rx = px + pw - 6;
+                    drawActionBtn(g, mouseX, mouseY, rx - 13, cy + 1, 13, 13, "X", 0xFF4C1D24, COL_BAD, () ->
+                            SemcsNetwork.CHANNEL.sendToServer(new com.poseidon.sem_classsystem.network.PacketSquadAction(
+                                    com.poseidon.sem_classsystem.network.PacketSquadAction.Action.DELETE_SQUAD,
+                                    s.id(), "", 0, new int[0])));
+                    drawActionBtn(g, mouseX, mouseY, rx - 35, cy + 1, 20, 13, "SEL", 0xFF164E63, COL_CYAN, () -> {
+                        int n = UnitMarkerStore.selectSquad(s.id(), false);
+                        showFeedback("Selected [" + s.name() + "] (" + n + ")", COL_CYAN);
+                    });
+                    drawActionBtn(g, mouseX, mouseY, rx - 59, cy + 1, 22, 13, "ADD", 0xFF14532D, COL_OK, () -> {
+                        int[] curSel = UnitMarkerStore.selectedUnitIds().stream().mapToInt(Integer::intValue).toArray();
+                        if (curSel.length == 0) {
+                            showFeedback("Select unit(s) first", COL_WARN);
+                            return;
+                        }
+                        SemcsNetwork.CHANNEL.sendToServer(new com.poseidon.sem_classsystem.network.PacketSquadAction(
+                                com.poseidon.sem_classsystem.network.PacketSquadAction.Action.ASSIGN_UNITS_TO_SQUAD,
+                                s.id(), "", 0, curSel));
+                        UiSounds.confirm();
+                    });
+                    drawActionBtn(g, mouseX, mouseY, rx - 85, cy + 1, 24, 13, "BRG", 0xFF2E2A4A, COL_ACCENT_HI, () ->
+                            SemcsNetwork.CHANNEL.sendToServer(new com.poseidon.sem_classsystem.network.PacketSquadAction(
+                                    com.poseidon.sem_classsystem.network.PacketSquadAction.Action.CYCLE_SQUAD_BRIGADE,
+                                    s.id(), "", 0, new int[0])));
+                    String brgShort = s.brigadeId().isEmpty() ? "" : " [" + s.brigadeId().substring(0, Math.min(3, s.brigadeId().length())) + "]";
+                    String sLabel = this.font.plainSubstrByWidth(s.name() + brgShort, Math.max(20, pw - 102));
+                    g.drawString(this.font, sLabel, px + 13, cy + 4, COL_TEXT, false);
+                }
+                cy += rowH;
+            }
+        }
+        g.disableScissor();
+        renderScrollbar(g, px + pw - 3, this.orgTop, this.orgH, totalPx, this.orgScroll);
+
+        int by = y + h - 18;
+        drawActionBtn(g, mouseX, mouseY, px, by, pw, 14,
+                selIds.length > 0 ? "REMOVE SELECTED FROM SQUAD (" + selIds.length + ")" : "SELECT UNITS TO ASSIGN / REMOVE",
+                0xFF2D1E28, COL_WARN, () -> {
+                    if (selIds.length == 0) return;
+                    SemcsNetwork.CHANNEL.sendToServer(new com.poseidon.sem_classsystem.network.PacketSquadAction(
+                            com.poseidon.sem_classsystem.network.PacketSquadAction.Action.ASSIGN_UNITS_TO_SQUAD,
+                            "", "", 0, selIds));
+                    UiSounds.confirm();
+                });
+    }
+
     private void renderSquadInspector(GuiGraphics g, int mouseX, int mouseY,
                                       int x, int y, int w, int h, List<UnitMarker> visible) {
         drawPanelFrame(g, x, y, w, h, "UNIT TELEMETRY");
+        drawActionBtn(g, mouseX, mouseY, x + w - 42, y + 2, 38, 11, "ORG", 0xFF1A2D4A, COL_CYAN,
+                () -> { this.squadOrgMode = true; this.orgInputFocused = false; });
         int px = x + 6;
         int pw = w - 12;
         int py = y + 17;
@@ -700,15 +948,37 @@ public class TabletScreen extends Screen {
 
         int classAccent = classColor(target);
         g.fill(px, py, px + 3, py + 22, classAccent);
-        String full = (target.rankTitle().isEmpty() ? "" : target.rankTitle() + " ")
+        String full = (target.squadLeader() ? "\u2605 " : "")
+                + (target.rankTitle().isEmpty() ? "" : target.rankTitle() + " ")
                 + (target.name().isEmpty() ? "Unit #" + target.entityId() : target.name());
-        g.drawString(this.font, this.font.plainSubstrByWidth(full, pw - 8), px + 6, py + 1, COL_ACCENT_HI, false);
+        g.drawString(this.font, this.font.plainSubstrByWidth(full, pw - 8), px + 6, py + 1,
+                target.squadLeader() ? 0xFFFACC15 : COL_ACCENT_HI, false);
+        String sqTag = target.squad().isEmpty() ? ""
+                : ("  [" + (target.brigade().isEmpty() ? "" : target.brigade() + "/") + target.squad() + "]");
         String sub = classLabel(target)
-                + (target.squad().isEmpty() ? "" : "  [" + target.squad() + "]")
+                + sqTag
                 + (target.sbwBadge().isEmpty() ? "" : "  [" + target.sbwBadge() + "]")
                 + "  •  " + statusLabel(target);
         g.drawString(this.font, this.font.plainSubstrByWidth(sub, pw - 8), px + 6, py + 12, COL_SUB, false);
-        py += 26;
+        py += 25;
+
+        if (!target.squad().isEmpty()) {
+            int half = (pw - 4) / 2;
+            drawActionBtn(g, mouseX, mouseY, px, py, half, 13,
+                    target.squadLeader() ? "\u2605 LEADER" : "MAKE LEADER",
+                    target.squadLeader() ? 0xFF523E10 : 0xFF1F2B3D,
+                    target.squadLeader() ? 0xFFFACC15 : COL_ACCENT_HI, () -> {
+                        SemcsNetwork.CHANNEL.sendToServer(new com.poseidon.sem_classsystem.network.PacketSquadAction(
+                                com.poseidon.sem_classsystem.network.PacketSquadAction.Action.PROMOTE_LEADER,
+                                target.squad(), "", 0, new int[]{target.entityId()}));
+                        UiSounds.confirm();
+                    });
+            drawActionBtn(g, mouseX, mouseY, px + half + 4, py, half, 13, "SEL SQUAD", 0xFF164E63, COL_CYAN, () -> {
+                int n = UnitMarkerStore.selectSquad(target.squad(), false);
+                showFeedback("Selected [" + target.squad() + "] (" + n + ")", COL_CYAN);
+            });
+            py += 16;
+        }
 
         // Distance & bearing
         Minecraft mc = Minecraft.getInstance();
@@ -1939,8 +2209,29 @@ public class TabletScreen extends Screen {
                     this.poolRightScroll = 0;
                 });
 
+        // Quick Role Filter chips so players can browse SBW / UR / FCP / DragonRise vehicles by tactical role
+        int chipY = ryTop + 16;
+        String[][] roleChips = {
+                {"ALL", "ALL"}, {"TANK", "TNK"}, {"IFV_APC", "IFV"}, {"SPAA", "AA"},
+                {"ARTILLERY", "ARTY"}, {"HELI", "HELI"}, {"PLANE", "AIR"}, {"SHIP", "NAV"}
+        };
+        int chipGap = 2;
+        int chipW = Math.max(20, (rw - chipGap * (roleChips.length - 1)) / roleChips.length);
+        for (int c = 0; c < roleChips.length; c++) {
+            String rKey = roleChips[c][0];
+            String rLbl = roleChips[c][1];
+            int cx = rx + c * (chipW + chipGap);
+            boolean active = rKey.equals(this.catalogRoleFilter);
+            drawActionBtn(g, mouseX, mouseY, cx, chipY, chipW, 12, rLbl,
+                    active ? 0xFF1A3A48 : COL_PANEL_ALT,
+                    active ? COL_CYAN : COL_SUB, () -> {
+                        this.catalogRoleFilter = rKey;
+                        this.poolRightScroll = 0;
+                    });
+        }
+
         List<VehicleCatalogEntry> filtered = filteredCatalog();
-        this.poolRightTop = ryTop + 17;
+        this.poolRightTop = chipY + 15;
         this.poolRightH = bodyY + bodyH - 6 - this.poolRightTop;
         int rightContentH = filtered.size() * 15;
         this.maxPoolRightScroll = Math.max(0, rightContentH - this.poolRightH);
@@ -1965,10 +2256,14 @@ public class TabletScreen extends Screen {
                     String effRole = ovRole != null ? ovRole : item.autoRole();
                     String shortRole = shortRoleCode(effRole);
                     int roleCol = ovRole != null ? COL_CYAN : ("SPAA".equals(effRole) ? 0xFF3BF59C
-                            : ("ARTILLERY".equals(effRole) ? COL_WARN : COL_ACCENT_DIM));
+                            : ("ARTILLERY".equals(effRole) ? COL_WARN
+                            : (effRole.startsWith("PLANE") ? 0xFF60A5FA
+                            : (effRole.endsWith("HELI") ? 0xFF38BDF8 : COL_ACCENT_DIM))));
                     g.drawString(this.font, "[" + shortRole + "]", rx + 3, cy + 3, roleCol, false);
+                    String packTag = shortPackTag(item.id());
                     int nameX = rx + 40;
-                    g.drawString(this.font, this.font.plainSubstrByWidth(item.name(), Math.max(30, rw - 74)),
+                    String displayLabel = packTag.isEmpty() ? item.name() : (packTag + " " + item.name());
+                    g.drawString(this.font, this.font.plainSubstrByWidth(displayLabel, Math.max(30, rw - 74)),
                             nameX, cy + 3, COL_TEXT, false);
                     boolean alreadyIn = activeIds.contains(item.id());
                     if (canEdit) {
@@ -2013,10 +2308,23 @@ public class TabletScreen extends Screen {
                             && !"GROUND".equals(e.category()) && !"EMPL".equals(e.category())) continue;
                 }
             }
+            if (!"ALL".equals(this.catalogRoleFilter)) {
+                String ov = UnitMarkerStore.worldRoleOverrideOf(e.id());
+                String eff = ov != null ? ov : e.autoRole();
+                boolean roleMatch = switch (this.catalogRoleFilter) {
+                    case "HELI" -> "HELI".equals(e.category()) || eff.endsWith("_HELI");
+                    case "PLANE" -> "PLANE".equals(e.category()) || eff.startsWith("PLANE_");
+                    case "SHIP" -> "SHIP".equals(e.category()) || "SHIP".equals(eff);
+                    default -> this.catalogRoleFilter.equals(eff);
+                };
+                if (!roleMatch) continue;
+            }
             if (!q.isEmpty()) {
                 if (!e.id().toLowerCase(Locale.ROOT).contains(q)
                         && !e.name().toLowerCase(Locale.ROOT).contains(q)
-                        && !e.autoRole().toLowerCase(Locale.ROOT).contains(q)) {
+                        && !e.autoRole().toLowerCase(Locale.ROOT).contains(q)
+                        && !readableRoleName(e.autoRole()).toLowerCase(Locale.ROOT).contains(q)
+                        && !packDisplayName(e.id()).toLowerCase(Locale.ROOT).contains(q)) {
                     continue;
                 }
             }
@@ -2030,6 +2338,44 @@ public class TabletScreen extends Screen {
             if (e.id().equals(entityId)) return e.name() + " (" + entityId + ")";
         }
         return entityId;
+    }
+
+    private static String shortPackTag(String id) {
+        if (id.startsWith("superbwarfare:")) return "(SBW)";
+        if (id.startsWith("ultimaratio:")) return "(UR)";
+        if (id.startsWith("fcp:")) return "(FCP)";
+        if (id.startsWith("dragonrise_reforge:")) return "(DR)";
+        return "";
+    }
+
+    private static String packDisplayName(String id) {
+        if (id.startsWith("superbwarfare:")) return "Superb Warfare";
+        if (id.startsWith("ultimaratio:")) return "Ultima Ratio";
+        if (id.startsWith("fcp:")) return "Frontline Combat Pack";
+        if (id.startsWith("dragonrise_reforge:")) return "DragonRise: Reforge";
+        int idx = id.indexOf(':');
+        return idx > 0 ? id.substring(0, idx) : "Modded";
+    }
+
+    private static String readableRoleName(String role) {
+        return switch (role) {
+            case "TANK" -> "Main Battle Tank (MBT)";
+            case "IFV_APC" -> "IFV / Armored Carrier";
+            case "SPAA" -> "Anti-Air (SPAA / SAM)";
+            case "ARTILLERY" -> "Mobile Artillery (Indirect)";
+            case "ATTACK_HELI" -> "Attack Helicopter";
+            case "TRANSPORT_HELI" -> "Transport Helicopter (Airlift)";
+            case "PLANE_ATTACK" -> "Attack Aircraft (CAS)";
+            case "PLANE_FIGHTER" -> "Fighter Jet (Air Superiority)";
+            case "PLANE_GUNSHIP" -> "Heavy Gunship (AC-130)";
+            case "PLANE_TRANSPORT" -> "Transport Aircraft (Paradrop)";
+            case "SHIP" -> "Naval Warship / Patrol Boat";
+            case "MORTAR" -> "Mortar / Rocket Launcher";
+            case "EMPLACEMENT" -> "Static Emplacement / ATGM";
+            case "DRONE" -> "Tactical Drone";
+            case "UTILITY" -> "Support Utility Asset";
+            default -> "Light Utility / Transport";
+        };
     }
 
     private static String shortRoleCode(String role) {
@@ -2481,10 +2827,18 @@ public class TabletScreen extends Screen {
         }
         if (this.searchBoxRect != null && hitRect(mouseX, mouseY, this.searchBoxRect)) {
             this.searchFocused = true;
+            this.orgInputFocused = false;
+            UiSounds.click();
+            return true;
+        }
+        if (this.orgInputRect != null && hitRect(mouseX, mouseY, this.orgInputRect)) {
+            this.orgInputFocused = true;
+            this.searchFocused = false;
             UiSounds.click();
             return true;
         }
         this.searchFocused = false;
+        this.orgInputFocused = false;
 
         for (ClickBox cb : this.clickBoxes) {
             if (cb.hit(mouseX, mouseY)) {
@@ -2575,6 +2929,12 @@ public class TabletScreen extends Screen {
             this.wpScroll = Mth.clamp(this.wpScroll - (int) Math.round(delta * 20), 0, this.maxWpScroll);
             return true;
         }
+        if (this.openApp == App.SQUAD && this.squadOrgMode && this.maxOrgScroll > 0
+                && mouseX >= this.contentX + this.contentW * 0.60F
+                && mouseY >= this.orgTop && mouseY < this.orgTop + this.orgH) {
+            this.orgScroll = Mth.clamp(this.orgScroll - (int) Math.round(delta * 18), 0, this.maxOrgScroll);
+            return true;
+        }
         if (this.maxScroll > 0) {
             this.scroll = Mth.clamp(this.scroll - (int) Math.round(delta * ROW_H * 1.5), 0, this.maxScroll);
             return true;
@@ -2590,6 +2950,14 @@ public class TabletScreen extends Screen {
                 if (this.poolQuery.length() < 36) {
                     this.poolQuery += codePoint;
                     this.poolRightScroll = 0;
+                }
+                return true;
+            }
+        }
+        if (this.openApp == App.SQUAD && this.orgInputFocused) {
+            if (Character.isLetterOrDigit(codePoint) || codePoint == ' ' || codePoint == '-' || codePoint == '_') {
+                if (this.orgNameInput.length() < 18) {
+                    this.orgNameInput += codePoint;
                 }
                 return true;
             }
@@ -2617,6 +2985,18 @@ public class TabletScreen extends Screen {
             if (keyCode == 256 || keyCode == 257) {
                 if (keyCode == 256 && !this.poolQuery.isEmpty()) this.poolQuery = "";
                 this.searchFocused = false;
+                return true;
+            }
+            return true;
+        }
+        if (this.openApp == App.SQUAD && this.orgInputFocused) {
+            if (keyCode == 259 && !this.orgNameInput.isEmpty()) {
+                this.orgNameInput = this.orgNameInput.substring(0, this.orgNameInput.length() - 1);
+                return true;
+            }
+            if (keyCode == 256 || keyCode == 257) {
+                if (keyCode == 256 && !this.orgNameInput.isEmpty()) this.orgNameInput = "";
+                this.orgInputFocused = false;
                 return true;
             }
             return true;
@@ -2666,6 +3046,17 @@ public class TabletScreen extends Screen {
             case FOLLOW -> own.removeIf(m -> m.dutyMode() != 0 || m.sleeping());
             default -> {}
         }
+        if (!this.squadFilterId.isEmpty()) {
+            own.removeIf(m -> !this.squadFilterId.equals(m.squad()));
+        } else if (!this.brigadeFilterId.isEmpty()) {
+            var b = UnitMarkerStore.brigadeById(this.brigadeFilterId);
+            String bName = b != null ? b.name() : this.brigadeFilterId;
+            Set<String> memberSquads = new java.util.HashSet<>();
+            for (var sq : UnitMarkerStore.squads()) {
+                if (this.brigadeFilterId.equals(sq.brigadeId())) memberSquads.add(sq.id());
+            }
+            own.removeIf(m -> !memberSquads.contains(m.squad()) && !bName.equalsIgnoreCase(m.brigade()));
+        }
         if (!this.searchQuery.isBlank()) {
             String q = this.searchQuery.trim().toLowerCase(Locale.ROOT);
             own.removeIf(m -> !matchesSearch(m, q));
@@ -2688,10 +3079,10 @@ public class TabletScreen extends Screen {
             showFeedback("Select at least 1 unit first", COL_BAD);
             return;
         }
-        for (int id : ids) {
-            ModNetworking.CHANNEL.sendToServer(
-                    new net.nekoyuni.SimpleEnemyMod.network.packets.PacketIssueOrder(id, order, Vec3.ZERO, 0, -1));
-        }
+        int[] raw = ids.stream().mapToInt(Integer::intValue).toArray();
+        SemcsNetwork.CHANNEL.sendToServer(new com.poseidon.sem_classsystem.network.PacketSquadAction(
+                com.poseidon.sem_classsystem.network.PacketSquadAction.Action.ORDER_UNITS_FORMATION,
+                "", "", order.ordinal(), raw));
         UiSounds.confirm();
         showFeedback("Order " + order.name().replace('_', ' ') + " -> " + ids.size() + " unit(s)", COL_OK);
     }

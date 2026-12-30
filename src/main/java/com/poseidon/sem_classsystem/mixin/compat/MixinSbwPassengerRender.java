@@ -22,12 +22,20 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.lang.reflect.Method;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 // Locks mounted LivingEntity renders onto the Superb Warfare vehicle's exact partialTick-interpolated
 // seat transform instead of vanilla linear (xOld -> getX()) passenger interpolation. Eliminates
 // visual seat jumping/bobbing on turns, turret sweeps, bumps, seat swaps, and network packet snaps.
 @Mixin(EntityRenderDispatcher.class)
 public abstract class MixinSbwPassengerRender {
+
+    @Unique
+    private static final double semcs$SEAT_LOCK_DIST_SQ = 80.0D * 80.0D;
+
+    @Unique
+    private static final Map<EntityType<?>, Double> semcs$PASSENGER_Y_CACHE = new ConcurrentHashMap<>();
 
     @Unique
     private static volatile Method semcs$passengerYOffsetMethod;
@@ -37,6 +45,15 @@ public abstract class MixinSbwPassengerRender {
 
     @Unique
     private static double semcs$passengerYOffset(EntityType<?> type) {
+        Double cached = semcs$PASSENGER_Y_CACHE.get(type);
+        if (cached != null) return cached;
+        double val = semcs$computePassengerYOffset(type);
+        semcs$PASSENGER_Y_CACHE.put(type, val);
+        return val;
+    }
+
+    @Unique
+    private static double semcs$computePassengerYOffset(EntityType<?> type) {
         if (!semcs$passengerYOffsetSearched) {
             try {
                 Class<?> cfg = Class.forName("com.atsuishio.superbwarfare.config.server.VehicleConfig");
@@ -75,7 +92,8 @@ public abstract class MixinSbwPassengerRender {
                 && entity.getVehicle() instanceof VehicleEntity vehicle
                 && !vehicle.isRemoved()
                 && this.camera != null
-                && !(x == 0.0D && y == 0.0D && z == 0.0D)) {
+                && !(x == 0.0D && y == 0.0D && z == 0.0D)
+                && (x * x + y * y + z * z) <= semcs$SEAT_LOCK_DIST_SQ) {
             double lerpX = Mth.lerp(partialTicks, entity.xOld, entity.getX());
             double lerpY = Mth.lerp(partialTicks, entity.yOld, entity.getY());
             double lerpZ = Mth.lerp(partialTicks, entity.zOld, entity.getZ());
@@ -88,20 +106,22 @@ public abstract class MixinSbwPassengerRender {
                 List<SeatInfo> seats = vehicle.computed().seats();
                 if (seatIdx >= 0 && seatIdx < seats.size()) {
                     SeatInfo seat = seats.get(seatIdx);
-                    Vec3 local = seat.getPosition();
-                    Matrix4d mat = vehicle.getTransformFromString(seat.transform, partialTicks);
-                    Vector4d world = vehicle.transformPosition(mat, local.x, local.y, local.z);
-                    double exactX = world.x;
-                    double exactY = world.y + semcs$passengerYOffset(entity.getType());
-                    double exactZ = world.z;
-                    double dx = exactX - lerpX;
-                    double dy = exactY - lerpY;
-                    double dz = exactZ - lerpZ;
-                    if (Double.isFinite(dx) && Double.isFinite(dy) && Double.isFinite(dz)
-                            && dx * dx + dy * dy + dz * dz < 16.0D * 16.0D) {
-                        poseStack.pushPose();
-                        poseStack.translate(dx, dy, dz);
-                        shifted = true;
+                    if (!seat.getHidePassenger()) {
+                        Vec3 local = seat.getPosition();
+                        Matrix4d mat = vehicle.getTransformFromString(seat.transform, partialTicks);
+                        Vector4d world = vehicle.transformPosition(mat, local.x, local.y, local.z);
+                        double exactX = world.x;
+                        double exactY = world.y + semcs$passengerYOffset(entity.getType());
+                        double exactZ = world.z;
+                        double dx = exactX - lerpX;
+                        double dy = exactY - lerpY;
+                        double dz = exactZ - lerpZ;
+                        if (Double.isFinite(dx) && Double.isFinite(dy) && Double.isFinite(dz)
+                                && dx * dx + dy * dy + dz * dz < 16.0D * 16.0D) {
+                            poseStack.pushPose();
+                            poseStack.translate(dx, dy, dz);
+                            shifted = true;
+                        }
                     }
                 }
             }

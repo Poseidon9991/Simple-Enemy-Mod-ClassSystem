@@ -82,6 +82,8 @@ public final class AirDropSupport {
         mob.fallDistance = 0.0F;
         mob.addEffect(new MobEffectInstance(MobEffects.SLOW_FALLING, CHUTE_DURATION_TICKS, 0, false, false, false));
         mob.getPersistentData().putLong(NBT_PARACHUTE_UNTIL, mob.level().getGameTime() + CHUTE_DURATION_TICKS);
+        com.poseidon.sem_classsystem.entity.UnitCrewPresentation.setCrewActivity(
+                mob, com.poseidon.sem_classsystem.entity.UnitCrewPresentation.ACTIVITY_PARACHUTING);
         if (mob.level() instanceof ServerLevel sl) {
             sl.playSound(null, mob.blockPosition(), SoundEvents.ARMOR_EQUIP_LEATHER,
                     SoundSource.NEUTRAL, 1.0F, 0.85F);

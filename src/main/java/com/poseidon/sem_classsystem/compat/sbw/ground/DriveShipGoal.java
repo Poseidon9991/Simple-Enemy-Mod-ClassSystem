@@ -174,6 +174,7 @@ public class DriveShipGoal extends Goal {
         // Periodic auto-RTB check to nearest allied Naval Pier when hull/power runs low
         if (!holdPos && vehicle.level() instanceof ServerLevel sl
                 && vehicle.tickCount % 100 == 0
+                && !com.poseidon.sem_classsystem.compat.sbw.air.HeliTransportSupport.hasPlayerPassenger(vehicle)
                 && (!isSub || !hasActiveCrewMission(vehicle))) {
             BoardVehicleGoal.tryQueueAutoPierRtb(sl, this.unit, vehicle, 0.45F, 0.20F);
         }
@@ -618,7 +619,7 @@ public class DriveShipGoal extends Goal {
                 || order == OrderType.FORM_COLUMN) {
             UUID ownerId = pmc.getOwnerUUID();
             Player owner = ownerId != null ? vehicle.level().getPlayerByUUID(ownerId) : null;
-            if (owner != null && owner.isAlive()) {
+            if (owner != null && owner.isAlive() && owner.getVehicle() != vehicle) {
                 double standoff = (isSub ? 38.0D : 22.0D) + (Math.abs(vehicle.getId()) % 3) * 10.0D;
                 if (vehicle.distanceToSqr(owner) > standoff * standoff) {
                     VehicleCrewCoordinator.setVehicleStatus(vehicle, "SAILING");

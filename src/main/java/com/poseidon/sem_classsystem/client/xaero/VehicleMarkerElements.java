@@ -2,8 +2,8 @@ package com.poseidon.sem_classsystem.client.xaero;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.poseidon.sem_classsystem.client.TacticalMapIcons;
 import com.poseidon.sem_classsystem.client.UnitMarkerStore;
-import com.poseidon.sem_classsystem.client.VehicleMarkerStyle;
 import com.poseidon.sem_classsystem.map.VehicleMarker;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
@@ -72,98 +72,20 @@ public final class VehicleMarkerElements {
             pose.translate(partialX, partialY, optionalDepth);
             pose.scale(optionalScale, optionalScale, 1.0F);
 
-            int col = VehicleMarkerStyle.roleColor(vm);
-            int bg = 0xE6141820;
-            int allegFrame = switch (vm.crewAllegiance()) {
-                case 1 -> 0xFF3BF59C; // own crew
-                case 3 -> 0xFF3FA8FF; // friendly / teammate crew
-                case 2 -> 0xFFFF3636; // hostile crew
-                default -> col;       // empty / ready to board
-            };
             boolean crewSelected = UnitMarkerStore.hasSelectedOwnCrew(vm);
             boolean vehSelected = UnitMarkerStore.isVehicleSelected(vm);
-            int frame = hovered ? 0xFFFFFFFF : (crewSelected ? 0xFF66FFEE : (vehSelected ? 0xFFFFDD55 : allegFrame));
-
-            // Drop shadow (same visual weight as UnitMarkerElements)
-            guiGraphics.fill(-HALF - 1, -HALF - 1, HALF + 2, HALF + 2, 0x88000000);
-            guiGraphics.fill(-HALF, -HALF - 2, HALF, HALF + 3, 0x55000000);
-            guiGraphics.fill(-HALF - 2, -HALF, HALF + 3, HALF, 0x55000000);
-
-            if (crewSelected || vehSelected) {
-                int selCol = crewSelected ? 0xFF66FFEE : 0xFFFFDD55;
-                int b = HIT_BOX + 2;
-                int len = 5;
-                guiGraphics.fill(-b, -b, -b + len, -b + 2, selCol);
-                guiGraphics.fill(-b, -b, -b + 2, -b + len, selCol);
-                guiGraphics.fill(b - len, -b, b, -b + 2, selCol);
-                guiGraphics.fill(b - 2, -b, b, -b + len, selCol);
-                guiGraphics.fill(-b, b - 2, -b + len, b, selCol);
-                guiGraphics.fill(-b, b - len, -b + 2, b, selCol);
-                guiGraphics.fill(b - len, b - 2, b, b, selCol);
-                guiGraphics.fill(b - 2, b - len, b, b, selCol);
-            } else if (hovered) {
-                int b = HIT_BOX + 1;
-                guiGraphics.fill(-b, -b, b, -b + 1, 0x50FFFFFF);
-                guiGraphics.fill(-b, b - 1, b, b, 0x50FFFFFF);
-                guiGraphics.fill(-b, -b, -b + 1, b, 0x50FFFFFF);
-                guiGraphics.fill(b - 1, -b, b, b, 0x50FFFFFF);
-            }
-
-            // Chamfered military frame + armored fill + role-colored top band
-            guiGraphics.fill(-HALF, -HALF - 1, HALF, HALF + 1, frame);
-            guiGraphics.fill(-HALF - 1, -HALF, HALF + 1, HALF, frame);
-            guiGraphics.fill(-HALF + 1, -HALF, HALF - 1, HALF, bg);
-            guiGraphics.fill(-HALF, -HALF + 1, HALF, HALF - 1, bg);
-            guiGraphics.fill(-HALF + 1, -HALF, HALF - 1, -HALF + 3, col);
-            guiGraphics.fill(-HALF + 1, HALF - 1, HALF - 1, HALF, 0x44000000);
+            TacticalMapIcons.renderVehicleIcon(guiGraphics, vm, true, crewSelected, vehSelected, hovered);
 
             Minecraft mc = Minecraft.getInstance();
-            String glyph = VehicleMarkerStyle.shortGlyph(vm);
-            int gw = mc.font.width(glyph);
-            guiGraphics.drawString(mc.font, glyph, -gw / 2 + 1, -2, 0xAA000000, false);
-            guiGraphics.drawString(mc.font, glyph, -gw / 2, -3, 0xFFF8FAFC, false);
-
-            // Framed HP bar under icon (matches UnitMarkerElements)
-            int barY = HALF + 2;
-            guiGraphics.fill(-HALF - 1, barY - 1, HALF + 1, barY + 3, 0xCC0A0D12);
-            guiGraphics.fill(-HALF, barY, HALF, barY + 2, 0xFF282C34);
-            int hpFill = Math.round(HALF * 2 * Math.max(0.0F, Math.min(1.0F, vm.hpFrac())));
-            if (hpFill > 0) {
-                int c = vm.hpFrac() > 0.5F ? 0xFF44F288
-                        : vm.hpFrac() > 0.25F ? 0xFFFFD84A : 0xFFFF4444;
-                guiGraphics.fill(-HALF, barY, -HALF + hpFill, barY + 2, c);
-            }
-
-            // Crew badge chip at top-right corner when manned
-            String crew = vm.isMortar() ? "" : (vm.crewCount() + "/" + vm.maxCrew());
-            if (!crew.isEmpty()) {
-                pose.pushPose();
-                pose.scale(0.68F, 0.68F, 1.0F);
-                int cw = mc.font.width(crew);
-                guiGraphics.drawString(mc.font, crew, Math.round(HALF / 0.68F) - cw + 1, Math.round(-HALF / 0.68F) + 5, 0xFFDDDDDD, false);
-                pose.popPose();
-            }
-
-            // Low-ammo alert pip ("!") at top-left corner for own vehicles
-            if (vm.lowAmmo() && vm.crewAllegiance() == 1) {
-                guiGraphics.fill(-HALF - 2, -HALF - 2, -HALF + 4, -HALF + 5, 0xEE180C0C);
-                guiGraphics.fill(-HALF - 1, -HALF - 1, -HALF + 3, -HALF + 4, 0xFFFF5533);
-                pose.pushPose();
-                pose.scale(0.62F, 0.62F, 1.0F);
-                int exW = mc.font.width("!");
-                guiGraphics.drawString(mc.font, "!",
-                        Math.round((-HALF + 1) / 0.62F) - exW / 2,
-                        Math.round((-HALF - 1) / 0.62F) + 1,
-                        0xFFFFF4B8, false);
-                pose.popPose();
-            }
+            int barY = vm.crewAllegiance() == 2 ? (HALF + 3) : (HALF + 2);
 
             // Compact live status pip + mini tag below HP bar for notable own vehicle states
             String status = vm.statusTag() != null ? vm.statusTag() : "";
             if (vm.crewAllegiance() == 1 && !status.isEmpty()) {
                 int dotCol = switch (status) {
-                    case "EVADING", "DOGFIGHT" -> 0xFFFF4444;
-                    case "RTB", "SCOOT" -> 0xFFFFB833;
+                    case "EVADING", "DOGFIGHT", "NO FUEL" -> 0xFFFF4444;
+                    case "COBRA" -> 0xFFFF66CC;
+                    case "RTB", "SCOOT", "RAPPEL" -> 0xFFFFB833;
                     case "PARKED" -> 0xFF9CA3AF;
                     default -> 0;
                 };
@@ -189,6 +111,10 @@ public final class VehicleMarkerElements {
                 List<Component> lines = new ArrayList<>();
                 lines.add(Component.literal("[" + vm.roleTag() + "] " + vm.label())
                         .withStyle(ChatFormatting.GOLD));
+                if (vm.radarLocked()) {
+                    lines.add(Component.literal("\u2605 RADAR / MISSILE LOCKED")
+                            .withStyle(ChatFormatting.RED, ChatFormatting.BOLD));
+                }
                 if (!vm.isMortar()) {
                     lines.add(Component.literal("Crew: " + vm.crewCount() + "/" + vm.maxCrew())
                             .withStyle(ChatFormatting.GRAY));
@@ -197,7 +123,8 @@ public final class VehicleMarkerElements {
                         .withStyle(vm.hpFrac() > 0.5F ? ChatFormatting.GREEN : ChatFormatting.RED));
                 if (!status.isEmpty()) {
                     ChatFormatting statusColor = switch (status) {
-                        case "EVADING", "DOGFIGHT" -> ChatFormatting.RED;
+                        case "EVADING", "DOGFIGHT", "NO FUEL" -> ChatFormatting.RED;
+                        case "COBRA" -> ChatFormatting.LIGHT_PURPLE;
                         case "RTB", "SCOOT", "REARM" -> ChatFormatting.GOLD;
                         case "CAP", "PATROL", "SAILING" -> ChatFormatting.AQUA;
                         case "PARKED", "HOVER" -> ChatFormatting.GREEN;

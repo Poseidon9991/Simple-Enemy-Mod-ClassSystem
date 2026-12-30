@@ -35,10 +35,11 @@ mixin {
     // never queue them
     config "${mod_id}.xaero.mixins.json"
     config "${mod_id}.xaerominimap.mixins.json"
-    // Superb Warfare, Ultima Ratio & SBW Helldivers soft-compat mixins
+    // Superb Warfare, Ultima Ratio, SBW Helldivers & Komodo soft-compat mixins
     config "${mod_id}.superbwarfare.mixins.json"
     config "${mod_id}.ultimaratio.mixins.json"
     config "${mod_id}.sbwhelldivers.mixins.json"
+    config "${mod_id}.komodo.mixins.json"
 }
 
 // ==================== MINECRAFT / FORGE SETUP ====================
@@ -122,6 +123,7 @@ repositories {
         name = "Xaero's Maven"
     }
 
+    mavenCentral()
 }
 
 // ==================== DEPENDENCIES ====================
@@ -162,6 +164,11 @@ dependencies {
 
     // Soft dependency: Superb Warfare — compile-time only for auto-turret ally mixins
     compileOnly files('libs/superbwarfare.jar')
+    testImplementation files('libs/superbwarfare.jar')
+
+    // Unit tests (JUnit 5)
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
     // Soft dependency: Xaero's World Map — unit markers, map orders and chunk
     // claims are compiled against it but the whole feature inert-gates itself
@@ -210,7 +217,7 @@ tasks.named('jar', Jar).configure {
                 'Implementation-Vendor'   : mod_authors,
                 'Implementation-Timestamp': new Date().format("yyyy-MM-dd'T'HH:mm:ssZ"),
                 // Extra safety net: some loaders read mixin config from the manifest too
-                'MixinConfigs'            : "${mod_id}.mixins.json,${mod_id}.xaero.mixins.json,${mod_id}.xaerominimap.mixins.json,${mod_id}.superbwarfare.mixins.json,${mod_id}.ultimaratio.mixins.json,${mod_id}.sbwhelldivers.mixins.json"
+                'MixinConfigs'            : "${mod_id}.mixins.json,${mod_id}.xaero.mixins.json,${mod_id}.xaerominimap.mixins.json,${mod_id}.superbwarfare.mixins.json,${mod_id}.ultimaratio.mixins.json,${mod_id}.sbwhelldivers.mixins.json,${mod_id}.komodo.mixins.json"
         ])
     }
 
@@ -237,4 +244,8 @@ publishing {
 // Source files are UTF-8 - keeps javac happy with any special characters
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
+}
+
+tasks.named('test', Test).configure {
+    useJUnitPlatform()
 }

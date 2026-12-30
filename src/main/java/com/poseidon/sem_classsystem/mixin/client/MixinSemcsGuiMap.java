@@ -489,6 +489,7 @@ public abstract class MixinSemcsGuiMap extends Screen {
         if (clickedUnit == null) {
             clickedUnit = this.semcs$anyMarkerAt(rcScreen[0], rcScreen[1], selectedIds);
         }
+        UnitMarkerStore.setRightClickedUnit(clickedUnit);
 
         int attackId = -1;
         String attackLabel = "";
@@ -578,21 +579,51 @@ public abstract class MixinSemcsGuiMap extends Screen {
                 + UnitMarkerElements.className(m.classOrd());
     }
 
-    // ENTER confirms the plot, ESC drops it - never while a text box
-    // (Xaero's coordinate hop field) is holding focus.
+    // ENTER confirms the plot, ESC drops it, Ctrl+1..9 assigns RTS control groups,
+    // and 1..9 recalls them - never while a text box (Xaero's coordinate hop field) has focus.
     @Inject(method = "keyPressed", at = @At("HEAD"), cancellable = true, remap = true)
     private void semcs$onKey(int keyCode, int scanCode, int modifiers,
                              CallbackInfoReturnable<Boolean> cir) {
-        if (!RoutePlot.armed() || this.getFocused() instanceof EditBox) {
+        if (this.getFocused() instanceof EditBox) {
             return;
         }
-        if (keyCode == 257) {           // ENTER
-            this.semcs$confirmRoute();
-            cir.setReturnValue(true);
-        } else if (keyCode == 256) {    // ESC - cancel plot, keep the map open
-            RoutePlot.cancel();
-            this.semcs$hint("message.sem_classsystem.map.route_cancelled");
-            cir.setReturnValue(true);
+        if (RoutePlot.armed()) {
+            if (keyCode == 257) {           // ENTER
+                this.semcs$confirmRoute();
+                cir.setReturnValue(true);
+            } else if (keyCode == 256) {    // ESC - cancel plot, keep the map open
+                RoutePlot.cancel();
+                this.semcs$hint("message.sem_classsystem.map.route_cancelled");
+                cir.setReturnValue(true);
+            }
+            return;
+        }
+        // RTS Control Groups: GLFW_KEY_1 (49) .. GLFW_KEY_9 (57)
+        if (keyCode >= 49 && keyCode <= 57 && !this.semcs$dropdownOpen()) {
+            int slot = keyCode - 48;
+            if (Screen.hasControlDown()) {
+                Set<Integer> sel = UnitMarkerStore.selectedUnitIds();
+                int[] rawIds = sel.stream().mapToInt(Integer::intValue).toArray();
+                int assigned = UnitMarkerStore.assignControlGroup(slot, sel);
+                com.poseidon.sem_classsystem.network.SemcsNetwork.CHANNEL.sendToServer(
+                        new com.poseidon.sem_classsystem.network.PacketSquadAction(
+                                com.poseidon.sem_classsystem.network.PacketSquadAction.Action.SET_CONTROL_GROUP,
+                                "", "", slot, rawIds));
+                UiSounds.confirm();
+                if (assigned > 0) {
+                    this.semcs$hint("message.sem_classsystem.map.group_saved", slot, assigned);
+                } else {
+                    this.semcs$hint("message.sem_classsystem.map.group_cleared", slot);
+                }
+                cir.setReturnValue(true);
+                return;
+            }
+            int recalled = UnitMarkerStore.recallControlGroup(slot, Screen.hasShiftDown());
+            if (recalled > 0) {
+                UiSounds.click();
+                this.semcs$hint("message.sem_classsystem.map.group_recalled", slot, recalled);
+                cir.setReturnValue(true);
+            }
         }
     }
 

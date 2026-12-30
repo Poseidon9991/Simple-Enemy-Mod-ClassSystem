@@ -422,6 +422,16 @@ public final class UltimaRatioCompat {
         }
     }
 
+    public static int getRadarLockTargetId(VehicleEntity vehicle) {
+        if (!isRadarVehicle(vehicle) || mRadarLockTarget == null) return -1;
+        try {
+            Object v = mRadarLockTarget.invoke(vehicle);
+            return v instanceof Number n ? n.intValue() : -1;
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
     public static boolean isRadarDeployed(VehicleEntity vehicle) {
         if (!isRadarVehicle(vehicle) || mRadarIsDeployed == null) return false;
         try {
@@ -451,6 +461,9 @@ public final class UltimaRatioCompat {
         if (wantMoving) {
             if (deployed) {
                 setRadarDeployed(vehicle, false, null);
+            }
+            if (vehicle.level() instanceof ServerLevel sl) {
+                RadarDatalink.withdraw(sl, vehicle.getId());
             }
             return;
         }
@@ -494,7 +507,14 @@ public final class UltimaRatioCompat {
             } catch (Throwable ignored) {
             }
         }
-        Entity bestAir = findBestHostileAirForRadar(vehicle, crew, range);
+        List<Entity> airContacts = findSortedHostileAirForRadar(vehicle, crew, range);
+        if (vehicle.level() instanceof ServerLevel sl) {
+            RadarDatalink.publish(sl, vehicle, crew, range, airContacts);
+        }
+        Entity bestAir = airContacts.isEmpty() ? null : airContacts.get(0);
+        if (bestAir != null && vehicle.level() instanceof ServerLevel sl) {
+            RadarDatalink.recordLockedTarget(sl, activator, bestAir);
+        }
         try {
             int curLock = mRadarLockTarget != null ? ((Number) mRadarLockTarget.invoke(vehicle)).intValue() : -1;
             int wantId = bestAir != null ? bestAir.getId() : -1;
@@ -523,21 +543,14 @@ public final class UltimaRatioCompat {
         return true;
     }
 
-    @Nullable
-    private static Entity findBestHostileAirForRadar(VehicleEntity vehicle, Mob crew, double range) {
+    private static List<Entity> findSortedHostileAirForRadar(VehicleEntity vehicle, Mob crew, double range) {
         AABB box = vehicle.getBoundingBox().inflate(range, Math.max(320.0D, range), range);
         List<Entity> candidates = vehicle.level().getEntities((Entity) null, box,
                 e -> e != vehicle && VehicleWeapons.isAirEntity(e)
                         && VehicleWeapons.isValidAirDefenseTarget(crew, e));
-        Entity best = null;
-        double bestDistSq = Double.MAX_VALUE;
-        for (Entity c : candidates) {
-            double dSq = vehicle.distanceToSqr(c);
-            if (dSq < bestDistSq) {
-                bestDistSq = dSq;
-                best = c;
-            }
+        if (candidates.size() > 1) {
+            candidates.sort(java.util.Comparator.comparingDouble(vehicle::distanceToSqr));
         }
-        return best;
+        return candidates;
     }
 }

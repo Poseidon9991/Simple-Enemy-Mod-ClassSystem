@@ -5,6 +5,7 @@ import com.poseidon.sem_classsystem.SemClassSystem;
 import com.poseidon.sem_classsystem.item.NvgMode;
 import com.poseidon.sem_classsystem.network.PacketCallMedic;
 import com.poseidon.sem_classsystem.network.PacketOpenWornVest;
+import com.poseidon.sem_classsystem.network.PacketSbwOrder;
 import com.poseidon.sem_classsystem.network.PacketToggleNvg;
 import com.poseidon.sem_classsystem.network.PacketToggleTanyaAbility;
 import com.poseidon.sem_classsystem.network.SemcsNetwork;
@@ -71,6 +72,13 @@ public final class SemcsClientKeyHandler {
             GLFW.GLFW_KEY_J,
             "key.categories.sem_classsystem");
 
+    public static final KeyMapping KEY_HELI_RAPPEL = new KeyMapping(
+            "key.sem_classsystem.heli_rappel",
+            KeyConflictContext.IN_GAME,
+            InputConstants.Type.KEYSYM,
+            GLFW.GLFW_KEY_K,
+            "key.categories.sem_classsystem");
+
     private SemcsClientKeyHandler() {
     }
 
@@ -85,6 +93,7 @@ public final class SemcsClientKeyHandler {
             event.register(KEY_TANYA_BOOST);
             event.register(KEY_TOGGLE_NVG);
             event.register(KEY_CALL_MEDIC);
+            event.register(KEY_HELI_RAPPEL);
         }
     }
 
@@ -123,6 +132,14 @@ public final class SemcsClientKeyHandler {
             }
             if (KEY_CALL_MEDIC.consumeClick()) {
                 SemcsNetwork.CHANNEL.sendToServer(new PacketCallMedic());
+            }
+            if (KEY_HELI_RAPPEL.consumeClick()) {
+                var veh = mc.player.getVehicle();
+                if (veh != null && !veh.onGround()) {
+                    ClientRappelState.markHeliRappelling(veh.getId(), mc.player.level().getGameTime() + 100L);
+                    SemcsNetwork.CHANNEL.sendToServer(new PacketSbwOrder(
+                            PacketSbwOrder.Action.PASSENGER_RAPPEL, new int[0], null, -1));
+                }
             }
         }
     }

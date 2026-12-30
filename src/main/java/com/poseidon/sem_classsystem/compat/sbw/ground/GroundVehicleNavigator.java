@@ -1,6 +1,7 @@
 package com.poseidon.sem_classsystem.compat.sbw.ground;
 
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
+import com.poseidon.sem_classsystem.compat.sbw.EnhancedFallingTreesCompat;
 import com.poseidon.sem_classsystem.compat.sbw.HullClassifier;
 import com.poseidon.sem_classsystem.compat.sbw.UnitCrewAdapter;
 import net.minecraft.core.BlockPos;
@@ -122,6 +123,9 @@ public final class GroundVehicleNavigator {
         // Active breadcrumb reverse recovery after a stall
         if (this.reverseTicks > 0) {
             this.reverseTicks--;
+            if ((vehicle.tickCount & 3) == 0) {
+                EnhancedFallingTreesCompat.tryFellAhead(vehicle);
+            }
             steerReverseRecovery(vehicle);
             return true;
         }
@@ -248,6 +252,9 @@ public final class GroundVehicleNavigator {
             }
         }
 
+        if ((vehicle.tickCount & 3) == 0) {
+            EnhancedFallingTreesCompat.tryFellAhead(vehicle);
+        }
         steerToPoint(vehicle, steerTarget);
         return true;
     }

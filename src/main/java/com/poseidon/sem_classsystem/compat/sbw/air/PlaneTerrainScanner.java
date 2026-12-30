@@ -18,7 +18,7 @@ import javax.annotation.Nullable;
 // Strictly inspects loaded chunks only so high-speed flight never stalls the server thread.
 public final class PlaneTerrainScanner {
 
-    public record TakeoffPlan(float headingYaw, boolean hasRunwayStrip) {}
+    public record TakeoffPlan(float headingYaw, boolean hasRunwayStrip, int clearDistance) {}
 
     public record ApproachPlan(float approachYaw, Vec3 iafPos, Vec3 touchPos) {}
 
@@ -129,7 +129,7 @@ public final class PlaneTerrainScanner {
     }
 
     // Determines takeoff heading: honors RunwayBlock FACING if sitting on/near one, else picks
-    // the clearest 20..36m flat strip (or signals STOL climb if boxed in by MC terrain).
+    // the clearest flat strip up to 96m (or signals STOL climb if boxed in by MC terrain).
     public static TakeoffPlan planTakeoff(VehicleEntity plane) {
         Level level = plane.level();
         BlockPos base = plane.blockPosition();
@@ -138,25 +138,37 @@ public final class PlaneTerrainScanner {
             BlockState st = level.getBlockState(base.below(dy));
             if (st.getBlock() instanceof RunwayBlock) {
                 float rwYaw = RunwayBlock.runwayYawDegrees(st);
-                boolean clear = clearStripDistance(level, plane.position(), rwYaw, 32) >= 18;
-                return new TakeoffPlan(rwYaw, clear);
+                int clear = clearStripDistance(level, plane.position(), rwYaw, 96);
+                return new TakeoffPlan(rwYaw, clear >= 18, clear);
             }
         }
-        // Try current heading first, then 8 compass headings
+        // Try current heading first (use immediately if ample runway ahead), then 8 compass headings
         float bestYaw = plane.getYRot();
-        int bestClear = clearStripDistance(level, plane.position(), bestYaw, 36);
-        if (bestClear >= 24) {
-            return new TakeoffPlan(bestYaw, true);
+        int bestClear = clearStripDistance(level, plane.position(), bestYaw, 96);
+        if (bestClear >= 64) {
+            return new TakeoffPlan(bestYaw, true, bestClear);
         }
         for (int i = 0; i < 8; i++) {
             float candYaw = i * 45.0F;
-            int dist = clearStripDistance(level, plane.position(), candYaw, 36);
+            int dist = clearStripDistance(level, plane.position(), candYaw, 96);
             if (dist > bestClear) {
                 bestClear = dist;
                 bestYaw = candYaw;
             }
         }
-        return new TakeoffPlan(bestYaw, bestClear >= 18);
+        return new TakeoffPlan(bestYaw, bestClear >= 18, bestClear);
+    }
+
+    // Cheap forward collider probe during ground roll so aircraft rotate early if a hill/tree appears ahead.
+    public static boolean hasTakeoffObstacleAhead(VehicleEntity plane, float yawDeg, double lookDist) {
+        Level level = plane.level();
+        double rad = Math.toRadians(yawDeg);
+        Vec3 dir = new Vec3(-Math.sin(rad), 0.0D, Math.cos(rad));
+        Vec3 origin = plane.position().add(0.0D, Math.max(1.5D, plane.getBbHeight() * 0.55D), 0.0D);
+        var hit = level.clip(new ClipContext(
+                origin, origin.add(dir.scale(lookDist)),
+                ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, plane));
+        return hit.getType() != HitResult.Type.MISS;
     }
 
     // Plans an approach corridor onto a RunwayBlock or flat landing spot (IAF 60m upwind of touchdown).

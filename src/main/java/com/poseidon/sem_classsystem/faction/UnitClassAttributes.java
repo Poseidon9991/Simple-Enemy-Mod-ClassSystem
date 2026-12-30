@@ -83,6 +83,8 @@ public final class UnitClassAttributes {
         }
         // Low morale shakes the aim ([needs] mode only, 1.0 otherwise)
         base *= com.poseidon.sem_classsystem.needs.UnitNeeds.spreadPenaltyScale(entity);
+        // Active combat suppression degrades aim (up to 1.85x when pinned)
+        base *= com.poseidon.sem_classsystem.entity.ai.UnitSuppressionSupport.spreadMultiplier(entity);
         return base;
     }
 }

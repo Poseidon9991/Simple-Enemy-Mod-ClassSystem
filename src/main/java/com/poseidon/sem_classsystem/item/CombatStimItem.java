@@ -51,6 +51,10 @@ public class CombatStimItem extends Item {
             return super.interactLivingEntity(stack, player, target, hand);
         }
         if (!player.level().isClientSide) {
+            if (target instanceof PmcUnitEntity pmc
+                    && com.poseidon.sem_classsystem.entity.UnitDownedSupport.isDowned(pmc)) {
+                com.poseidon.sem_classsystem.entity.UnitDownedSupport.reviveUnit(pmc, player, 0.75F);
+            }
             applyStim(target, 6.0F, 240);
             if (target instanceof PmcUnitEntity pmc) {
                 UnitNeeds.stimInject(pmc);

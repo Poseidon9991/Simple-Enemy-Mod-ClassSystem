@@ -21,6 +21,11 @@ public abstract class MixinVehicleFactionEnergy {
     @Unique
     private boolean semcs$hasAutonomousFactionCrew() {
         VehicleEntity hull = (VehicleEntity) (Object) this;
+        // Never grant free energy when a player-owned PMC/BHQ unit is driving/piloting seat 0.
+        Entity seat0 = hull.getFirstPassenger();
+        if (UnitCrewAdapter.isOwned(seat0)) {
+            return false;
+        }
         if (UnitCrewAdapter.hasInfiniteVehicleSupply(hull)) {
             return true;
         }

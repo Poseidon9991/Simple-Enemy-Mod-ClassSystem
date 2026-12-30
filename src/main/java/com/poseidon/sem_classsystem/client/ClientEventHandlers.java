@@ -57,6 +57,12 @@ public final class ClientEventHandlers {
                 SpottingScopeCurioRenderer.register();
                 NvgCurioRenderer.register();
             }
+            if (ModList.get().isLoaded("entityculling")) {
+                com.poseidon.sem_classsystem.compat.EntityCullingCompat.registerClientWhitelist();
+            }
+            if (com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()) {
+                com.poseidon.sem_classsystem.compat.sbw.SbwCompat.registerClientTooltips();
+            }
         });
         // Xaero's World Map is a soft dep: the isLoaded gate keeps
         // SemcsXaeroCompat (and its xaero.* imports) from ever class-loading
@@ -162,6 +168,7 @@ public final class ClientEventHandlers {
         LivingEntityRenderer<T, ?> renderer = event.getRenderer(type);
         if (renderer != null) {
             renderer.addLayer(new UnitBackHolsterLayer((LivingEntityRenderer) renderer));
+            renderer.addLayer(new UnitParachuteLayer((LivingEntityRenderer) renderer));
         }
     }
 

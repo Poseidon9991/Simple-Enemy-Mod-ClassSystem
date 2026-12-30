@@ -5,19 +5,27 @@ import com.poseidon.sem_classsystem.item.ArmorPlateItem;
 import net.minecraft.resources.ResourceLocation;
 import software.bernie.geckolib.model.GeoModel;
 
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
 // GeckoLib 3D model binding for body trauma plates & helmet ballistic inserts.
 public class BhqPlateModel extends GeoModel<ArmorPlateItem> {
 
+    private static final ResourceLocation HELMET_GEO = ResourceLocation.fromNamespaceAndPath(
+            SemClassSystem.MODID, "geo/helmet_plate_3d.geo.json");
+    private static final ResourceLocation ARMOR_GEO = ResourceLocation.fromNamespaceAndPath(
+            SemClassSystem.MODID, "geo/armor_plate_3d.geo.json");
+    private static final Map<String, ResourceLocation> TEXTURE_CACHE = new ConcurrentHashMap<>();
+
     @Override
     public ResourceLocation getModelResource(ArmorPlateItem item) {
-        String geo = item.isHelmetPlate() ? "geo/helmet_plate_3d.geo.json" : "geo/armor_plate_3d.geo.json";
-        return ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, geo);
+        return item.isHelmetPlate() ? HELMET_GEO : ARMOR_GEO;
     }
 
     @Override
     public ResourceLocation getTextureResource(ArmorPlateItem item) {
-        return ResourceLocation.fromNamespaceAndPath(
-                SemClassSystem.MODID, "textures/models/armor/" + item.modelSlug() + ".png");
+        return TEXTURE_CACHE.computeIfAbsent(item.modelSlug(),
+                slug -> ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "textures/models/armor/" + slug + ".png"));
     }
 
     @Override

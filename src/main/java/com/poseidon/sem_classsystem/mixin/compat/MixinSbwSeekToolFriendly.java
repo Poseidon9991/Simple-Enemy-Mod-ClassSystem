@@ -29,7 +29,12 @@ public abstract class MixinSbwSeekToolFriendly {
     private static void semcs$wrapIsFriendly(CallbackInfo ci) {
         final BiPredicate<Entity, Entity> original = IS_FRIENDLY;
         if (original == null) return;
-        IS_FRIENDLY = (observer, target) ->
-                original.test(observer, target) || SbwAllyCompat.isFriendlyForSbw(observer, target);
+        IS_FRIENDLY = (observer, target) -> {
+            if (com.poseidon.sem_classsystem.compat.TurretAllyCompat.isExplicitAttackTarget(observer, target)
+                    || com.poseidon.sem_classsystem.compat.TurretAllyCompat.isExplicitAttackTarget(target, observer)) {
+                return false;
+            }
+            return original.test(observer, target) || SbwAllyCompat.isFriendlyForSbw(observer, target);
+        };
     }
 }

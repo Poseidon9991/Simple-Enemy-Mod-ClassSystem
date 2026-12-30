@@ -42,6 +42,7 @@ import net.nekoyuni.SimpleEnemyMod.entity.unit.AbstractUnit;           // SEM so
 import net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity;          // PMC + BHQ neutrality pact
 import net.nekoyuni.SimpleEnemyMod.entity.unit.util.UnitFactionTags;   // ru_units/us_units tag checks
 import com.poseidon.sem_classsystem.bridge.IClassifiedUnit;           // class-system interface (native, no mixin needed - this is OUR class)
+import com.poseidon.sem_classsystem.bridge.ILodUnit;
 import com.poseidon.sem_classsystem.compat.sbw.SbwCompat;
 import com.poseidon.sem_classsystem.faction.ClassLoadouts;            // gun-id -> class inference on fallbacks
 import com.poseidon.sem_classsystem.faction.UnitClassAttributes;       // configured stat application
@@ -73,7 +74,36 @@ import org.jetbrains.annotations.Nullable;                             // Nullab
 // combat package is a single gun goal (every militia member carries a
 // firearm), and its stats come from our own [vdf_unit] config section
 // via UnitClassAttributes.
-public class VdfUnitEntity extends PathfinderMob implements IClassifiedUnit {
+public class VdfUnitEntity extends PathfinderMob implements IClassifiedUnit, ILodUnit {
+
+    private byte semcs$lodTier = 0;
+    private long semcs$lodStamp = 0L;
+    private long semcs$lodWakeUntil = 0L;
+    private int semcs$lodWakeTargetId = -1;
+
+    @Override
+    public byte semcs$lodTier() { return this.semcs$lodTier; }
+
+    @Override
+    public long semcs$lodStamp() { return this.semcs$lodStamp; }
+
+    @Override
+    public void semcs$setLod(byte tier, long gameTime) {
+        this.semcs$lodTier = tier;
+        this.semcs$lodStamp = gameTime;
+    }
+
+    @Override
+    public long semcs$lodWakeUntil() { return this.semcs$lodWakeUntil; }
+
+    @Override
+    public void semcs$setLodWakeUntil(long gameTime) { this.semcs$lodWakeUntil = gameTime; }
+
+    @Override
+    public int semcs$lodWakeTargetId() { return this.semcs$lodWakeTargetId; }
+
+    @Override
+    public void semcs$setLodWakeTargetId(int id) { this.semcs$lodWakeTargetId = id; }
 
     // How many militia skins ship under textures/entity/vdf_unit/.
     public static final int VARIANT_COUNT = 4;
@@ -268,6 +298,7 @@ public class VdfUnitEntity extends PathfinderMob implements IClassifiedUnit {
     public void tick() {
         super.tick();
         if (!this.level().isClientSide) {
+            UnitCrewPresentation.tickParachuteState(this);
             // Same rule as SEM's AbstractUnit.tick: in combat while the target
             // lives or for 5s after being hurt by a mob; face the target.
             LivingEntity target = this.getTarget();

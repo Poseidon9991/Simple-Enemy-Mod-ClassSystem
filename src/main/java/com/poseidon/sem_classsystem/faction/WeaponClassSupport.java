@@ -266,9 +266,13 @@ public final class WeaponClassSupport {
     // ---- combat line-of-sight & friendly classification ------------------
 
     // Vanilla Sensing uses Block.VISUAL (fails on leaves, tall grass, panes).
+    // Smoke screens block vision unless the shooter has active Thermal/Smart optics.
     // When visual LoS fails, probe eye, chest, and crown with Block.COLLIDER so
     // units shoot targets visible through foliage or partial cover instead of staring.
     public static boolean hasCombatLineOfSight(Mob shooter, LivingEntity target) {
+        if (com.poseidon.sem_classsystem.world.SmokeVision.isVisionBlocked(shooter, target)) {
+            return false;
+        }
         if (shooter.getSensing().hasLineOfSight(target)) {
             return true;
         }

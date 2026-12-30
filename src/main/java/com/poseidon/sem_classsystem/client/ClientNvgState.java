@@ -50,5 +50,6 @@ public final class ClientNvgState {
     @SubscribeEvent
     public static void onClientLogout(ClientPlayerNetworkEvent.LoggingOut event) {
         enabled = true;
+        ClientRappelState.clear();
     }
 }

@@ -22,8 +22,19 @@ public record VehicleMarker(
         String statusTag,   // live status badge e.g. "PARKED", "DOGFIGHT", "EVADING", "RTB", "SCOOT", "SAILING"
         int airMode,        // 0 = MULTIROLE, 1 = CAP (air only), 2 = CAS (ground only)
         double targetX,     // Double.NaN when no active attack target
-        double targetZ
+        double targetZ,
+        boolean radarLocked // true when actively locked by player/allied radar or seeking missile
 ) {
+    public VehicleMarker(int entityId, double x, double y, double z, String dimension,
+                         String roleTag, String label, int crewCount, int maxCrew,
+                         boolean isMortar, float hpFrac, int crewAllegiance, int[] ownedCrewIds,
+                         float maxFireRange, int fuelPct, boolean lowAmmo, String statusTag,
+                         int airMode, double targetX, double targetZ) {
+        this(entityId, x, y, z, dimension, roleTag, label, crewCount, maxCrew, isMortar, hpFrac,
+                crewAllegiance, ownedCrewIds, maxFireRange, fuelPct, lowAmmo, statusTag,
+                airMode, targetX, targetZ, false);
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o) return true;
@@ -43,6 +54,7 @@ public record VehicleMarker(
                 && this.airMode == that.airMode
                 && Double.compare(this.targetX, that.targetX) == 0
                 && Double.compare(this.targetZ, that.targetZ) == 0
+                && this.radarLocked == that.radarLocked
                 && Objects.equals(this.dimension, that.dimension)
                 && Objects.equals(this.roleTag, that.roleTag)
                 && Objects.equals(this.label, that.label)
@@ -56,7 +68,7 @@ public record VehicleMarker(
                 this.roleTag, this.label, this.crewCount, this.maxCrew,
                 this.isMortar, this.hpFrac, this.crewAllegiance, this.maxFireRange,
                 this.fuelPct, this.lowAmmo, this.statusTag, this.airMode,
-                this.targetX, this.targetZ);
+                this.targetX, this.targetZ, this.radarLocked);
         return 31 * res + Arrays.hashCode(this.ownedCrewIds);
     }
 }

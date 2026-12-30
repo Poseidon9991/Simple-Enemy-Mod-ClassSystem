@@ -36,8 +36,10 @@ import java.util.Map;
 //   renders the 3D item badge directly on the matching body bone (chest, belt, back, head).
 public class UnitCuriosRenderLayer<T extends LivingEntity, M extends EntityModel<T>> extends RenderLayer<T, M> {
 
+    private static final double LOD_DIST_SQ = 72.0D * 72.0D;
     private final HumanoidModel<T> dummyHumanoid;
     private final RenderLayerParent<T, HumanoidModel<T>> humanoidProxy;
+    private boolean humanoidSyncedThisFrame;
 
     private static final Map<Class<?>, java.util.List<Field>> HUMANOID_FIELDS_CACHE =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -65,6 +67,11 @@ public class UnitCuriosRenderLayer<T extends LivingEntity, M extends EntityModel
         if (entity.isDeadOrDying()) {
             return;
         }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.gameRenderer != null && mc.gameRenderer.getMainCamera().getPosition().distanceToSqr(
+                entity.getX(), entity.getY(), entity.getZ()) > LOD_DIST_SQ) {
+            return;
+        }
         M parentModel = this.getParentModel();
         if (!(parentModel instanceof HierarchicalModel<?> hModel)) {
             return;
@@ -78,7 +85,7 @@ public class UnitCuriosRenderLayer<T extends LivingEntity, M extends EntityModel
         }
         final ModelPart resolvedRoot = fakeRoot;
         final ModelPart unitBone = fakeRoot.getChild("unit");
-        final boolean[] humanoidSynced = {false};
+        this.humanoidSyncedThisFrame = false;
 
         CuriosApi.getCuriosInventory(entity).ifPresent(curiosInv -> {
             for (Map.Entry<String, ICurioStacksHandler> entry : curiosInv.getCurios().entrySet()) {
@@ -110,9 +117,9 @@ public class UnitCuriosRenderLayer<T extends LivingEntity, M extends EntityModel
                     if (isGeckoArmor || stack.getItem() instanceof ArmorItem) {
                         continue;
                     }
-                    if (!humanoidSynced[0]) {
+                    if (!this.humanoidSyncedThisFrame) {
                         syncHumanoidFromUnit(unitBone, this.dummyHumanoid);
-                        humanoidSynced[0] = true;
+                        this.humanoidSyncedThisFrame = true;
                     }
 
                     SlotContext slotCtx = new SlotContext(slotId, entity, i, cosmetic, true);

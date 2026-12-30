@@ -4,6 +4,7 @@ import com.poseidon.sem_classsystem.block.VehicleDepotBlockEntity;
 import com.poseidon.sem_classsystem.map.VehicleCatalogEntry;
 import com.poseidon.sem_classsystem.map.VehicleMarker;
 import com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio;
+import com.poseidon.sem_classsystem.network.PacketSbwOrder;
 import com.poseidon.sem_classsystem.network.PacketSyncVehiclePools;
 import com.poseidon.sem_classsystem.network.SemcsNetwork;
 import com.poseidon.sem_classsystem.world.WorldVehiclePools;
@@ -93,10 +94,10 @@ public final class SbwCompat {
         return b != null ? b.getUnitSbwBadge(mob) : null;
     }
 
-    public static void handleOrder(ServerPlayer sender, int actionOrdinal, int[] unitIds,
+    public static void handleOrder(ServerPlayer sender, PacketSbwOrder.Action action, int[] unitIds,
                                    @Nullable BlockPos targetPos, int targetEntityId) {
         SbwBridge b = bridge();
-        if (b != null) b.handleOrder(sender, actionOrdinal, unitIds, targetPos, targetEntityId);
+        if (b != null) b.handleOrder(sender, action, unitIds, targetPos, targetEntityId);
     }
 
     public static void trySpawnHostileRaidSupport(ServerLevel level, Mob unit, BlockPos spawnPos, boolean isCommander) {
@@ -228,5 +229,26 @@ public final class SbwCompat {
     public static List<com.poseidon.sem_classsystem.map.DepotPadMarker> collectDepotPadMarkers(ServerLevel level, ServerPlayer viewer) {
         SbwBridge b = bridge();
         return b != null ? b.collectDepotPadMarkers(level, viewer) : List.of();
+    }
+
+    public static Set<Integer> collectLockedEntityIds(ServerLevel level, ServerPlayer viewer) {
+        SbwBridge b = bridge();
+        return b != null ? b.collectLockedEntityIds(level, viewer) : Set.of();
+    }
+
+    public static Set<Integer> collectRadarAirEntityIds(ServerLevel level, ServerPlayer viewer) {
+        SbwBridge b = bridge();
+        return b != null ? b.collectRadarAirEntityIds(level, viewer) : Set.of();
+    }
+
+    public static void appendVehicleWailaData(@Nullable Entity entity, net.minecraft.nbt.CompoundTag tag) {
+        if (entity == null) return;
+        SbwBridge b = bridge();
+        if (b != null) b.appendVehicleWailaData(entity, tag);
+    }
+
+    public static void registerClientTooltips() {
+        SbwBridge b = bridge();
+        if (b != null) b.registerClientTooltips();
     }
 }

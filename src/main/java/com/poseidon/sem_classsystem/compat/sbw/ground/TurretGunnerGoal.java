@@ -269,6 +269,14 @@ public class TurretGunnerGoal extends Goal {
 
     @Nullable
     private Entity resolveTarget(VehicleEntity vehicle) {
+        Entity designated = com.poseidon.sem_classsystem.compat.sbw.VehicleCrewCoordinator.resolveDesignatedTargetEntity(
+                vehicle, this.unit);
+        if (designated != null) {
+            if (designated instanceof LivingEntity le && this.unit.getTarget() != le) {
+                this.unit.setTarget(le);
+            }
+            return designated;
+        }
         double range = HullClassifier.isAirplaneHull(vehicle)
                 ? ClassSystemConfig.sbwPlaneEngageRange()
                 : (HullClassifier.isHelicopterHull(vehicle)
@@ -283,8 +291,7 @@ public class TurretGunnerGoal extends Goal {
             }
             return best;
         }
-        return com.poseidon.sem_classsystem.compat.sbw.VehicleCrewCoordinator.resolveDesignatedTargetEntity(
-                vehicle, this.unit);
+        return null;
     }
 
     // Prevents CaesarEntity.gunnerWantsToAim() (>2 deg view delta from barrel) from re-triggering

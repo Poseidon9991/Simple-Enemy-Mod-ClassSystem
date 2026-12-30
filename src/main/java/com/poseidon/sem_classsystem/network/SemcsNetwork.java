@@ -15,7 +15,7 @@ import net.minecraftforge.network.simple.SimpleChannel;
 @Mod.EventBusSubscriber(modid = SemClassSystem.MODID, bus = Mod.EventBusSubscriber.Bus.MOD)
 public final class SemcsNetwork {
 
-    private static final String VERSION = "23";
+    private static final String VERSION = "26";
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             ResourceLocation.fromNamespaceAndPath(SemClassSystem.MODID, "main"),
@@ -105,6 +105,12 @@ public final class SemcsNetwork {
             CHANNEL.registerMessage(id++, PacketUpdateVehiclePool.class,
                     PacketUpdateVehiclePool::encode, PacketUpdateVehiclePool::decode,
                     PacketUpdateVehiclePool::handle);
+            CHANNEL.registerMessage(id++, PacketSyncBrigades.class,
+                    PacketSyncBrigades::encode, PacketSyncBrigades::decode,
+                    PacketSyncBrigades::handle);
+            CHANNEL.registerMessage(id++, PacketSquadAction.class,
+                    PacketSquadAction::encode, PacketSquadAction::decode,
+                    PacketSquadAction::handle);
         });
     }
 }

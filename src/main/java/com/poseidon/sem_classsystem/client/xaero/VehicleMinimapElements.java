@@ -1,8 +1,8 @@
 package com.poseidon.sem_classsystem.client.xaero;
 
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.poseidon.sem_classsystem.client.TacticalMapIcons;
 import com.poseidon.sem_classsystem.client.UnitMarkerStore;
-import com.poseidon.sem_classsystem.client.VehicleMarkerStyle;
 import com.poseidon.sem_classsystem.map.VehicleMarker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
@@ -22,12 +22,7 @@ import java.util.Iterator;
 // minimap when mounted crew icons are hidden inside them.
 public final class VehicleMinimapElements {
 
-    private static final int HALF = 6;
     private static final int RENDER_BOX = 10;
-
-    private static final int FRAME_OWN = 0xFF3BF59C;
-    private static final int FRAME_FRIENDLY = 0xFF3FA8FF;
-    private static final int FRAME_HOSTILE = 0xFFFF3636;
 
     public static final Renderer INSTANCE = new Renderer();
 
@@ -65,39 +60,9 @@ public final class VehicleMinimapElements {
             PoseStack pose = guiGraphics.pose();
             pose.pushPose();
             pose.translate(0.0D, 0.0D, optionalDepth);
-            pose.scale(Math.max(optionalScale, 0.55F), Math.max(optionalScale, 0.55F), 1.0F);
+            pose.scale(Math.max(optionalScale, 0.60F), Math.max(optionalScale, 0.60F), 1.0F);
 
-            int roleCol = VehicleMarkerStyle.roleColor(vm);
-            int frame = switch (vm.crewAllegiance()) {
-                case 1 -> FRAME_OWN;
-                case 3 -> FRAME_FRIENDLY;
-                case 2 -> FRAME_HOSTILE;
-                default -> roleCol;
-            };
-
-            guiGraphics.fill(-HALF - 1, -HALF - 1, HALF + 2, HALF + 2, 0x88000000);
-            guiGraphics.fill(-HALF, -HALF - 1, HALF, HALF + 1, frame);
-            guiGraphics.fill(-HALF - 1, -HALF, HALF + 1, HALF, frame);
-            guiGraphics.fill(-HALF + 1, -HALF + 1, HALF - 1, HALF - 1, 0xE6141920);
-            guiGraphics.fill(-HALF + 1, -HALF + 1, HALF - 1, -HALF + 2, roleCol);
-
-            Minecraft mc = Minecraft.getInstance();
-            String glyph = VehicleMarkerStyle.shortGlyph(vm);
-            pose.pushPose();
-            pose.scale(0.75F, 0.75F, 1.0F);
-            int gw = mc.font.width(glyph);
-            guiGraphics.drawString(mc.font, glyph, -gw / 2 + 1, -3, 0xAA000000, false);
-            guiGraphics.drawString(mc.font, glyph, -gw / 2, -4, roleCol, false);
-            pose.popPose();
-
-            int by = HALF + 2;
-            guiGraphics.fill(-HALF, by - 1, HALF, by + 2, 0xCC0A0D12);
-            int fill = Math.round(HALF * 2 * Math.max(0.0F, Math.min(1.0F, vm.hpFrac())));
-            if (fill > 0) {
-                int hpCol = vm.hpFrac() > 0.5F ? 0xFF44F288
-                        : vm.hpFrac() > 0.25F ? 0xFFFFD84A : 0xFFFF4444;
-                guiGraphics.fill(-HALF, by, -HALF + fill, by + 1, hpCol);
-            }
+            TacticalMapIcons.renderVehicleIcon(guiGraphics, vm, false, false, false, hovered);
 
             pose.popPose();
             return true;

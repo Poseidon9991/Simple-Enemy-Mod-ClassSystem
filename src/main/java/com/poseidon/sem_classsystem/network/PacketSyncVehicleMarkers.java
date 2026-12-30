@@ -78,6 +78,7 @@ public class PacketSyncVehicleMarkers {
                 buf.writeDouble(m.targetX());
                 buf.writeDouble(m.targetZ());
             }
+            buf.writeBoolean(m.radarLocked());
         }
         buf.writeUtf(clampUtf(msg.depotDimension, 64), 64);
         int dCount = Math.min(msg.depotPads.size(), MAX_DEPOTS);
@@ -125,10 +126,11 @@ public class PacketSyncVehicleMarkers {
             boolean hasTarget = buf.readBoolean();
             double targetX = hasTarget ? buf.readDouble() : Double.NaN;
             double targetZ = hasTarget ? buf.readDouble() : Double.NaN;
+            boolean radarLocked = buf.readBoolean();
             list.add(new VehicleMarker(
                     entityId, x, y, z, dim, role, lbl,
                     crewCount, maxCrew, isMortar, hpFrac, crewAlleg, crewIds, maxFireRange,
-                    fuelPct, lowAmmo, statusTag, airMode, targetX, targetZ));
+                    fuelPct, lowAmmo, statusTag, airMode, targetX, targetZ, radarLocked));
         }
         String depotDim = buf.readUtf(64);
         int dCount = buf.readVarInt();

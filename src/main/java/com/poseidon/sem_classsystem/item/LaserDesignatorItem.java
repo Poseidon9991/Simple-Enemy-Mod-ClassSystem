@@ -109,37 +109,48 @@ public class LaserDesignatorItem extends Item {
         AABB sweepBox = player.getBoundingBox().expandTowards(look.scale(DESIGNATE_RANGE)).inflate(1.5D);
         EntityHitResult entityHit = ProjectileUtil.getEntityHitResult(
                 player, eye, end, sweepBox,
-                e -> e instanceof LivingEntity l && l.isAlive() && l.isPickable()
-                        && !l.isSpectator() && isValidLaserTarget(l),
+                e -> e.isAlive() && e.isPickable() && !e.isSpectator()
+                        && ((e instanceof LivingEntity l && isValidLaserTarget(l))
+                        || com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isVehicle(e)),
                 Math.min(DESIGNATE_RANGE * DESIGNATE_RANGE, blockDistSq));
 
-        if (entityHit != null && entityHit.getEntity() instanceof LivingEntity target) {
-            int dist = (int) Math.round(player.distanceTo(target));
-            target.addEffect(new MobEffectInstance(MobEffects.GLOWING, 140, 0, false, false));
-
-            int idx = 0;
-            for (PmcUnitEntity unit : units) {
-                unit.releaseMovementLock();
-                unit.setAttackTargetId(target.getId());
-                unit.setTarget(target);
-                if (unit.distanceTo(target) > 26.0F) {
-                    unit.setMoveToTarget(staggerOffset(target.position(), idx));
-                    unit.setOrder(OrderType.MOVE_TO_POSITION);
-                    unit.resetCommanderGoalCooldown();
+        if (entityHit != null && entityHit.getEntity() != null) {
+            net.minecraft.world.entity.Entity rawTarget = entityHit.getEntity();
+            int dist = (int) Math.round(player.distanceTo(rawTarget));
+            if (rawTarget instanceof LivingEntity livingTarget) {
+                livingTarget.addEffect(new MobEffectInstance(MobEffects.GLOWING, 140, 0, false, false));
+            }
+            if (com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()
+                    && player instanceof net.minecraft.server.level.ServerPlayer sp) {
+                int[] ids = units.stream().mapToInt(PmcUnitEntity::getId).toArray();
+                com.poseidon.sem_classsystem.compat.sbw.SbwCompat.handleOrder(
+                        sp, com.poseidon.sem_classsystem.network.PacketSbwOrder.Action.ATTACK_ENTITY,
+                        ids, rawTarget.blockPosition(), rawTarget.getId());
+            } else if (rawTarget instanceof LivingEntity target) {
+                int idx = 0;
+                for (PmcUnitEntity unit : units) {
+                    unit.releaseMovementLock();
+                    unit.setAttackTargetId(target.getId());
+                    unit.setTarget(target);
+                    if (unit.distanceTo(target) > 26.0F) {
+                        unit.setMoveToTarget(staggerOffset(target.position(), idx));
+                        unit.setOrder(OrderType.MOVE_TO_POSITION);
+                        unit.resetCommanderGoalCooldown();
+                    }
+                    idx++;
                 }
-                idx++;
             }
 
             if (level instanceof ServerLevel sl) {
                 spawnLaserBeam(sl, eye.add(look.scale(0.8D)),
-                        target.getEyePosition().add(0.0D, -0.2D, 0.0D), true);
+                        rawTarget.getBoundingBox().getCenter(), true);
             }
             level.playSound(null, player.blockPosition(), SoundEvents.EXPERIENCE_ORB_PICKUP,
                     SoundSource.PLAYERS, 0.6F, 1.75F);
             com.poseidon.sem_classsystem.event.UnitVoiceEvents.playSquadAck(units);
             player.displayClientMessage(
                     Component.translatable("message.sem_classsystem.designator_target",
-                                    target.getDisplayName(), dist, units.size())
+                                    rawTarget.getDisplayName(), dist, units.size())
                             .withStyle(ChatFormatting.RED),
                     true);
             player.getCooldowns().addCooldown(this, 12);

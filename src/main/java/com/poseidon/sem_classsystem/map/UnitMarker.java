@@ -36,8 +36,27 @@ public record UnitMarker(
         boolean sleeping,        // unit is bunked down right now
         String squad,            // fireteam tag ("alpha"), "" when unassigned
         String sbwBadge,         // SBW role badge ("CREW", "MORTAR", "TOW/EMPL", "SBW"), "" else
-        boolean mounted          // true when riding an SBW/FCP/UR vehicle (hidden on map icons)
+        boolean mounted,         // true when riding an SBW/FCP/UR vehicle (hidden on map icons)
+        String brigade,          // parent Brigade display name (OWN only), "" else
+        int squadColor,          // squad/brigade accent RGB (0xRRGGBB, 0 when unset)
+        boolean squadLeader,     // true when this unit is its squad's designated Leader
+        @javax.annotation.Nullable java.util.UUID entityUuid, // OWN only, for persistent control groups
+        boolean radarLocked      // true when actively locked by player/allied radar or seeking missile
 ) {
+    public UnitMarker(int entityId, double x, double y, double z, String dimension,
+                      int rgb, int classOrd, Allegiance allegiance, float healthFrac,
+                      String name, int orderOrd, int dutyMode, int dutyChunkX, int dutyChunkZ,
+                      long[] route, String rankTitle, float health, float maxHealth,
+                      int factionOrd, int ammoRounds, boolean ammoInfinite, boolean hasFood,
+                      boolean hasMedical, int hunger, int energy, int morale, boolean sleeping,
+                      String squad, String sbwBadge, boolean mounted, String brigade,
+                      int squadColor, boolean squadLeader,
+                      @javax.annotation.Nullable java.util.UUID entityUuid) {
+        this(entityId, x, y, z, dimension, rgb, classOrd, allegiance, healthFrac, name, orderOrd,
+                dutyMode, dutyChunkX, dutyChunkZ, route, rankTitle, health, maxHealth, factionOrd,
+                ammoRounds, ammoInfinite, hasFood, hasMedical, hunger, energy, morale, sleeping,
+                squad, sbwBadge, mounted, brigade, squadColor, squadLeader, entityUuid, false);
+    }
 
     public enum Allegiance {
         OWN,        // commandable - owned by the viewing player

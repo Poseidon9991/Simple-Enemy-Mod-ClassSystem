@@ -30,9 +30,18 @@ public final class HullClassifier {
     private static final Map<EntityType<?>, Boolean> AA_KEY_CACHE = new ConcurrentHashMap<>();
     private static final Map<EntityType<?>, Boolean> TRANSPORT_HELI_CACHE = new ConcurrentHashMap<>();
     private static final Map<EntityType<?>, Role> OVERRIDE_BY_TYPE = new ConcurrentHashMap<>();
+    private static final Map<EntityType<?>, VehicleRoleInfo> ROLE_INFO_CACHE = new ConcurrentHashMap<>();
     private static volatile Map<String, Role> WORLD_ROLE_OVERRIDES = Map.of();
     @Nullable
     private static volatile List<VehicleCatalogEntry> CATALOG_CACHE;
+
+    public record VehicleRoleInfo(
+            String roleCode,
+            String roleName,
+            int colorRgb,
+            List<String> tags,
+            String packName
+    ) {}
 
     public enum Role {
         TANK,
@@ -73,9 +82,9 @@ public final class HullClassifier {
         String path = key.getPath().toLowerCase(Locale.ROOT);
         return path.contains("grad") || path.contains("bm21") || path.contains("bm_21")
                 || path.contains("bm30") || path.contains("bm_30") || path.contains("mlrs")
-                || path.contains("himars") || path.contains("m270") || path.contains("katyusha")
-                || path.contains("tos1") || path.contains("tos_1") || path.contains("smerch")
-                || path.contains("uragan") || path.contains("pick_up_rocket")
+                || path.contains("himars") || path.contains("m270") || path.contains("bkan")
+                || path.contains("katyusha") || path.contains("tos1") || path.contains("tos_1")
+                || path.contains("smerch") || path.contains("uragan") || path.contains("pick_up_rocket")
                 || path.contains("type63") || path.contains("type_63");
     }
 
@@ -90,6 +99,7 @@ public final class HullClassifier {
 
     public static boolean isGroundHull(@Nullable Entity entity) {
         if (!(entity instanceof VehicleEntity vehicle) || isMortar(entity) || isType63(entity)) return false;
+        if (DragonRiseCompat.isUtilityBuilding(vehicle)) return false;
         EngineType eng = engineType(vehicle);
         if (eng == EngineType.HELICOPTER || eng == EngineType.AIRCRAFT
                 || eng == EngineType.SHIP || eng == EngineType.TOM6) {
@@ -136,6 +146,7 @@ public final class HullClassifier {
     }
 
     public static boolean isBoardableVehicle(@Nullable Entity entity) {
+        if (DragonRiseCompat.isUtilityBuilding(entity)) return false;
         return isGroundHull(entity) || isHelicopterHull(entity) || isAirplaneHull(entity) || isShipHull(entity);
     }
 
@@ -144,7 +155,7 @@ public final class HullClassifier {
                 || role == Role.PLANE_GUNSHIP || role == Role.PLANE_TRANSPORT;
     }
 
-    private static Role classifyPlanePath(String path, @Nullable VehicleEntity vehicle) {
+    static Role classifyPlanePath(String path, @Nullable VehicleEntity vehicle) {
         if (path.contains("ac130") || path.contains("ac_130") || path.contains("gunship") || path.contains("spooky")) {
             return Role.PLANE_GUNSHIP;
         }
@@ -171,13 +182,18 @@ public final class HullClassifier {
                 || path.contains("jf17") || path.contains("jf_17")
                 || path.contains("f14") || path.contains("f_14") || path.contains("f15") || path.contains("f_15")
                 || path.contains("f16") || path.contains("f_16") || path.contains("f18") || path.contains("f_18")
+                || path.contains("fa18") || path.contains("fa_18")
                 || path.contains("f22") || path.contains("f_22") || path.contains("f35") || path.contains("f_35")
                 || path.contains("f_4") || path.contains("phantom") || path.contains("hornet")
                 || path.contains("viper") || path.contains("raptor") || path.contains("flanker")
                 || path.contains("fulcrum") || path.contains("su27") || path.contains("su_27")
                 || path.contains("su30") || path.contains("su_30") || path.contains("su35") || path.contains("su_35")
                 || path.contains("su57") || path.contains("su_57") || path.contains("mig")
-                || path.contains("mirage") || path.contains("rafale") || path.contains("eurofighter")
+                || path.contains("mirage") || path.contains("rafale") || path.contains("refale")
+                || path.contains("j8") || path.contains("j_8") || path.contains("j15") || path.contains("j_15")
+                || path.contains("j35") || path.contains("j_35") || path.contains("jas39") || path.contains("jas_39")
+                || path.contains("su24") || path.contains("su_24") || path.contains("syy651")
+                || path.contains("eurofighter")
                 || path.contains("typhoon") || path.contains("gripen") || path.contains("tornado")
                 || path.contains("draken") || path.contains("viggen") || path.contains("spitfire")
                 || path.contains("bf109") || path.contains("bf_109") || path.contains("fw190") || path.contains("fw_190")
@@ -200,23 +216,26 @@ public final class HullClassifier {
         });
     }
 
-    private static boolean isTransportHeliPath(String path) {
+    static boolean isTransportHeliPath(String path) {
         return path.contains("transport") || path.contains("uh60") || path.contains("uh_60")
                 || path.contains("blackhawk") || path.contains("mi8") || path.contains("mi_8")
                 || path.contains("mi17") || path.contains("chinook") || path.contains("ch47")
                 || path.contains("ch53") || path.contains("huey") || path.contains("uh1")
-                || path.contains("z20") || path.contains("nh90");
+                || path.contains("z20") || path.contains("nh90") || path.contains("nh_90")
+                || path.equals("z9") || path.equals("z_9");
     }
 
     public static void setWorldRoleOverrides(Map<String, Role> overrides) {
         WORLD_ROLE_OVERRIDES = overrides == null || overrides.isEmpty() ? Map.of() : Map.copyOf(overrides);
         OVERRIDE_BY_TYPE.clear();
+        ROLE_INFO_CACHE.clear();
         CATALOG_CACHE = null;
     }
 
     public static void clearWorldState() {
         WORLD_ROLE_OVERRIDES = Map.of();
         OVERRIDE_BY_TYPE.clear();
+        ROLE_INFO_CACHE.clear();
         CATALOG_CACHE = null;
     }
 
@@ -274,6 +293,7 @@ public final class HullClassifier {
         if (isShipHull(vehicle)) {
             return Role.SHIP;
         }
+        if (DragonRiseCompat.isUtilityBuilding(vehicle)) return Role.NON_GROUND;
         if (!isGroundHull(vehicle)) return Role.NON_GROUND;
         if (ov == Role.TANK || ov == Role.IFV_APC || ov == Role.SPAA
                 || ov == Role.CAR || ov == Role.ARTILLERY) {
@@ -287,10 +307,10 @@ public final class HullClassifier {
                 || (!isEmplacement(vehicle) && looksLikeAirDefenseKey(vehicle))) {
             return Role.SPAA;
         }
+        if (isEmplacement(vehicle)) return Role.EMPLACEMENT;
         if (vehicle instanceof ArtilleryEntity || looksLikeArtilleryKey(vehicle) || vt == VehicleType.ARTILLERY) {
             return Role.ARTILLERY;
         }
-        if (isEmplacement(vehicle)) return Role.EMPLACEMENT;
         return switch (vt) {
             case TANK -> Role.TANK;
             case APC -> Role.IFV_APC;
@@ -306,7 +326,7 @@ public final class HullClassifier {
         });
     }
 
-    private static boolean isAirDefensePath(String path) {
+    static boolean isAirDefensePath(String path) {
         return path.contains("spaa") || path.contains("shilka") || path.contains("zsu")
                 || path.contains("tunguska") || path.contains("pantsir") || path.contains("gepard")
                 || path.contains("flak") || path.contains("avenger") || path.contains("stinger")
@@ -317,7 +337,10 @@ public final class HullClassifier {
                 || path.contains("m6a2") || path.contains("linebacker") || path.contains("asrad")
                 || path.contains("serval_dsa") || path.contains("serval_lad")
                 || path.contains("vl_mica") || path.contains("mamba") || path.contains("samp_t")
-                || path.contains("lav_ad") || path.contains("hpj_11") || path.contains("hpj11");
+                || path.contains("lav_ad") || path.contains("hpj_11") || path.contains("hpj11")
+                || path.contains("flarak") || path.contains("l1a2") || path.contains("625e")
+                || path.contains("2s38") || path.contains("2s_38")
+                || path.equals("akm") || path.startsWith("akm_");
     }
 
     private static boolean looksLikeArtilleryKey(VehicleEntity vehicle) {
@@ -327,7 +350,7 @@ public final class HullClassifier {
         });
     }
 
-    private static boolean isArtilleryPath(String path) {
+    static boolean isArtilleryPath(String path) {
         boolean isSpg9 = path.contains("spg9") || path.contains("spg_9");
         return path.contains("himars") || path.contains("grad") || path.contains("bm21")
                 || path.contains("bm_21") || path.contains("bm30") || path.contains("bm_30")
@@ -340,8 +363,8 @@ public final class HullClassifier {
                 || path.contains("smerch") || path.contains("uragan") || path.contains("caesar")
                 || path.contains("archer") || path.contains("m777") || path.contains("d30")
                 || path.contains("d_30") || path.contains("thundart") || path.contains("hades")
-                || path.contains("mepac") || path.contains("sodayo_pick_up_rocket")
-                || path.contains("pick_up_rocket");
+                || path.contains("mepac") || path.contains("bkan")
+                || path.contains("sodayo_pick_up_rocket") || path.contains("pick_up_rocket");
     }
 
     public static List<VehicleCatalogEntry> scanCatalog() {
@@ -354,6 +377,7 @@ public final class HullClassifier {
             if (key == null) continue;
             String id = key.toString();
             String path = key.getPath().toLowerCase(Locale.ROOT);
+            if ("dragonrise_reforge:t90mhigh".equals(id)) continue;
             boolean isVehClass = false;
             try {
                 isVehClass = VehicleEntity.class.isAssignableFrom(type.getBaseClass());
@@ -374,15 +398,25 @@ public final class HullClassifier {
             String cat;
             String role;
             boolean drivable = eng == EngineType.TRACK || eng == EngineType.WHEEL || eng == EngineType.WHEELCHAIR;
-            if (!drivable && (path.contains("mortar") || path.contains("type_63") || path.contains("type63"))) {
+            if ("dragonrise_reforge:shield".equals(id)
+                    || "dragonrise_reforge:ammo_supply_station".equals(id)
+                    || "dragonrise_reforge:generator".equals(id)) {
+                cat = "OTHER";
+                role = "UTILITY";
+            } else if (!drivable && (path.contains("mortar") || path.contains("type_63") || path.contains("type63"))) {
                 cat = "MORTAR";
                 role = "MORTAR";
-            } else if (eng == EngineType.HELICOPTER || vt == VehicleType.HELICOPTER) {
-                cat = "HELI";
-                role = isTransportHeliPath(path) ? "TRANSPORT_HELI" : "ATTACK_HELI";
             } else if (eng == EngineType.AIRCRAFT || eng == EngineType.TOM6 || vt == VehicleType.AIRPLANE) {
                 cat = "PLANE";
                 role = classifyPlanePath(path, null).name();
+            } else if (eng == EngineType.HELICOPTER || vt == VehicleType.HELICOPTER) {
+                cat = "HELI";
+                role = isTransportHeliPath(path) ? "TRANSPORT_HELI" : "ATTACK_HELI";
+            } else if (vt == VehicleType.DEFENSE) {
+                cat = "EMPL";
+                if (isAirDefensePath(path) || vt == VehicleType.AA) role = "SPAA";
+                else if (isArtilleryPath(path)) role = "ARTILLERY";
+                else role = "EMPLACEMENT";
             } else if (drivable) {
                 cat = "GROUND";
                 if (isAirDefensePath(path) || vt == VehicleType.AA) role = "SPAA";
@@ -415,5 +449,253 @@ public final class HullClassifier {
         out.sort(Comparator.comparing(VehicleCatalogEntry::category).thenComparing(VehicleCatalogEntry::name));
         CATALOG_CACHE = List.copyOf(out);
         return CATALOG_CACHE;
+    }
+
+    public static String packNameForNamespace(@Nullable String namespace) {
+        if (namespace == null || namespace.isEmpty()) return "Modded Vehicle";
+        return switch (namespace.toLowerCase(Locale.ROOT)) {
+            case "superbwarfare" -> "Superb Warfare";
+            case "ultimaratio" -> "Ultima Ratio";
+            case "fcp" -> "Frontline Combat Pack";
+            case "dragonrise_reforge" -> "DragonRise: Reforge";
+            default -> namespace;
+        };
+    }
+
+    // Pure metadata builder for tooltips, WTHIT overlay, and Tablet catalog (JUnit-testable).
+    public static VehicleRoleInfo roleMetadata(String roleKey, String entityId,
+                                               boolean isRadarTruck, boolean isVlsSam,
+                                               boolean isSupplyTruck, boolean isUcav,
+                                               boolean isSsbn, int maxSeats) {
+        String ns = entityId.contains(":") ? entityId.substring(0, entityId.indexOf(':')) : "";
+        String pack = packNameForNamespace(ns);
+        String path = (entityId.contains(":") ? entityId.substring(entityId.indexOf(':') + 1) : entityId)
+                .toLowerCase(Locale.ROOT);
+        List<String> tags = new ArrayList<>();
+
+        if (isRadarTruck) {
+            tags.add("Air Surveillance Radar");
+            tags.add("Feeds Allied AA & Aircraft");
+            if (maxSeats > 0) tags.add("Crew: " + maxSeats);
+            return new VehicleRoleInfo("RADAR", "Air Defense Radar Truck", 0x22D3EE, List.copyOf(tags), pack);
+        }
+        if (isSsbn) {
+            tags.add("SLBM Strategic Artillery");
+            tags.add("Dive / Surface");
+            if (maxSeats > 0) tags.add("Crew: " + maxSeats);
+            return new VehicleRoleInfo("SSBN", "Ballistic Missile Submarine", 0x818CF8, List.copyOf(tags), pack);
+        }
+        if (isUcav) {
+            tags.add("Unmanned UCAV");
+            tags.add("Remote Strike / ISR");
+            return new VehicleRoleInfo("UCAV", "Unmanned Combat Drone (UCAV)", 0xC084FC, List.copyOf(tags), pack);
+        }
+        if (isSupplyTruck) {
+            tags.add("Ammo & Fuel Resupply");
+            tags.add("Logistics Shuttle");
+            if (maxSeats > 0) tags.add("Crew: " + maxSeats);
+            return new VehicleRoleInfo("LOGI", "Logistics / Supply Truck", 0xA3E635, List.copyOf(tags), pack);
+        }
+
+        String r = roleKey != null ? roleKey.toUpperCase(Locale.ROOT) : "CAR";
+        return switch (r) {
+            case "TANK" -> {
+                tags.add("Heavy Armor");
+                tags.add("Direct Fire Cannon");
+                if (maxSeats > 0) tags.add("Crew: " + maxSeats);
+                yield new VehicleRoleInfo("TANK", "Main Battle Tank (MBT)", 0xF59E0B, List.copyOf(tags), pack);
+            }
+            case "IFV_APC" -> {
+                tags.add("Armored Transport");
+                tags.add("Infantry Fire Support");
+                if (maxSeats > 0) tags.add("Seats: " + maxSeats);
+                yield new VehicleRoleInfo("IFV", "IFV / Armored Carrier", 0x38BDF8, List.copyOf(tags), pack);
+            }
+            case "SPAA" -> {
+                tags.add("Anti-Air Defense");
+                if (isVlsSam) tags.add("Long-Range VLS SAM");
+                if (path.contains("radar") || path.contains("ad") || path.contains("pantsir")
+                        || path.contains("gepard") || path.contains("flarak") || path.contains("tor")
+                        || path.contains("tunguska") || path.contains("mamba")) {
+                    tags.add("Air Radar Capable");
+                }
+                if (maxSeats > 0) tags.add("Crew: " + maxSeats);
+                yield new VehicleRoleInfo("SPAA", "Anti-Air (SPAA / SAM)", 0x34D399, List.copyOf(tags), pack);
+            }
+            case "ARTILLERY" -> {
+                tags.add(path.contains("grad") || path.contains("himars") || path.contains("m270")
+                        || path.contains("mlrs") || path.contains("rocket") || path.contains("hades")
+                        ? "MLRS / Rocket Artillery" : "High-Arc Howitzer");
+                tags.add("Artillery Radio Compatible");
+                if (maxSeats > 0) tags.add("Crew: " + maxSeats);
+                yield new VehicleRoleInfo("ARTY", "Mobile Artillery (Indirect)", 0xFB923C, List.copyOf(tags), pack);
+            }
+            case "PLANE_FIGHTER" -> {
+                tags.add("BVR Air-to-Air");
+                tags.add("Cobra Evasion");
+                tags.add("Needs Runway");
+                yield new VehicleRoleInfo("FTR", "Fighter Jet (Air Superiority)", 0x60A5FA, List.copyOf(tags), pack);
+            }
+            case "PLANE_ATTACK" -> {
+                tags.add("Close Air Support (CAS)");
+                tags.add("Radio Strike Compatible");
+                tags.add("Needs Runway");
+                yield new VehicleRoleInfo("CAS", "Attack Aircraft (CAS / Strike)", 0xF87171, List.copyOf(tags), pack);
+            }
+            case "PLANE_GUNSHIP" -> {
+                tags.add("Side-Firing Pylon Orbit");
+                tags.add("Radio Strike Compatible");
+                if (maxSeats > 0) tags.add("Crew: " + maxSeats);
+                yield new VehicleRoleInfo("GUNSHIP", "Heavy Gunship Aircraft", 0xEF4444, List.copyOf(tags), pack);
+            }
+            case "PLANE_TRANSPORT" -> {
+                tags.add("Paratrooper Drop");
+                tags.add("Radio Airdrop");
+                if (maxSeats > 0) tags.add("Seats: " + maxSeats);
+                yield new VehicleRoleInfo("TRANS", "Transport Aircraft (Paradrop)", 0xA3E635, List.copyOf(tags), pack);
+            }
+            case "ATTACK_HELI" -> {
+                tags.add("Hover Fire Support");
+                tags.add("Anti-Armor / Escort");
+                if (maxSeats > 0) tags.add("Crew: " + maxSeats);
+                yield new VehicleRoleInfo("A-HELI", "Attack Helicopter", 0x38BDF8, List.copyOf(tags), pack);
+            }
+            case "TRANSPORT_HELI" -> {
+                tags.add("Troop Airlift & Exfil");
+                tags.add("Fast-Rope Insertion");
+                if (maxSeats > 0) tags.add("Seats: " + maxSeats);
+                yield new VehicleRoleInfo("T-HELI", "Transport Helicopter", 0x4ADE80, List.copyOf(tags), pack);
+            }
+            case "SHIP" -> {
+                tags.add("Naval Vessel");
+                tags.add("Needs Naval Pier");
+                if (maxSeats > 0) tags.add("Crew: " + maxSeats);
+                yield new VehicleRoleInfo("SHIP", "Naval Warship / Patrol Boat", 0x38BDF8, List.copyOf(tags), pack);
+            }
+            case "MORTAR" -> {
+                tags.add("Indirect High-Arc Fire");
+                tags.add("Artillery Radio Compatible");
+                yield new VehicleRoleInfo("MORTAR", "Mortar / Rocket Emplacement", 0xFBBF24, List.copyOf(tags), pack);
+            }
+            case "EMPLACEMENT" -> {
+                tags.add("Static Defense / ATGM");
+                tags.add("Man with Infantry");
+                yield new VehicleRoleInfo("EMPL", "Static Turret / Emplacement", 0xCBD5E1, List.copyOf(tags), pack);
+            }
+            case "DRONE" -> {
+                tags.add("Remote Recon / Strike");
+                yield new VehicleRoleInfo("DRONE", "Tactical Drone", 0xC084FC, List.copyOf(tags), pack);
+            }
+            case "UTILITY" -> {
+                tags.add("Support Structure");
+                yield new VehicleRoleInfo("UTIL", "Support / Utility Asset", 0x94A3B8, List.copyOf(tags), pack);
+            }
+            default -> {
+                tags.add("Light Mobility");
+                if (maxSeats > 0) tags.add("Seats: " + maxSeats);
+                yield new VehicleRoleInfo("CAR", "Light Utility / Transport", 0x94A3B8, List.copyOf(tags), pack);
+            }
+        };
+    }
+
+    public static VehicleRoleInfo describeVehicleEntity(VehicleEntity v) {
+        ResourceLocation key = ForgeRegistries.ENTITY_TYPES.getKey(v.getType());
+        String id = key != null ? key.toString() : "";
+        String roleKey;
+        if (isMortar(v) || isType63(v)) {
+            roleKey = "MORTAR";
+        } else if (v instanceof com.atsuishio.superbwarfare.entity.vehicle.DroneEntity) {
+            roleKey = "DRONE";
+        } else if (DragonRiseCompat.isUtilityBuilding(v)) {
+            roleKey = "UTILITY";
+        } else {
+            roleKey = roleOf(v).name();
+        }
+        boolean isRadar = UltimaRatioCompat.isRadarVehicle(v);
+        boolean isVls = UltimaRatioCompat.isVlsSam(v);
+        boolean isSupply = DragonRiseCompat.isSupplyTruck(v);
+        boolean isUcav = com.poseidon.sem_classsystem.compat.sbw.air.UcavSupport.isUnmannedPlane(v);
+        boolean isSsbn = UltimaRatioCompat.isTriomphant(v);
+        return roleMetadata(roleKey, id, isRadar, isVls, isSupply, isUcav, isSsbn, Math.max(0, v.getMaxPassengers()));
+    }
+
+    @Nullable
+    public static VehicleRoleInfo describeEntityType(@Nullable EntityType<?> type) {
+        if (type == null) return null;
+        return ROLE_INFO_CACHE.computeIfAbsent(type, t -> {
+            ResourceLocation key = ForgeRegistries.ENTITY_TYPES.getKey(t);
+            if (key == null) return null;
+            String id = key.toString();
+            String path = key.getPath().toLowerCase(Locale.ROOT);
+            boolean isVehClass = false;
+            try {
+                isVehClass = VehicleEntity.class.isAssignableFrom(t.getBaseClass());
+            } catch (Throwable ignored) {
+            }
+            DefaultVehicleData data = null;
+            try {
+                data = VehicleData.getDefault(t);
+            } catch (Throwable ignored) {
+            }
+            boolean hasData = data != null && data.getId() != null && !data.getId().isEmpty()
+                    && (data.getMaxHealth() > 0.0F || isVehClass || path.contains("mortar") || path.contains("type_63"));
+            if (!isVehClass && !hasData) return null;
+
+            int maxSeats = 0;
+            try {
+                if (data != null && data.seats() != null) {
+                    maxSeats = data.seats().size();
+                }
+            } catch (Throwable ignored) {
+            }
+
+            Role worldOv = WORLD_ROLE_OVERRIDES.get(id);
+            String roleKey;
+            if (worldOv != null) {
+                roleKey = worldOv.name();
+            } else {
+                EngineType eng = data != null && data.getEngineType() != null ? data.getEngineType() : EngineType.EMPTY;
+                VehicleType vt = data != null && data.getType() != null ? data.getType() : VehicleType.EMPTY;
+                boolean drivable = eng == EngineType.TRACK || eng == EngineType.WHEEL || eng == EngineType.WHEELCHAIR;
+                if ("dragonrise_reforge:shield".equals(id)
+                        || "dragonrise_reforge:ammo_supply_station".equals(id)
+                        || "dragonrise_reforge:generator".equals(id)) {
+                    roleKey = "UTILITY";
+                } else if (!drivable && (path.contains("mortar") || path.contains("type_63") || path.contains("type63"))) {
+                    roleKey = "MORTAR";
+                } else if (eng == EngineType.AIRCRAFT || eng == EngineType.TOM6 || vt == VehicleType.AIRPLANE) {
+                    roleKey = classifyPlanePath(path, null).name();
+                } else if (eng == EngineType.HELICOPTER || vt == VehicleType.HELICOPTER) {
+                    roleKey = isTransportHeliPath(path) ? "TRANSPORT_HELI" : "ATTACK_HELI";
+                } else if (vt == VehicleType.DRONE) {
+                    roleKey = "DRONE";
+                } else if (vt == VehicleType.DEFENSE || eng == EngineType.FIXED || eng == EngineType.EMPTY) {
+                    if (isAirDefensePath(path) || vt == VehicleType.AA) roleKey = "SPAA";
+                    else if (isArtilleryPath(path) || vt == VehicleType.ARTILLERY) roleKey = "ARTILLERY";
+                    else roleKey = "EMPLACEMENT";
+                } else if (drivable) {
+                    if (isAirDefensePath(path) || vt == VehicleType.AA) roleKey = "SPAA";
+                    else if (isArtilleryPath(path) || path.contains("mortar") || vt == VehicleType.ARTILLERY) roleKey = "ARTILLERY";
+                    else if (vt == VehicleType.APC) roleKey = "IFV_APC";
+                    else if (vt == VehicleType.TANK || eng == EngineType.TRACK) roleKey = "TANK";
+                    else roleKey = "CAR";
+                } else if (eng == EngineType.SHIP || vt == VehicleType.BOAT) {
+                    roleKey = "SHIP";
+                } else {
+                    roleKey = "CAR";
+                }
+            }
+
+            boolean isRadar = path.contains("mamba_radar") || path.contains("samp_t_ng") || path.endsWith("_radar");
+            boolean isVls = path.contains("mamba") && !isRadar;
+            boolean isSupply = path.equals("mv3_supply") || path.equals("ural4320_supply");
+            boolean isUcav = path.contains("reaper") || path.contains("mq9") || path.contains("mq_9") || path.contains("vsr700");
+            boolean isSsbn = path.contains("triomphant");
+            return roleMetadata(roleKey, id, isRadar, isVls, isSupply, isUcav, isSsbn, maxSeats);
+        });
+    }
+
+    public static void clearRoleInfoCache() {
+        ROLE_INFO_CACHE.clear();
     }
 }

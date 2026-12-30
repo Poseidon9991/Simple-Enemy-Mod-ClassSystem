@@ -3,6 +3,7 @@ package com.poseidon.sem_classsystem.mixin;
 
 // Our helper modules & raid/hostile tracking
 import com.poseidon.sem_classsystem.bridge.IClassifiedUnit;
+import com.poseidon.sem_classsystem.bridge.ILodUnit;
 import com.poseidon.sem_classsystem.compat.sbw.SbwCompat;
 import com.poseidon.sem_classsystem.entity.UnitCrewPresentation;
 import com.poseidon.sem_classsystem.entity.VdfUnitEntity;
@@ -48,7 +49,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 // "implements IClassifiedUnit" = interface injection: after weaving, every
 // SEM unit also answers our semcs$getWeaponClass()/semcs$setWeaponClass().
 @Mixin(AbstractUnit.class)
-public abstract class MixinAbstractUnit implements IClassifiedUnit {
+public abstract class MixinAbstractUnit implements IClassifiedUnit, ILodUnit {
 
     static {
         UnitCrewPresentation.touchAbstractUnitKeys();
@@ -70,6 +71,47 @@ public abstract class MixinAbstractUnit implements IClassifiedUnit {
 
     @Unique
     private WeaponClass semcs$effCacheClass = null;
+
+    @Unique private byte semcs$lodTier = 0;
+    @Unique private long semcs$lodStamp = 0L;
+    @Unique private long semcs$lodWakeUntil = 0L;
+    @Unique private int semcs$lodWakeTargetId = -1;
+
+    @Override
+    public byte semcs$lodTier() {
+        return this.semcs$lodTier;
+    }
+
+    @Override
+    public long semcs$lodStamp() {
+        return this.semcs$lodStamp;
+    }
+
+    @Override
+    public void semcs$setLod(byte tier, long gameTime) {
+        this.semcs$lodTier = tier;
+        this.semcs$lodStamp = gameTime;
+    }
+
+    @Override
+    public long semcs$lodWakeUntil() {
+        return this.semcs$lodWakeUntil;
+    }
+
+    @Override
+    public void semcs$setLodWakeUntil(long gameTime) {
+        this.semcs$lodWakeUntil = gameTime;
+    }
+
+    @Override
+    public int semcs$lodWakeTargetId() {
+        return this.semcs$lodWakeTargetId;
+    }
+
+    @Override
+    public void semcs$setLodWakeTargetId(int id) {
+        this.semcs$lodWakeTargetId = id;
+    }
 
     // IClassifiedUnit implementation - the interface methods are just
     // accessors around our @Unique field.
@@ -202,7 +244,11 @@ public abstract class MixinAbstractUnit implements IClassifiedUnit {
     @Inject(method = "tick", at = @At("TAIL"))
     private void semcs$tickRaidAndHostileSense(CallbackInfo ci) {
         AbstractUnit self = (AbstractUnit) (Object) this;
-        if (self.level().isClientSide || !self.isAlive() || self.isPassenger()) {
+        if (self.level().isClientSide || !self.isAlive()) {
+            return;
+        }
+        UnitCrewPresentation.tickParachuteState(self);
+        if (self.isPassenger()) {
             return;
         }
         if ((self.tickCount + self.getId()) % 10 != 0) {

@@ -65,6 +65,7 @@ public class SemcsOrderOption extends RightClickOption {
     public enum Action {
         // Combat
         ATTACK_THAT("attack_that", false, Category.ATTACK),
+        SBW_TAXI_ATTACK("taxi_attack", false, Category.ATTACK),
         SBW_FIRE_MISSION("fire_mission", true, Category.ATTACK),
         SBW_DRONE_STRIKE("drone_strike", true, Category.ATTACK),
         // Contextual vehicle / crew ops
@@ -73,16 +74,22 @@ public class SemcsOrderOption extends RightClickOption {
         SBW_OPERATE_DRONE("operate_drone", true, Category.DUTY),
         SBW_DISMOUNT("dismount_vehicle", false, Category.MOVEMENT),
         // Movement & parking
+        SBW_TAXI_LAND("taxi_fly_land", true, Category.MOVEMENT),
+        SBW_TAXI_MOVE("taxi_fly_hover", true, Category.MOVEMENT),
+        SBW_TAXI_HOLD("taxi_hold", false, Category.STANCE),
+        SBW_TAXI_RTB("taxi_rtb", false, Category.DUTY),
         MOVE("move_here", true, Category.MOVEMENT),
         FOLLOW("follow_me", false, Category.MOVEMENT),
         SBW_HELI_LAND("heli_land", true, Category.MOVEMENT),
         SBW_HELI_TAKEOFF("heli_takeoff", false, Category.MOVEMENT),
+        SBW_HELI_AIRLIFT("heli_airlift", true, Category.MOVEMENT),
         SBW_HELI_EXFIL("heli_exfil", true, Category.MOVEMENT),
         SBW_PARK_DEPOT("park_depot", true, Category.DUTY),
         SBW_PARK_HERE("park_here", true, Category.DUTY),
         SBW_BEACH_ASSAULT("beach_assault", true, Category.ATTACK),
         SBW_SUB_DEPTH("sub_toggle_depth", false, Category.STANCE),
         SBW_TOGGLE_LOGI("toggle_logistics", false, Category.DUTY),
+        SBW_LAY_MINEFIELD("lay_minefield", true, Category.DUTY),
         // Plane combat mode
         SBW_AIR_MULTI("air_mode_multi", false, Category.STANCE),
         SBW_AIR_CAP("air_mode_cap", false, Category.MOVEMENT),
@@ -99,6 +106,9 @@ public class SemcsOrderOption extends RightClickOption {
         FLY_PATROL_REGION("fly_patrol_region", true, Category.MOVEMENT),
         PLOT_FLY_ROUTE("plot_fly_route", false, Category.MOVEMENT),
         RETURN_POST("return_post", false, Category.DUTY),
+        // Squad & Brigade quick selection
+        SELECT_SQUAD("select_squad", false, Category.DUTY),
+        SELECT_BRIGADE("select_brigade", false, Category.DUTY),
         // Utility & claims
         COPY_RADIO_COORD("copy_radio_coord", false, Category.CLAIM),
         CLAIM_CHUNK("claim_chunk", true, Category.CLAIM),
@@ -249,9 +259,23 @@ public class SemcsOrderOption extends RightClickOption {
     private final int attackTargetId;
     private final String attackTargetLabel;
     private final int radioSlot;
+    private final String ctxSquadId;
+    private final String ctxBrigadeName;
 
     private static String resolveLabelKey(Action action, String attackTargetLabel,
-                                          SelectionCtx ctx, @Nullable VehicleMarker veh) {
+                                          SelectionCtx ctx, @Nullable VehicleMarker veh,
+                                          @Nullable VehicleMarker riddenVeh) {
+        if (action == Action.SBW_TAXI_MOVE && riddenVeh != null) {
+            String role = riddenVeh.roleTag();
+            if ("HELI".equals(role)) return "gui.sem_classsystem.map.taxi_fly_hover";
+            if ("SHIP".equals(role) || "SSBN".equals(role)) return "gui.sem_classsystem.map.taxi_sail_here";
+            return "gui.sem_classsystem.map.taxi_drive_here";
+        }
+        if (action == Action.SBW_TAXI_RTB && riddenVeh != null) {
+            String role = riddenVeh.roleTag();
+            if ("SHIP".equals(role) || "SSBN".equals(role)) return "gui.sem_classsystem.map.taxi_rtb_pier";
+            return "gui.sem_classsystem.map.taxi_rtb";
+        }
         if (action == Action.ATTACK_THAT && (attackTargetLabel == null || attackTargetLabel.isEmpty())) {
             return "gui.sem_classsystem.map.attack_designated";
         }
@@ -262,8 +286,19 @@ public class SemcsOrderOption extends RightClickOption {
         if (action == Action.SBW_HELI_LAND && ctx.isOnlyPlanes()) {
             return "gui.sem_classsystem.map.plane_land";
         }
-        if (action == Action.SBW_HELI_TAKEOFF && ctx.isOnlyPlanes()) {
-            return "gui.sem_classsystem.map.plane_takeoff";
+        if (action == Action.SBW_HELI_TAKEOFF) {
+            if (veh != null && !veh.label().isEmpty()
+                    && ("PLANE".equals(veh.roleTag()) || "HELI".equals(veh.roleTag()))
+                    && veh.ownedCrewIds() != null && veh.ownedCrewIds().length > 0
+                    && ctx.count() <= 0) {
+                return "gui.sem_classsystem.map.launch_target_aircraft";
+            }
+            if (ctx.isOnlyPlanes() || (ctx.hasPlane() && !ctx.hasHeli())) {
+                return "gui.sem_classsystem.map.plane_takeoff";
+            }
+            if (ctx.hasPlane() && ctx.hasHeli()) {
+                return "gui.sem_classsystem.map.plane_takeoff";
+            }
         }
         if (action == Action.SBW_FIRE_MISSION && ctx.isOnlyPlanes()) {
             return "gui.sem_classsystem.map.air_strike";
@@ -285,8 +320,9 @@ public class SemcsOrderOption extends RightClickOption {
     public SemcsOrderOption(int index, IRightClickableElement target, Action action,
                             int x, int y, int z, ResourceKey<Level> dimension,
                             SelectionCtx ctx, int attackTargetId, String attackTargetLabel,
-                            @Nullable VehicleMarker clickedVeh, int radioSlot) {
-        super(resolveLabelKey(action, attackTargetLabel, ctx, clickedVeh), action.category.style, index, target);
+                            @Nullable VehicleMarker clickedVeh, @Nullable VehicleMarker riddenVeh,
+                            int radioSlot, String ctxSquadId, String ctxBrigadeName) {
+        super(resolveLabelKey(action, attackTargetLabel, ctx, clickedVeh, riddenVeh), action.category.style, index, target);
         this.action = action;
         this.x = x;
         this.y = y;
@@ -295,20 +331,30 @@ public class SemcsOrderOption extends RightClickOption {
         this.attackTargetId = attackTargetId;
         this.attackTargetLabel = attackTargetLabel == null ? "" : attackTargetLabel;
         this.radioSlot = radioSlot;
+        this.ctxSquadId = ctxSquadId == null ? "" : ctxSquadId;
+        this.ctxBrigadeName = ctxBrigadeName == null ? "" : ctxBrigadeName;
 
         boolean clickedHasOwnCrew = clickedVeh != null
                 && clickedVeh.ownedCrewIds() != null && clickedVeh.ownedCrewIds().length > 0;
         int selectedCount = ctx.count();
         setActive(true);
-        if (action == Action.COPY_RADIO_COORD) {
+        if (action == Action.SELECT_SQUAD) {
+            setNameFormatArgs(this.ctxSquadId);
+        } else if (action == Action.SELECT_BRIGADE) {
+            setNameFormatArgs(this.ctxBrigadeName);
+        } else if (action == Action.COPY_RADIO_COORD) {
             setNameFormatArgs(radioSlot + 1);
+        } else if (action == Action.SBW_TAXI_ATTACK && !this.attackTargetLabel.isEmpty()) {
+            setNameFormatArgs(this.attackTargetLabel);
         } else if (action == Action.ATTACK_THAT && !this.attackTargetLabel.isEmpty()) {
             setNameFormatArgs(this.attackTargetLabel, selectedCount);
         } else if (clickedVeh != null && !clickedVeh.label().isEmpty()
                 && ((action == Action.SBW_BOARD_VEH && !clickedVeh.isMortar() && !"DRONE".equals(clickedVeh.roleTag()))
                 || (action == Action.SBW_MAN_MORTAR && clickedVeh.isMortar())
-                || (action == Action.SBW_DISMOUNT && clickedHasOwnCrew))) {
-            int countArg = (action == Action.SBW_DISMOUNT && selectedCount <= 0)
+                || (action == Action.SBW_DISMOUNT && clickedHasOwnCrew)
+                || (action == Action.SBW_HELI_TAKEOFF && clickedHasOwnCrew && selectedCount <= 0
+                && ("PLANE".equals(clickedVeh.roleTag()) || "HELI".equals(clickedVeh.roleTag()))))) {
+            int countArg = ((action == Action.SBW_DISMOUNT || action == Action.SBW_HELI_TAKEOFF) && selectedCount <= 0)
                     ? clickedVeh.ownedCrewIds().length : selectedCount;
             setNameFormatArgs(clickedVeh.label(), countArg);
         } else {
@@ -329,6 +375,22 @@ public class SemcsOrderOption extends RightClickOption {
         int chunkZ = this.z >> 4;
 
         switch (this.action) {
+            case SELECT_SQUAD -> {
+                if (!this.ctxSquadId.isEmpty()) {
+                    int n = UnitMarkerStore.selectSquad(this.ctxSquadId, Screen.hasShiftDown());
+                    UiSounds.confirm();
+                    hint("message.sem_classsystem.map.squad_selected", this.ctxSquadId, n);
+                }
+                return;
+            }
+            case SELECT_BRIGADE -> {
+                if (!this.ctxBrigadeName.isEmpty()) {
+                    int n = UnitMarkerStore.selectBrigade(this.ctxBrigadeName, Screen.hasShiftDown());
+                    UiSounds.confirm();
+                    hint("message.sem_classsystem.map.brigade_selected", this.ctxBrigadeName, n);
+                }
+                return;
+            }
             case CLAIM_CHUNK -> {
                 SemcsNetwork.CHANNEL.sendToServer(
                         new PacketClaimChunk(dim, chunkX, chunkZ, true));
@@ -403,15 +465,39 @@ public class SemcsOrderOption extends RightClickOption {
                 }
                 return;
             }
+            case SBW_TAXI_LAND, SBW_TAXI_MOVE, SBW_TAXI_HOLD, SBW_TAXI_RTB, SBW_TAXI_ATTACK -> {
+                if ((this.action.positional || this.action == Action.SBW_TAXI_ATTACK)
+                        && !dim.equals(player.level().dimension().location().toString())) {
+                    hint("message.sem_classsystem.map.wrong_dimension");
+                    return;
+                }
+                if (this.action == Action.SBW_TAXI_ATTACK && this.attackTargetId < 0) {
+                    return;
+                }
+                BlockPos pos = this.action.positional ? BlockPos.containing(destination(player)) : null;
+                PacketSbwOrder.Action pktAction = switch (this.action) {
+                    case SBW_TAXI_LAND -> PacketSbwOrder.Action.PASSENGER_GO_LAND;
+                    case SBW_TAXI_MOVE -> PacketSbwOrder.Action.PASSENGER_GO_MOVE;
+                    case SBW_TAXI_HOLD -> PacketSbwOrder.Action.PASSENGER_HOLD;
+                    case SBW_TAXI_RTB -> PacketSbwOrder.Action.PASSENGER_RTB;
+                    default -> PacketSbwOrder.Action.PASSENGER_ATTACK;
+                };
+                int entId = (this.action == Action.SBW_TAXI_ATTACK) ? this.attackTargetId : -1;
+                SemcsNetwork.CHANNEL.sendToServer(new PacketSbwOrder(pktAction, new int[0], pos, entId));
+                UiSounds.confirm();
+                return;
+            }
             case SBW_FIRE_MISSION, SBW_BOARD_VEH, SBW_MAN_MORTAR, SBW_DISMOUNT, SBW_PARK_DEPOT, SBW_PARK_HERE,
-                    SBW_BEACH_ASSAULT, SBW_SUB_DEPTH, SBW_TOGGLE_LOGI,
-                    SBW_OPERATE_DRONE, SBW_DRONE_STRIKE, SBW_HELI_LAND, SBW_HELI_TAKEOFF, SBW_HELI_EXFIL -> {
+                    SBW_BEACH_ASSAULT, SBW_SUB_DEPTH, SBW_TOGGLE_LOGI, SBW_LAY_MINEFIELD,
+                    SBW_OPERATE_DRONE, SBW_DRONE_STRIKE, SBW_HELI_LAND, SBW_HELI_TAKEOFF,
+                    SBW_HELI_AIRLIFT, SBW_HELI_EXFIL -> {
                 Set<Integer> ids = UnitMarkerStore.selectedUnitIds();
                 VehicleMarker clickedVeh = UnitMarkerStore.rightClickedVehicle();
                 int[] rawIds;
                 if (!ids.isEmpty()) {
                     rawIds = ids.stream().mapToInt(Integer::intValue).toArray();
-                } else if (this.action == Action.SBW_DISMOUNT && clickedVeh != null
+                } else if ((this.action == Action.SBW_DISMOUNT || this.action == Action.SBW_HELI_TAKEOFF)
+                        && clickedVeh != null
                         && clickedVeh.ownedCrewIds() != null && clickedVeh.ownedCrewIds().length > 0) {
                     rawIds = clickedVeh.ownedCrewIds();
                 } else {
@@ -446,10 +532,12 @@ public class SemcsOrderOption extends RightClickOption {
                     case SBW_DRONE_STRIKE -> PacketSbwOrder.Action.DRONE_STRIKE;
                     case SBW_HELI_LAND -> PacketSbwOrder.Action.HELI_LAND_HERE;
                     case SBW_HELI_TAKEOFF -> PacketSbwOrder.Action.HELI_TAKEOFF;
+                    case SBW_HELI_AIRLIFT -> PacketSbwOrder.Action.HELI_AIRLIFT;
                     case SBW_HELI_EXFIL -> PacketSbwOrder.Action.HELI_EXFIL;
                     case SBW_BEACH_ASSAULT -> PacketSbwOrder.Action.SHIP_BEACH_ASSAULT;
                     case SBW_SUB_DEPTH -> PacketSbwOrder.Action.SUB_TOGGLE_DEPTH;
                     case SBW_TOGGLE_LOGI -> PacketSbwOrder.Action.TOGGLE_LOGISTICS_MODE;
+                    case SBW_LAY_MINEFIELD -> PacketSbwOrder.Action.LAY_MINEFIELD;
                     default -> PacketSbwOrder.Action.DISMOUNT_VEHICLE;
                 };
                 SemcsNetwork.CHANNEL.sendToServer(new PacketSbwOrder(pktAction, rawIds, pos, targetEntId));
@@ -550,18 +638,60 @@ public class SemcsOrderOption extends RightClickOption {
         boolean sbwLoaded = SbwCompat.isLoaded();
         SelectionCtx ctx = SelectionCtx.build();
         VehicleMarker clickedVeh = UnitMarkerStore.rightClickedVehicle();
+        VehicleMarker riddenVeh = sbwLoaded ? findRiddenAlliedVehicle(player) : null;
+        boolean riddenIsHeli = riddenVeh != null && "HELI".equals(riddenVeh.roleTag());
+        boolean riddenCanDrive = riddenVeh != null && (riddenIsHeli
+                || "SHIP".equals(riddenVeh.roleTag()) || "SSBN".equals(riddenVeh.roleTag())
+                || "TANK".equals(riddenVeh.roleTag()) || "IFV".equals(riddenVeh.roleTag())
+                || "SPAA".equals(riddenVeh.roleTag()) || "ARTY".equals(riddenVeh.roleTag())
+                || "CAR".equals(riddenVeh.roleTag()));
+        boolean hasOwnedHeli = sbwLoaded && UnitMarkerStore.hasAnyOwnedHeli();
         boolean clickedHasOwnCrew = clickedVeh != null
                 && clickedVeh.ownedCrewIds() != null && clickedVeh.ownedCrewIds().length > 0;
         boolean clickedIsMortar = clickedVeh != null && clickedVeh.isMortar();
         boolean clickedIsDrone = clickedVeh != null && "DRONE".equals(clickedVeh.roleTag());
         boolean clickedIsBoardable = clickedVeh != null && !clickedIsMortar && !clickedIsDrone
                 && clickedVeh.crewAllegiance() != 2;
+        boolean clickedParkedOwnAir = clickedHasOwnCrew
+                && ("PLANE".equals(clickedVeh.roleTag()) || "HELI".equals(clickedVeh.roleTag()))
+                && ("PARKED".equals(clickedVeh.statusTag()) || "NO FUEL".equals(clickedVeh.statusTag())
+                || clickedVeh.statusTag() == null || clickedVeh.statusTag().isEmpty());
         int radioSlot = (player != null && sbwLoaded) ? findEmptyRadioSlot(player) : -1;
+
+        String ctxSquadId = "";
+        String ctxBrigadeName = "";
+        UnitMarker ctxUnit = UnitMarkerStore.rightClickedUnit();
+        if (ctxUnit == null || ctxUnit.allegiance() != UnitMarker.Allegiance.OWN || ctxUnit.squad().isEmpty()) {
+            ctxUnit = null;
+            if (clickedVeh != null && clickedVeh.ownedCrewIds() != null) {
+                for (int cid : clickedVeh.ownedCrewIds()) {
+                    UnitMarker cm = UnitMarkerStore.marker(cid);
+                    if (cm != null && cm.allegiance() == UnitMarker.Allegiance.OWN && !cm.squad().isEmpty()) {
+                        ctxUnit = cm;
+                        break;
+                    }
+                }
+            }
+            if (ctxUnit == null) {
+                for (int sid : UnitMarkerStore.selectedUnitIds()) {
+                    UnitMarker sm = UnitMarkerStore.marker(sid);
+                    if (sm != null && !sm.squad().isEmpty()) {
+                        ctxUnit = sm;
+                        break;
+                    }
+                }
+            }
+        }
+        if (ctxUnit != null) {
+            ctxSquadId = ctxUnit.squad();
+            ctxBrigadeName = ctxUnit.brigade() != null ? ctxUnit.brigade() : "";
+        }
 
         for (Action action : Action.values()) {
             boolean show = switch (action) {
                 // Combat
                 case ATTACK_THAT -> ctx.count() > 0 && attackTargetId >= 0;
+                case SBW_TAXI_ATTACK -> riddenCanDrive && attackTargetId >= 0;
                 case SBW_FIRE_MISSION -> sbwLoaded && ctx.count() > 0 && ctx.hasIndirectFire();
                 case SBW_DRONE_STRIKE -> sbwLoaded && ctx.count() > 0 && ctx.hasDrone();
                 // Contextual vehicle / crew ops
@@ -573,14 +703,20 @@ public class SemcsOrderOption extends RightClickOption {
                         && (clickedIsDrone || clickedVeh == null);
                 case SBW_DISMOUNT -> sbwLoaded && (ctx.hasMountedOrCrew() || clickedHasOwnCrew);
                 // Movement & parking
+                case SBW_TAXI_LAND -> riddenIsHeli;
+                case SBW_TAXI_MOVE -> riddenCanDrive;
+                case SBW_TAXI_HOLD -> riddenCanDrive;
+                case SBW_TAXI_RTB -> riddenCanDrive;
                 case MOVE, FOLLOW -> ctx.count() > 0;
                 case SBW_HELI_LAND -> sbwLoaded && ctx.hasAirVeh() && !ctx.allAirParked();
-                case SBW_HELI_TAKEOFF -> sbwLoaded && ctx.hasAirVeh() && !ctx.allAirAirborne();
+                case SBW_HELI_TAKEOFF -> sbwLoaded && ((ctx.hasAirVeh() && !ctx.allAirAirborne()) || clickedParkedOwnAir);
+                case SBW_HELI_AIRLIFT -> sbwLoaded && (ctx.hasHeli() || (ctx.hasInfantry() && hasOwnedHeli));
                 case SBW_HELI_EXFIL -> sbwLoaded && ctx.hasHeli();
                 case SBW_PARK_DEPOT, SBW_PARK_HERE -> sbwLoaded && ctx.hasParkableVeh();
                 case SBW_BEACH_ASSAULT -> sbwLoaded && ctx.hasShip() && !ctx.hasSsbn();
                 case SBW_SUB_DEPTH -> sbwLoaded && ctx.hasSsbn();
                 case SBW_TOGGLE_LOGI -> sbwLoaded && (ctx.hasGroundVeh() || (ctx.hasShip() && !ctx.hasSsbn()));
+                case SBW_LAY_MINEFIELD -> sbwLoaded && ctx.hasInfantry();
                 // Plane combat mode (hide mode already shared by all selected planes)
                 case SBW_AIR_MULTI -> sbwLoaded && ctx.hasPlane() && ctx.uniformAirMode() != 0;
                 case SBW_AIR_CAP -> sbwLoaded && ctx.hasPlane() && ctx.uniformAirMode() != 1;
@@ -595,6 +731,9 @@ public class SemcsOrderOption extends RightClickOption {
                 case FLY_PATROL_REGION -> ctx.count() > 0 && clickedMine && (ctx.hasMage() || ctx.hasAirVeh());
                 case PLOT_FLY_ROUTE -> ctx.hasMage() || ctx.hasAirVeh();
                 case RETURN_POST -> ctx.hasOnDuty();
+                // Squad & Brigade quick selection
+                case SELECT_SQUAD -> !ctxSquadId.isEmpty();
+                case SELECT_BRIGADE -> !ctxBrigadeName.isEmpty();
                 // Utility & claims
                 case COPY_RADIO_COORD -> radioSlot >= 0;
                 case CLAIM_CHUNK -> !clickedClaimed;
@@ -605,9 +744,25 @@ public class SemcsOrderOption extends RightClickOption {
             }
             options.add(new SemcsOrderOption(firstIndex + options.size(), target, action,
                     x, y, z, dimension, ctx, attackTargetId, attackTargetLabel,
-                    clickedVeh, radioSlot));
+                    clickedVeh, riddenVeh, radioSlot, ctxSquadId, ctxBrigadeName));
         }
         return options;
+    }
+
+    // Detects when the local player is riding as a passenger (seat 1+) in an owned/teammate
+    // AI-driven vehicle so the map right-click menu offers direct chauffeur commands.
+    @Nullable
+    private static VehicleMarker findRiddenAlliedVehicle(@Nullable LocalPlayer player) {
+        if (player == null) return null;
+        net.minecraft.world.entity.Entity veh = player.getVehicle();
+        if (veh == null) return null;
+        net.minecraft.world.entity.Entity driver = veh.getFirstPassenger();
+        if (driver == null || driver == player) return null;
+        VehicleMarker vm = UnitMarkerStore.vehicleMarkerById(veh.getId());
+        if (vm == null || (vm.crewAllegiance() != 1 && vm.crewAllegiance() != 3)) {
+            return null;
+        }
+        return vm;
     }
 
     // Returns the first empty preset slot index (0..PRESET_COUNT-1) on the first

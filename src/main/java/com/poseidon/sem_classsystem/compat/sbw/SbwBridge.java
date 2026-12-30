@@ -4,6 +4,7 @@ import com.poseidon.sem_classsystem.block.VehicleDepotBlockEntity;
 import com.poseidon.sem_classsystem.map.VehicleCatalogEntry;
 import com.poseidon.sem_classsystem.map.VehicleMarker;
 import com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio;
+import com.poseidon.sem_classsystem.network.PacketSbwOrder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -35,7 +36,7 @@ public interface SbwBridge {
     @Nullable
     String getUnitSbwBadge(Mob mob);
 
-    void handleOrder(ServerPlayer sender, int actionOrdinal, int[] unitIds,
+    void handleOrder(ServerPlayer sender, PacketSbwOrder.Action action, int[] unitIds,
                      @Nullable BlockPos targetPos, int targetEntityId);
 
     void trySpawnHostileRaidSupport(ServerLevel level, Mob unit, BlockPos spawnPos, boolean isCommander);
@@ -87,4 +88,12 @@ public interface SbwBridge {
     boolean hasPierWater(net.minecraft.world.level.Level level, BlockPos pierPos);
 
     List<com.poseidon.sem_classsystem.map.DepotPadMarker> collectDepotPadMarkers(ServerLevel level, ServerPlayer viewer);
+
+    Set<Integer> collectLockedEntityIds(ServerLevel level, ServerPlayer viewer);
+
+    Set<Integer> collectRadarAirEntityIds(ServerLevel level, ServerPlayer viewer);
+
+    void appendVehicleWailaData(Entity entity, net.minecraft.nbt.CompoundTag tag);
+
+    void registerClientTooltips();
 }

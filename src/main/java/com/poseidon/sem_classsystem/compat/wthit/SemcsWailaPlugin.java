@@ -46,6 +46,9 @@ public class SemcsWailaPlugin implements IWailaPlugin {
         // hierarchy but still deserves the faction/class overlay.
         registrar.entityData(new UnitDataProvider(), net.minecraft.world.entity.LivingEntity.class);
         registrar.body(new UnitComponentProvider(), net.minecraft.world.entity.LivingEntity.class);
+        // SBW / Ultima Ratio / FCP / DragonRise vehicle role & tactical telemetry overlay (zero SBW imports!)
+        registrar.entityData(new VehicleDataProvider(), net.minecraft.world.entity.Entity.class);
+        registrar.body(new VehicleComponentProvider(), net.minecraft.world.entity.Entity.class);
     }
 
     // Server side: stamps the unit's class + faction into the synced NBT blob.
@@ -125,6 +128,59 @@ public class SemcsWailaPlugin implements IWailaPlugin {
                                 + "Energy " + raw.getInt(TAG_ENERGY) + "/20  "
                                 + "Morale " + raw.getInt(TAG_MORALE))
                         .withStyle(ChatFormatting.GOLD));
+            }
+        }
+    }
+
+    private static final class VehicleDataProvider implements IDataProvider<net.minecraft.world.entity.Entity> {
+        @Override
+        public void appendData(IDataWriter data, IServerAccessor<net.minecraft.world.entity.Entity> accessor,
+                               IPluginConfig config) {
+            net.minecraft.world.entity.Entity target = accessor.getTarget();
+            if (!com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isVehicle(target)) {
+                return;
+            }
+            com.poseidon.sem_classsystem.compat.sbw.SbwCompat.appendVehicleWailaData(target, data.raw());
+        }
+    }
+
+    private static final class VehicleComponentProvider implements IEntityComponentProvider {
+        @Override
+        public void appendBody(ITooltip tooltip, IEntityAccessor accessor, IPluginConfig config) {
+            CompoundTag raw = accessor.getData().raw();
+            if (!raw.getBoolean("semcs_veh")) {
+                return;
+            }
+            String code = raw.getString("semcs_veh_code");
+            String role = raw.getString("semcs_veh_role");
+            int color = raw.getInt("semcs_veh_color");
+            tooltip.addLine(Component.literal("SEMC Role: ").withStyle(ChatFormatting.GRAY)
+                    .append(Component.literal("[" + code + "] " + role)
+                            .withStyle(style -> style.withColor(color).withBold(true))));
+            String caps = raw.getString("semcs_veh_caps");
+            if (!caps.isEmpty()) {
+                tooltip.addLine(Component.literal(caps).withStyle(ChatFormatting.AQUA));
+            }
+            int crew = raw.getInt("semcs_veh_crew");
+            int maxCrew = raw.getInt("semcs_veh_maxcrew");
+            int fuel = raw.contains("semcs_veh_fuel") ? raw.getInt("semcs_veh_fuel") : -1;
+            String status = raw.getString("semcs_veh_status");
+            net.minecraft.network.chat.MutableComponent telemetry = Component.literal("Crew: " + crew + "/" + maxCrew)
+                    .withStyle(ChatFormatting.GRAY);
+            if (fuel >= 0) {
+                ChatFormatting fCol = fuel == 0 ? ChatFormatting.RED
+                        : (fuel <= 20 ? ChatFormatting.YELLOW : ChatFormatting.GREEN);
+                telemetry.append(Component.literal("  |  Fuel: " + fuel + "%").withStyle(fCol));
+            }
+            if (!status.isEmpty()) {
+                ChatFormatting sCol = "NO FUEL".equals(status) || "EVADING".equals(status)
+                        ? ChatFormatting.RED : ChatFormatting.GOLD;
+                telemetry.append(Component.literal("  |  " + status).withStyle(sCol));
+            }
+            tooltip.addLine(telemetry);
+            String pack = raw.getString("semcs_veh_pack");
+            if (!pack.isEmpty()) {
+                tooltip.addLine(Component.literal("Pack: " + pack).withStyle(ChatFormatting.DARK_GRAY));
             }
         }
     }

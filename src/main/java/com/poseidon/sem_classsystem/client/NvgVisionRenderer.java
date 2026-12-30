@@ -76,6 +76,13 @@ public final class NvgVisionRenderer {
 
     private static final List<BlockPos> CACHED_HEAT_BLOCKS = new ArrayList<>();
     private static long lastHeatScanTick = -100L;
+    private static int lastHeatOriginX = Integer.MIN_VALUE;
+    private static int lastHeatOriginY = Integer.MIN_VALUE;
+    private static int lastHeatOriginZ = Integer.MIN_VALUE;
+
+    private record ThermalEntry(AABB box, ThermalClass thermal, double distSq) {}
+    private static final List<ThermalEntry> SCRATCH_WARM = new ArrayList<>(32);
+    private static final List<AABB> SCRATCH_COLD = new ArrayList<>(32);
 
     // Lightweight per-frame scan summary shared with HUD telemetry
     private static int smartContactCount = 0;
@@ -350,8 +357,8 @@ public final class NvgVisionRenderer {
         updateHeatBlockCache(mc, player);
 
         double maxDistSq = INFRARED_ENTITY_RANGE * INFRARED_ENTITY_RANGE;
-        List<LivingEntity> warmOrHot = new ArrayList<>();
-        List<LivingEntity> coldEntities = new ArrayList<>();
+        SCRATCH_WARM.clear();
+        SCRATCH_COLD.clear();
 
         for (Entity e : mc.level.entitiesForRendering()) {
             if (!(e instanceof LivingEntity living) || !living.isAlive()) {
@@ -360,14 +367,16 @@ public final class NvgVisionRenderer {
             if (living == player && mc.options.getCameraType().isFirstPerson()) {
                 continue;
             }
-            if (living.distanceToSqr(camPos) > maxDistSq) {
+            double distSq = living.distanceToSqr(camPos);
+            if (distSq > maxDistSq) {
                 continue;
             }
             ThermalClass tc = classifyThermal(living);
+            AABB box = interpolatedBox(living, partialTick);
             if (tc == ThermalClass.COLD) {
-                coldEntities.add(living);
+                SCRATCH_COLD.add(box);
             } else {
-                warmOrHot.add(living);
+                SCRATCH_WARM.add(new ThermalEntry(box, tc, distSq));
             }
         }
 
@@ -384,13 +393,12 @@ public final class NvgVisionRenderer {
         // 1. Subtle thermal bleed through leaves/close walls (<= 30m) for warm/hot targets
         RenderSystem.disableDepthTest();
         buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
-        for (LivingEntity living : warmOrHot) {
-            if (living.distanceToSqr(camPos) > 30.0D * 30.0D) {
+        for (ThermalEntry entry : SCRATCH_WARM) {
+            if (entry.distSq() > 30.0D * 30.0D) {
                 continue;
             }
-            AABB box = interpolatedBox(living, partialTick).inflate(0.03D);
-            ThermalClass tc = classifyThermal(living);
-            if (tc == ThermalClass.EXTREME) {
+            AABB box = entry.box().inflate(0.03D);
+            if (entry.thermal() == ThermalClass.EXTREME) {
                 addFilledBox(buf, mat, box, 1.0F, 0.45F, 0.08F, 0.16F);
             } else {
                 addFilledBox(buf, mat, box, 1.0F, 0.38F, 0.05F, 0.13F);
@@ -401,10 +409,9 @@ public final class NvgVisionRenderer {
         // 2. Direct line-of-sight bright thermal bodies & environmental heat sources (depth-tested)
         RenderSystem.enableDepthTest();
         buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
-        for (LivingEntity living : warmOrHot) {
-            AABB full = interpolatedBox(living, partialTick);
-            ThermalClass tc = classifyThermal(living);
-            if (tc == ThermalClass.EXTREME) {
+        for (ThermalEntry entry : SCRATCH_WARM) {
+            AABB full = entry.box();
+            if (entry.thermal() == ThermalClass.EXTREME) {
                 // White-hot core + outer orange halo
                 addFilledBox(buf, mat, full.inflate(0.07D), 1.0F, 0.35F, 0.05F, 0.28F);
                 addFilledBox(buf, mat, full.inflate(-0.08D), 1.0F, 0.96F, 0.72F, 0.52F);
@@ -428,39 +435,74 @@ public final class NvgVisionRenderer {
 
         // 3. Cold / undead subtle cool blue thermal outlines + crisp warm rims
         buf.begin(VertexFormat.Mode.DEBUG_LINES, DefaultVertexFormat.POSITION_COLOR);
-        for (LivingEntity living : warmOrHot) {
-            AABB full = interpolatedBox(living, partialTick).inflate(0.04D);
-            ThermalClass tc = classifyThermal(living);
-            if (tc == ThermalClass.EXTREME) {
+        for (ThermalEntry entry : SCRATCH_WARM) {
+            AABB full = entry.box().inflate(0.04D);
+            if (entry.thermal() == ThermalClass.EXTREME) {
                 addWireBox(buf, mat, full, 1.0F, 0.92F, 0.45F, 0.85F);
             } else {
                 addWireBox(buf, mat, full, 1.0F, 0.62F, 0.12F, 0.75F);
             }
         }
-        for (LivingEntity cold : coldEntities) {
-            AABB full = interpolatedBox(cold, partialTick).inflate(0.02D);
-            addWireBox(buf, mat, full, 0.24F, 0.64F, 1.0F, 0.35F);
+        for (AABB coldBox : SCRATCH_COLD) {
+            addWireBox(buf, mat, coldBox.inflate(0.02D), 0.24F, 0.64F, 1.0F, 0.35F);
         }
         BufferUploader.drawWithShader(buf.end());
     }
 
     private static void updateHeatBlockCache(Minecraft mc, Player player) {
         long tick = mc.level.getGameTime();
-        if (tick >= lastHeatScanTick && tick - lastHeatScanTick < 12L) {
+        BlockPos origin = player.blockPosition();
+        boolean movedFar = Math.abs(origin.getX() - lastHeatOriginX) >= 2
+                || Math.abs(origin.getY() - lastHeatOriginY) >= 2
+                || Math.abs(origin.getZ() - lastHeatOriginZ) >= 2;
+        if (tick >= lastHeatScanTick && tick - lastHeatScanTick < (movedFar ? 12L : 25L)) {
             return;
         }
         lastHeatScanTick = tick;
+        lastHeatOriginX = origin.getX();
+        lastHeatOriginY = origin.getY();
+        lastHeatOriginZ = origin.getZ();
         CACHED_HEAT_BLOCKS.clear();
-        BlockPos origin = player.blockPosition();
-        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-        for (int dy = -6; dy <= 8; dy++) {
-            for (int dx = -HEAT_BLOCK_SCAN_RADIUS; dx <= HEAT_BLOCK_SCAN_RADIUS; dx++) {
-                for (int dz = -HEAT_BLOCK_SCAN_RADIUS; dz <= HEAT_BLOCK_SCAN_RADIUS; dz++) {
-                    cursor.set(origin.getX() + dx, origin.getY() + dy, origin.getZ() + dz);
-                    if (isHotBlock(mc.level.getBlockState(cursor))) {
-                        CACHED_HEAT_BLOCKS.add(cursor.immutable());
-                        if (CACHED_HEAT_BLOCKS.size() >= 64) {
-                            return;
+
+        int minX = origin.getX() - HEAT_BLOCK_SCAN_RADIUS;
+        int maxX = origin.getX() + HEAT_BLOCK_SCAN_RADIUS;
+        int minY = Math.max(mc.level.getMinBuildHeight(), origin.getY() - 6);
+        int maxY = Math.min(mc.level.getMaxBuildHeight() - 1, origin.getY() + 8);
+        int minZ = origin.getZ() - HEAT_BLOCK_SCAN_RADIUS;
+        int maxZ = origin.getZ() + HEAT_BLOCK_SCAN_RADIUS;
+
+        int minCX = minX >> 4, maxCX = maxX >> 4;
+        int minCZ = minZ >> 4, maxCZ = maxZ >> 4;
+        for (int cx = minCX; cx <= maxCX; cx++) {
+            for (int cz = minCZ; cz <= maxCZ; cz++) {
+                net.minecraft.world.level.chunk.LevelChunk chunk = mc.level.getChunkSource().getChunkNow(cx, cz);
+                if (chunk == null) continue;
+                int x0 = Math.max(minX, cx << 4);
+                int x1 = Math.min(maxX, (cx << 4) + 15);
+                int z0 = Math.max(minZ, cz << 4);
+                int z1 = Math.min(maxZ, (cz << 4) + 15);
+                int minSec = mc.level.getSectionIndex(minY);
+                int maxSec = mc.level.getSectionIndex(maxY);
+                var sections = chunk.getSections();
+                for (int si = minSec; si <= maxSec; si++) {
+                    if (si < 0 || si >= sections.length) continue;
+                    var sec = sections[si];
+                    if (sec == null || sec.hasOnlyAir()) continue;
+                    int secBaseY = mc.level.getSectionYFromSectionIndex(si) << 4;
+                    int y0 = Math.max(minY, secBaseY);
+                    int y1 = Math.min(maxY, secBaseY + 15);
+                    for (int y = y0; y <= y1; y++) {
+                        int ly = y & 15;
+                        for (int x = x0; x <= x1; x++) {
+                            int lx = x & 15;
+                            for (int z = z0; z <= z1; z++) {
+                                if (isHotBlock(sec.getBlockState(lx, ly, z & 15))) {
+                                    CACHED_HEAT_BLOCKS.add(new BlockPos(x, y, z));
+                                    if (CACHED_HEAT_BLOCKS.size() >= 64) {
+                                        return;
+                                    }
+                                }
+                            }
                         }
                     }
                 }

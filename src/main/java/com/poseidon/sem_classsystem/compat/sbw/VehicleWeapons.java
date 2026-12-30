@@ -55,6 +55,10 @@ public final class VehicleWeapons {
     private static final Pattern MG_WORD = Pattern.compile("\\bmg\\b");
 
     private static final ThreadLocal<GunMapCache> GUN_MAP = ThreadLocal.withInitial(GunMapCache::new);
+    private static final java.util.Map<net.minecraft.world.entity.EntityType<?>, Boolean> SAM_ONLY_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<net.minecraft.world.entity.EntityType<?>, Double> AA_SEEK_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     private VehicleWeapons() {}
 
@@ -80,6 +84,8 @@ public final class VehicleWeapons {
     public static void clearThreadCaches() {
         GUN_MAP.get().clear();
         ARTY_STATS_CACHE.get().clear();
+        SAM_ONLY_CACHE.clear();
+        AA_SEEK_CACHE.clear();
     }
 
     public static boolean isCriticalHull(VehicleEntity v) {
@@ -484,7 +490,47 @@ public final class VehicleWeapons {
         SeatInfo seat = vehicle.getSeat(seatIndex);
         if (seat == null || weaponIndex < 0 || weaponIndex >= seat.weapons().size()) return false;
         String key = seat.weapons().get(weaponIndex).toLowerCase(Locale.ROOT);
-        if (key.contains("stinger") || key.contains("mistral") || key.contains("igla")
+        GunData gun = gunData(vehicle, seatIndex, weaponIndex);
+        // Check actual projectile & ammo consumers FIRST so misnamed ground missiles
+        // (e.g. DragonRise tjgc "AAMissile" firing agm_65) and multi-role pylons (F-15E/J-16)
+        // are not locked out of engaging ground targets.
+        if (gun != null) {
+            try {
+                boolean hasGroundAmmo = false;
+                boolean hasAaAmmo = false;
+                List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
+                if (consumers != null) {
+                    for (AmmoConsumer c : consumers) {
+                        if (c == null || c.getAmmo() == null) continue;
+                        String a = c.getAmmo().toLowerCase(Locale.ROOT);
+                        if (a.contains("anti_air_missile")) hasAaAmmo = true;
+                        else if (a.contains("anti_ground_missile") || a.contains("aerial_bomb")) hasGroundAmmo = true;
+                    }
+                }
+                if (hasGroundAmmo && !hasAaAmmo) return false;
+                if (hasAaAmmo && !hasGroundAmmo) return true;
+                if (hasAaAmmo && hasGroundAmmo) return false;
+                ProjectileInfo pi = gun.get(GunProp.PROJECTILE);
+                if (pi != null && pi.getId() != null) {
+                    String pid = pi.getId().toString().toLowerCase(Locale.ROOT);
+                    if (pid.contains("agm_65") || pid.contains("kh_39") || pid.contains("wire_guide")
+                            || pid.contains("tow") || pid.contains("kornet") || pid.contains("javelin")) {
+                        return false;
+                    }
+                    if (pid.contains("fim_92") || pid.contains("igla") || pid.contains("9m336")
+                            || pid.contains("9m100") || pid.contains("aster_30") || pid.contains("sidewinder")
+                            || pid.contains("mica") || pid.contains("meteor") || pid.contains("aim_9")
+                            || pid.contains("aim9") || pid.contains("aim_120") || pid.contains("amraam")
+                            || pid.contains("pl_10") || pid.contains("pl_12") || pid.contains("pl_15")
+                            || pid.contains("r_73") || pid.contains("r_77") || pid.contains("iris_t")
+                            || pid.contains("stinger") || pid.contains("mistral")) {
+                        return true;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return key.contains("stinger") || key.contains("mistral") || key.contains("igla")
                 || key.contains("sidewinder") || key.contains("fim") || key.contains("aamissile")
                 || key.equals("aam") || key.contains("aim9") || key.contains("aim_9")
                 || key.contains("aim120") || key.contains("aim_120") || key.contains("amraam")
@@ -493,78 +539,53 @@ public final class VehicleWeapons {
                 || key.contains("pl_12") || key.contains("pl15") || key.contains("pl_15")
                 || key.contains("r73") || key.contains("r_73") || key.contains("r77")
                 || key.contains("r_77") || key.contains("r27") || key.contains("r_27")
-                || key.contains("aa_missile") || key.contains("magic") || key.contains("sparrow")) {
-            return true;
-        }
-        GunData gun = gunData(vehicle, seatIndex, weaponIndex);
-        if (gun == null) return false;
-        try {
-            ProjectileInfo pi = gun.get(GunProp.PROJECTILE);
-            if (pi != null && pi.getId() != null) {
-                String pid = pi.getId().toString().toLowerCase(Locale.ROOT);
-                if (pid.contains("fim_92") || pid.contains("igla") || pid.contains("9m336")
-                        || pid.contains("9m100") || pid.contains("aster_30") || pid.contains("sidewinder")
-                        || pid.contains("mica") || pid.contains("meteor") || pid.contains("aim_9")
-                        || pid.contains("aim9") || pid.contains("aim_120") || pid.contains("amraam")
-                        || pid.contains("pl_10") || pid.contains("pl_12") || pid.contains("pl_15")
-                        || pid.contains("r_73") || pid.contains("r_77") || pid.contains("iris_t")
-                        || pid.contains("stinger") || pid.contains("mistral")) {
-                    return true;
-                }
-            }
-            List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
-            if (consumers != null) {
-                for (AmmoConsumer c : consumers) {
-                    if (c != null && c.getAmmo() != null
-                            && c.getAmmo().toLowerCase(Locale.ROOT).contains("anti_air_missile")) {
-                        return true;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return false;
+                || key.contains("aa_missile") || key.contains("magic") || key.contains("sparrow");
     }
 
     public static boolean isSamOnlyVehicle(VehicleEntity vehicle) {
         if (UltimaRatioCompat.isVlsSam(vehicle)) return true;
-        int maxSeats = Math.max(1, vehicle.getMaxPassengers());
-        boolean hasAnyWeapon = false;
-        for (int s = 0; s < maxSeats; s++) {
-            SeatInfo seat = vehicle.getSeat(s);
-            if (seat == null || seat.weapons().isEmpty()) continue;
-            for (int w = 0; w < seat.weapons().size(); w++) {
-                int role = classifySlot(vehicle, s, w);
-                if (role == UNCLASSIFIED) continue;
-                hasAnyWeapon = true;
-                if (!isAaMissileSlot(vehicle, s, w)) {
-                    return false;
+        return SAM_ONLY_CACHE.computeIfAbsent(vehicle.getType(), t -> {
+            int maxSeats = Math.max(1, vehicle.getMaxPassengers());
+            boolean hasAnyWeapon = false;
+            for (int s = 0; s < maxSeats; s++) {
+                SeatInfo seat = vehicle.getSeat(s);
+                if (seat == null || seat.weapons().isEmpty()) continue;
+                for (int w = 0; w < seat.weapons().size(); w++) {
+                    int role = classifySlot(vehicle, s, w);
+                    if (role == UNCLASSIFIED) continue;
+                    hasAnyWeapon = true;
+                    if (!isAaMissileSlot(vehicle, s, w)) {
+                        return false;
+                    }
                 }
             }
-        }
-        return hasAnyWeapon;
+            return hasAnyWeapon;
+        });
     }
 
     public static double computeAaEngageRange(VehicleEntity vehicle) {
         double base = com.poseidon.sem_classsystem.config.ClassSystemConfig.sbwAaRange();
-        double bestSeek = 0.0D;
-        int maxSeats = Math.max(1, vehicle.getMaxPassengers());
-        for (int s = 0; s < maxSeats; s++) {
-            SeatInfo seat = vehicle.getSeat(s);
-            if (seat == null || seat.weapons().isEmpty()) continue;
-            for (int w = 0; w < seat.weapons().size(); w++) {
-                if (!isAaMissileSlot(vehicle, s, w)) continue;
-                GunData gun = gunData(vehicle, s, w);
-                if (gun == null) continue;
-                try {
-                    SeekWeaponInfo sw = gun.get(GunProp.SEEK_WEAPON_INFO);
-                    if (sw != null && sw.getSeekRange() > bestSeek) {
-                        bestSeek = sw.getSeekRange();
+        double bestSeek = AA_SEEK_CACHE.computeIfAbsent(vehicle.getType(), t -> {
+            double best = 0.0D;
+            int maxSeats = Math.max(1, vehicle.getMaxPassengers());
+            for (int s = 0; s < maxSeats; s++) {
+                SeatInfo seat = vehicle.getSeat(s);
+                if (seat == null || seat.weapons().isEmpty()) continue;
+                for (int w = 0; w < seat.weapons().size(); w++) {
+                    if (!isAaMissileSlot(vehicle, s, w)) continue;
+                    GunData gun = gunData(vehicle, s, w);
+                    if (gun == null) continue;
+                    try {
+                        SeekWeaponInfo sw = gun.get(GunProp.SEEK_WEAPON_INFO);
+                        if (sw != null && sw.getSeekRange() > best) {
+                            best = sw.getSeekRange();
+                        }
+                    } catch (Throwable ignored) {
                     }
-                } catch (Throwable ignored) {
                 }
             }
-        }
+            return best;
+        });
         if (bestSeek <= 0.0D) return base;
         double cap = UltimaRatioCompat.isVlsSam(vehicle) ? 640.0D : 384.0D;
         return Math.max(base, Math.min(cap, bestSeek));
@@ -849,6 +870,9 @@ public final class VehicleWeapons {
     public static boolean needsHullFacingForArtillery(VehicleEntity vehicle, Vec3 missionPos) {
         if (isFixedVerticalLauncher(vehicle)) {
             return false;
+        }
+        if (DragonRiseCompat.isM270AngleRestricted(vehicle)) {
+            return true;
         }
         float minYaw = vehicle.getTurretMinYaw();
         float maxYaw = vehicle.getTurretMaxYaw();
@@ -1940,23 +1964,50 @@ public final class VehicleWeapons {
         boolean isVls = UltimaRatioCompat.isVlsSam(vehicle);
         double effRange = Math.max(range, computeAaEngageRange(vehicle));
 
+        // 1. Query deployed allied radar trucks via RadarDatalink FIRST:
+        // extends acquisition range (+35% up to radar envelope) and avoids redundant sky-wide scans.
+        RadarDatalink.CuedResult cued = null;
+        if (vehicle.level() instanceof ServerLevel sl) {
+            cued = RadarDatalink.queryForAa(sl, vehicle, gunner, effRange, isVls);
+            if (cued.linkedToRadar()) {
+                effRange = Math.max(effRange, cued.boostedRange());
+            }
+            if (cued.target() != null
+                    && isTargetEngageableByAa(vehicle, seat, samOnly, isVls, cued.target())) {
+                if (cued.target() instanceof LivingEntity le) {
+                    gunner.setTarget(le);
+                }
+                return cued.target();
+            }
+        }
+
         if (currentTarget != null && isValidAirDefenseTarget(gunner, currentTarget)
                 && vehicle.distanceToSqr(currentTarget) <= effRange * effRange) {
             if (isAirEntity(currentTarget) && isTargetEngageableByAa(vehicle, seat, samOnly, isVls, currentTarget)) {
                 return currentTarget;
             }
         }
-        double vertRange = isVls
-                ? Math.max(320.0D, Math.min(640.0D, effRange))
-                : Math.max(192.0D, Math.min(384.0D, effRange * 0.85D));
-        AABB box = vehicle.getBoundingBox().inflate(effRange, vertRange, effRange);
+
+        // If an allied radar covers the sky and sees zero air contacts, only scan 64m for close self-defense
+        // (for gun SPAAGs) instead of walking a 768x652x768 block AABB every scan cycle.
+        boolean radarClearedSky = cued != null && cued.linkedToRadar() && !isVls;
+        if (radarClearedSky && samOnly) {
+            return null;
+        }
+        double scanRange = radarClearedSky ? Math.min(effRange, 64.0D) : effRange;
+        double vertRange = radarClearedSky
+                ? 48.0D
+                : (isVls
+                        ? Math.max(320.0D, Math.min(640.0D, scanRange))
+                        : Math.max(192.0D, Math.min(384.0D, scanRange * 0.85D)));
+        AABB box = vehicle.getBoundingBox().inflate(scanRange, vertRange, scanRange);
         List<Entity> candidates = vehicle.level().getEntities((Entity) null, box,
                 e -> e != vehicle && isValidAirDefenseTarget(gunner, e));
         Entity best = null;
         double bestScore = Double.MAX_VALUE;
         for (Entity cand : candidates) {
             double dSq = vehicle.distanceToSqr(cand);
-            if (dSq > effRange * effRange) continue;
+            if (dSq > scanRange * scanRange) continue;
             boolean air = isAirEntity(cand);
             if (!air) {
                 if (samOnly || dSq > 64.0D * 64.0D) continue;
@@ -2012,6 +2063,19 @@ public final class VehicleWeapons {
             }
         }
         return gunData(vehicle, seat, Math.max(0, vehicle.getSelectedWeapon(seat)));
+    }
+
+    // Strict flight-fuel gate: player-owned PMC/BHQ aircraft cannot spool or launch with 0 energy.
+    // Non-PMC autonomous NPC factions (RU/US/Terrorist/VDF) keep infinite energy via MixinVehicleFactionEnergy.
+    public static boolean hasFuelForFlight(@Nullable VehicleEntity vehicle, @Nullable Mob pilot) {
+        if (vehicle == null) return false;
+        if (pilot != null && !UnitCrewAdapter.isOwned(pilot) && UnitCrewAdapter.hasInfiniteVehicleSupply(vehicle)) {
+            return true;
+        }
+        if (!vehicle.hasEnergyStorage()) {
+            return true;
+        }
+        return vehicle.getEnergy() > 0;
     }
 
     public static boolean needsDepotResupply(VehicleEntity vehicle, float hpThresh, float powerThresh) {

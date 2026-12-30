@@ -50,6 +50,8 @@ public abstract class MixinAbstractUnitGoals {
             // Autonomous raid defense: clears Night Raids & Pillager Raids without player command
             entity.goalSelector.addGoal(2, new UnitRaidDefenseGoal(pmc));
             entity.goalSelector.addGoal(2, new UnitChunkDutyGoal(pmc));
+            // Squad Leader command aura & fireteam regroup cohesion
+            entity.goalSelector.addGoal(3, new com.poseidon.sem_classsystem.entity.ai.SquadLeaderCohesionGoal(pmc));
             // [needs]: sleep ties duty at 2 (duty self-yields to an exhausted
             // unit) and eating sits under combat but above idle orders.
             entity.goalSelector.addGoal(2, new UnitSleepGoal(pmc));

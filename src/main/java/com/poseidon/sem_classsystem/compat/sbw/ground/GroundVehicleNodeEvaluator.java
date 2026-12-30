@@ -1,6 +1,10 @@
 package com.poseidon.sem_classsystem.compat.sbw.ground;
 
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
+import com.poseidon.sem_classsystem.compat.sbw.EnhancedFallingTreesCompat;
+import com.poseidon.sem_classsystem.compat.sbw.MinefieldTracker;
+import com.poseidon.sem_classsystem.compat.sbw.UnitCrewAdapter;
+import com.poseidon.sem_classsystem.faction.UnitClass;
 import com.poseidon.sem_classsystem.registry.SemcsRegistries;
 import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
@@ -8,7 +12,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
@@ -19,6 +25,7 @@ import net.minecraft.world.level.pathfinder.Target;
 
 import javax.annotation.Nullable;
 import java.util.Map;
+import java.util.UUID;
 
 // Hull-footprint A* node evaluator for ground vehicles.
 // Prevents the classic tacz_sewv bugs:
@@ -32,6 +39,11 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
     private final VehicleEntity vehicle;
     private final int halfW;
     private final int hullH;
+    private final boolean canFellTrees;
+    @Nullable
+    private final UUID driverOwner;
+    @Nullable
+    private final UnitClass driverFaction;
     @Nullable
     private final Map<Long, Long> badCells;
     private final long nowTick;
@@ -45,6 +57,18 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
         this.vehicle = vehicle;
         this.halfW = Math.max(1, Mth.ceil(vehicle.getBbWidth() * 0.5F));
         this.hullH = Math.max(2, Mth.ceil(vehicle.getBbHeight()));
+        this.canFellTrees = EnhancedFallingTreesCompat.canVehicleFellTrees(vehicle);
+        Entity driver = vehicle.getFirstPassenger();
+        if (driver instanceof Player pl) {
+            this.driverOwner = pl.getUUID();
+            this.driverFaction = UnitClass.PMC_UNIT;
+        } else if (driver instanceof Mob dm) {
+            this.driverOwner = UnitCrewAdapter.getOwnerUuid(dm);
+            this.driverFaction = UnitClass.of(dm);
+        } else {
+            this.driverOwner = null;
+            this.driverFaction = null;
+        }
         this.badCells = badCells;
         this.nowTick = nowTick;
         this.footprintCache.defaultReturnValue((byte) -1);
@@ -137,6 +161,10 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
                         malus += 40.0F;
                     }
                 }
+                if (MinefieldTracker.isFriendlyMineNear(
+                        this.vehicle.level(), nx, ny, nz, this.driverOwner, this.driverFaction, true)) {
+                    malus += 65.0F;
+                }
                 node.type = BlockPathTypes.WALKABLE;
                 node.costMalus = malus;
                 neighbors[count++] = node;
@@ -183,7 +211,36 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
         if (cached != -1) return cached == 1;
         Level world = this.vehicle.level();
         this.scratch.set(cx, cy, cz);
-        boolean open = world.hasChunkAt(this.scratch) && world.canSeeSky(this.scratch);
+        if (!world.hasChunkAt(this.scratch)) {
+            this.skyCache.put(key, (byte) 0);
+            return false;
+        }
+        boolean open = world.canSeeSky(this.scratch);
+        // Under forest canopies, allow tree-felling vehicles to look past leaves & fellable logs
+        // while still rejecting solid non-tree roofs/caves.
+        if (!open && this.canFellTrees) {
+            int maxY = Math.min(world.getMaxBuildHeight() - 1, cy + 16);
+            boolean treeOnly = true;
+            for (int y = cy; y <= maxY; y++) {
+                this.scratch.set(cx, y, cz);
+                if (world.canSeeSky(this.scratch)) {
+                    open = true;
+                    break;
+                }
+                BlockState s = this.level.getBlockState(this.scratch);
+                if (s.isAir() || EnhancedFallingTreesCompat.isFoliage(s)
+                        || EnhancedFallingTreesCompat.isFellable(this.level, this.scratch, s)) {
+                    continue;
+                }
+                if (!s.getCollisionShape(this.level, this.scratch).isEmpty()) {
+                    treeOnly = false;
+                    break;
+                }
+            }
+            if (!open && treeOnly) {
+                open = world.canSeeSky(this.scratch.set(cx, maxY, cz));
+            }
+        }
         this.skyCache.put(key, (byte) (open ? 1 : 0));
         return open;
     }
@@ -324,6 +381,9 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
         if (!state.getFluidState().isEmpty()) return false;
         if (state.is(SemcsRegistries.VEHICLE_DEPOT.get())) return true;
         if (state.isAir() || state.is(BlockTags.LEAVES) || state.is(BlockTags.REPLACEABLE)) {
+            return true;
+        }
+        if (this.canFellTrees && EnhancedFallingTreesCompat.isFellable(this.level, pos, state)) {
             return true;
         }
         return state.getCollisionShape(this.level, pos).isEmpty();

@@ -2,6 +2,7 @@ package com.poseidon.sem_classsystem.compat.sbw.ground;
 
 import com.atsuishio.superbwarfare.data.vehicle.subdata.VehicleType;
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
+import com.poseidon.sem_classsystem.compat.sbw.DragonRiseCompat;
 import com.poseidon.sem_classsystem.compat.sbw.FcpCompat;
 import com.poseidon.sem_classsystem.compat.sbw.HullClassifier;
 import com.poseidon.sem_classsystem.compat.sbw.MortarSupport;
@@ -142,6 +143,7 @@ public class ManEmplacementGoal extends Goal {
         int slotRole = VehicleWeapons.selectWeaponForEntity(vehicle, seat, target, this.unit);
         if (slotRole == VehicleWeapons.UNCLASSIFIED) return;
 
+        DragonRiseCompat.syncAtgmTripodLoaded(vehicle);
         double coneDeg = slotRole == VehicleWeapons.WEAPON_SPECIAL ? 14.0D : 9.0D;
         VehicleWeapons.tryAiFireAtEntity(vehicle, this.unit, target, coneDeg);
     }

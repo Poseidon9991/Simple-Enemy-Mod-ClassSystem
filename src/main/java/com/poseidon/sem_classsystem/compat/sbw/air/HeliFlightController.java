@@ -148,10 +148,11 @@ public final class HeliFlightController {
         float lift = Math.max(0.35F, engine.getLiftSpeed());
         float yawSpeed = Math.max(1.2F, engine.getYawSpeed());
         float hoverPower = Mth.clamp((float) (g / (lift * 0.66D)), 0.042F, 0.105F);
-        int maxEnergy = heli.getMaxEnergy();
-        int energy = heli.getEnergy();
+        boolean hasEnergy = heli.hasEnergyStorage();
+        int maxEnergy = hasEnergy ? heli.getMaxEnergy() : 0;
+        int energy = hasEnergy ? heli.getEnergy() : Integer.MAX_VALUE;
         int energyCost = (int) engine.getEnergyCostRate();
-        boolean hasFuel = maxEnergy <= 0 || energy > Math.max(0, energyCost);
+        boolean hasFuel = !hasEnergy || maxEnergy <= 0 || energy > Math.max(0, energyCost);
 
         // 1. PARKED: shut down rotors on deck and stay still
         if (order.mode == FlightMode.PARKED) {
@@ -178,20 +179,25 @@ public final class HeliFlightController {
             return true;
         }
 
-        // 2. Fuel exhaustion / autorotative cushioned sink
+        // 2. Fuel exhaustion: dead stop on ground, cushioned autorotative sink if airborne
         if (!hasFuel) {
             heli.setEngineStart(false);
             heli.setEngineStartOver(false);
-            float nextPow = Math.max(0.0F, heli.getPower() * 0.96F);
+            float nextPow = Math.max(0.0F, heli.getPower() * (heli.onGround() ? 0.85F : 0.96F));
+            if (nextPow < 0.004F) nextPow = 0.0F;
             heli.setPower(nextPow);
-            heli.setSynchedPropellerRot(Mth.lerp(0.15F, heli.getSynchedPropellerRot(), nextPow));
+            heli.setSynchedPropellerRot(Mth.lerp(0.18F, heli.getSynchedPropellerRot(), nextPow));
             heli.setPropellerRot(heli.getPropellerRot() + 30.0F * heli.getSynchedPropellerRot());
-            heli.setXRot(lerpAngle(heli.getXRot(), 0.0F, 0.12F));
-            heli.setZRot(lerpAngle(heli.getRoll(), 0.0F, 0.12F));
+            heli.setXRot(lerpAngle(heli.getXRot(), 0.0F, 0.15F));
+            heli.setZRot(lerpAngle(heli.getRoll(), 0.0F, 0.15F));
             heli.setDeltaRot(0.0F);
             Vec3 dm = heli.getDeltaMovement();
-            double sinkY = Math.max(-0.22D, dm.y * 0.85D);
-            heli.setDeltaMovement(dm.x * 0.92D, sinkY, dm.z * 0.92D);
+            if (heli.onGround()) {
+                heli.setDeltaMovement(dm.x * 0.55D, Math.min(0.0D, dm.y), dm.z * 0.55D);
+            } else {
+                double sinkY = Math.max(-0.22D, dm.y * 0.85D);
+                heli.setDeltaMovement(dm.x * 0.92D, sinkY, dm.z * 0.92D);
+            }
             return true;
         }
 

@@ -42,7 +42,8 @@ public final class SbwVehicleDataPatcher {
             "superbwarfare:fh_77bw",
             "fcp:m109",
             "fcp:msta",
-            "fcp:2s31"
+            "fcp:2s31",
+            "dragonrise_reforge:bkan1c"
     );
 
     private static volatile boolean fieldsResolved = false;
@@ -85,6 +86,9 @@ public final class SbwVehicleDataPatcher {
                 boolean changed = false;
                 if ("fcp:ural_grad".equals(lower)) {
                     changed = patchUralGrad(data, weapons);
+                } else if ("dragonrise_reforge:m270".equals(lower)) {
+                    raisePitchLimit(data, GRAD_HIGH_ARC_PITCH);
+                    changed = true;
                 } else if (CANNON_ARTY_IDS.contains(lower)) {
                     changed = patchCannonArtillery(data, weapons);
                 }

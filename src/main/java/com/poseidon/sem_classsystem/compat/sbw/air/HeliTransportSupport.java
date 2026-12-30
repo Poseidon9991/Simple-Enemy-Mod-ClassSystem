@@ -7,18 +7,23 @@ import com.poseidon.sem_classsystem.compat.sbw.ground.BoardVehicleGoal;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType;
+import net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.UUID;
 
 // Handles transport helicopter infantry deployment: lands cleanly on clear LZs OR hovers
 // at ~10m AGL and fast-ropes passenger infantry down safely onto the terrain.
@@ -40,7 +45,126 @@ public final class HeliTransportSupport {
         }
     }
 
+    public static final class PlayerRopeSlide {
+        final UUID playerId;
+        final double anchorX;
+        final double anchorZ;
+        final double groundY;
+        final long startTick;
+
+        PlayerRopeSlide(UUID playerId, double anchorX, double anchorZ, double groundY, long startTick) {
+            this.playerId = playerId;
+            this.anchorX = anchorX;
+            this.anchorZ = anchorZ;
+            this.groundY = groundY;
+            this.startTick = startTick;
+        }
+    }
+
+    private static final java.util.Map<UUID, PlayerRopeSlide> PLAYER_ROPES = new java.util.concurrent.ConcurrentHashMap<>();
+
     private HeliTransportSupport() {}
+
+    public static void clearPlayerRappels() {
+        PLAYER_ROPES.clear();
+    }
+
+    public static boolean hasArmedDoorGunner(VehicleEntity heli, Mob pilot) {
+        for (Entity p : heli.getPassengers()) {
+            if (p == pilot || !(p instanceof Mob mob) || !mob.isAlive()) continue;
+            if (UnitCrewAdapter.isCrewCapable(mob) && VehicleWeapons.controlsVehicleWeapon(mob)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Launches a safe player fast-rope descent from an airborne helicopter (<= 48m AGL over dry ground).
+    public static boolean startPlayerRappel(ServerPlayer player, VehicleEntity heli) {
+        if (heli.onGround() || heli.isWreck()) return false;
+        double yawRad = Math.toRadians(heli.getYRot());
+        double rx = -Math.cos(yawRad);
+        double rz = -Math.sin(yawRad);
+        double sideOff = heli.getBbWidth() * 0.48D + 0.95D;
+        double ax = heli.getX() + rx * sideOff;
+        double az = heli.getZ() + rz * sideOff;
+        int bx = Mth.floor(ax);
+        int bz = Mth.floor(az);
+        if (HeliTerrainScanner.isWaterOrHazard(heli.level(), bx, bz)) {
+            ax = heli.getX() - rx * sideOff;
+            az = heli.getZ() - rz * sideOff;
+        }
+        double groundY = resolveFloorY(heli.level(), ax, az, heli.getY());
+        double agl = heli.getY() - groundY;
+        if (agl < 2.0D || agl > 52.0D) return false;
+
+        player.stopRiding();
+        player.setNoGravity(true);
+        player.fallDistance = 0.0F;
+        player.teleportTo(ax, Math.max(groundY + 0.5D, heli.getY() - 0.7D), az);
+        player.setDeltaMovement(0.0D, -0.36D, 0.0D);
+        player.hurtMarked = true;
+        PLAYER_ROPES.put(player.getUUID(),
+                new PlayerRopeSlide(player.getUUID(), ax, az, groundY, heli.level().getGameTime()));
+        return true;
+    }
+
+    public static void tickPlayerRappels(ServerLevel level) {
+        if (PLAYER_ROPES.isEmpty()) return;
+        long now = level.getGameTime();
+        var it = PLAYER_ROPES.entrySet().iterator();
+        while (it.hasNext()) {
+            PlayerRopeSlide rs = it.next().getValue();
+            ServerPlayer player = level.getServer().getPlayerList().getPlayer(rs.playerId);
+            if (player == null || !player.isAlive() || player.level() != level || player.isPassenger()) {
+                if (player != null && player.isNoGravity()) {
+                    player.setNoGravity(false);
+                }
+                it.remove();
+                continue;
+            }
+            long age = now - rs.startTick;
+            boolean done = player.onGround() || player.getY() <= rs.groundY + 0.35D || age >= 140L
+                    || player.isInWater() || player.getAbilities().flying;
+            if (done) {
+                player.setNoGravity(false);
+                player.fallDistance = 0.0F;
+                player.setDeltaMovement(0.0D, 0.0D, 0.0D);
+                player.hurtMarked = true;
+                level.sendParticles(ParticleTypes.CLOUD,
+                        player.getX(), player.getY() + 0.1D, player.getZ(),
+                        5, 0.25D, 0.05D, 0.25D, 0.02D);
+                it.remove();
+                continue;
+            }
+            player.setNoGravity(true);
+            player.fallDistance = 0.0F;
+            double nextY = Math.max(rs.groundY, player.getY() - 0.38D);
+            player.setPos(rs.anchorX, nextY, rs.anchorZ);
+            player.setDeltaMovement(0.0D, -0.38D, 0.0D);
+            player.hurtMarked = true;
+            if (age % 3L == 0L) {
+                level.sendParticles(ParticleTypes.POOF,
+                        rs.anchorX, player.getY() + 1.4D, rs.anchorZ,
+                        1, 0.04D, 0.35D, 0.04D, 0.0D);
+            }
+        }
+    }
+
+    public static boolean hasPlayerPassenger(VehicleEntity vehicle) {
+        for (Entity p : vehicle.getPassengers()) {
+            if (p instanceof Player) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void enableCombatOnDeploy(Mob mob) {
+        if (mob instanceof PmcUnitEntity pmc && pmc.getOrder() == OrderType.HOLD_POSITION) {
+            pmc.setOrder(OrderType.FREE_FIRE);
+        }
+    }
 
     public static boolean hasDeployableCargo(VehicleEntity heli, Mob pilot) {
         for (Entity p : heli.getPassengers()) {
@@ -63,6 +187,7 @@ public final class HeliTransportSupport {
             BoardVehicleGoal.clearVehicle(mob);
             BoardVehicleGoal.rememberParkedVehicle(mob, heli);
             mob.stopRiding();
+            enableCombatOnDeploy(mob);
         }
     }
 
@@ -93,6 +218,7 @@ public final class HeliTransportSupport {
             BoardVehicleGoal.clearVehicle(mob);
             BoardVehicleGoal.rememberParkedVehicle(mob, heli);
             mob.stopRiding();
+            enableCombatOnDeploy(mob);
             mob.setPos(ax, Math.max(groundY + 0.5D, heli.getY() - 0.8D), az);
             mob.setDeltaMovement(0.0D, -0.32D, 0.0D);
             mob.setNoGravity(true);

@@ -397,6 +397,11 @@ public final class SemClassCommands {
         String name = StringArgumentType.getString(ctx, "name");
 
         int tagged = 0;
+        boolean cleared = name.equalsIgnoreCase("clear") || name.equalsIgnoreCase("none");
+        if (!cleared && player.level() instanceof ServerLevel sl) {
+            com.poseidon.sem_classsystem.world.BrigadeSavedData.get(sl)
+                    .createOrGetSquad(player.getUUID(), name, "", 0);
+        }
         for (Entity entity : EntityArgument.getEntities(ctx, "targets")) {
             if (entity instanceof net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity pmc
                     && player.getUUID().equals(pmc.getOwnerUUID())) {
@@ -408,7 +413,6 @@ public final class SemClassCommands {
             src.sendFailure(Component.literal("No owned units in the selected entities"));
             return 0;
         }
-        boolean cleared = name.equalsIgnoreCase("clear") || name.equalsIgnoreCase("none");
         int finalTagged = tagged;
         src.sendSuccess(() -> Component.literal(cleared
                 ? "§eCleared squad tag on " + finalTagged + " unit(s)"
@@ -459,9 +463,7 @@ public final class SemClassCommands {
             src.sendFailure(Component.literal("No owned units in squad '" + squad + "' here"));
             return 0;
         }
-        for (var unit : units) {
-            unit.setOrder(order);
-        }
+        com.poseidon.sem_classsystem.entity.Squads.applyFormationOrder(units, order);
         net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType finalOrder = order;
         src.sendSuccess(() -> Component.literal("§aSquad '" + squad + "' -> "
                 + finalOrder.name().replace('_', ' ') + " (" + units.size() + " unit(s))"), true);

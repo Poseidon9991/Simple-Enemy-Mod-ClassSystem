@@ -29,6 +29,8 @@ config="${mod_id}.superbwarfare.mixins.json"
 config="${mod_id}.ultimaratio.mixins.json"
 [[mixins]]
 config="${mod_id}.sbwhelldivers.mixins.json"
+[[mixins]]
+config="${mod_id}.komodo.mixins.json"
 
 # ---- Dependencies ----
 # Forge itself - obviously required.

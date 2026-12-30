@@ -2,6 +2,7 @@ package com.poseidon.sem_classsystem.compat.sbw.ground;
 
 import com.atsuishio.superbwarfare.entity.vehicle.SodayoPickUpRocketEntity;
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
+import com.poseidon.sem_classsystem.compat.sbw.DragonRiseCompat;
 import com.poseidon.sem_classsystem.compat.sbw.FcpCompat;
 import com.poseidon.sem_classsystem.compat.sbw.HullClassifier;
 import com.poseidon.sem_classsystem.compat.sbw.MortarSupport;
@@ -94,6 +95,9 @@ public class DriveVehicleGoal extends Goal {
     }
 
     private boolean checkAndStartNeedsBreak(VehicleEntity vehicle) {
+        if (com.poseidon.sem_classsystem.compat.sbw.air.HeliTransportSupport.hasPlayerPassenger(vehicle)) {
+            return false;
+        }
         if (this.idleTicks % 40 == 20
                 && this.unit instanceof PmcUnitEntity pmc
                 && com.poseidon.sem_classsystem.needs.UnitNeeds.appliesTo(pmc)
@@ -114,7 +118,7 @@ public class DriveVehicleGoal extends Goal {
         if (!UnitCrewAdapter.canUseVehicles(this.unit)) return false;
         if (!(this.unit.getVehicle() instanceof VehicleEntity vehicle)) return false;
         if (vehicle.isWreck()) return false;
-        if (!HullClassifier.isDrivableGroundHull(vehicle)) return false;
+        if (!HullClassifier.isDrivableGroundHull(vehicle) || HullClassifier.isEmplacement(vehicle)) return false;
         return vehicle.getSeatIndex(this.unit) == 0;
     }
 
@@ -292,7 +296,7 @@ public class DriveVehicleGoal extends Goal {
             UUID ownerId = pmc.getOwnerUUID();
             Player owner = ownerId != null ? vehicle.level().getPlayerByUUID(ownerId) : null;
             double standoff = 16.0D + (Math.abs(vehicle.getId()) % 3) * 8.0D;
-            if (owner != null && owner.isAlive()
+            if (owner != null && owner.isAlive() && owner.getVehicle() != vehicle
                     && vehicle.distanceToSqr(owner) > (standoff + 14.0D) * (standoff + 14.0D)) {
                 this.combatMoveState = 0;
                 VehicleCrewCoordinator.setVehicleStatus(vehicle, "CONVOY");
@@ -491,6 +495,14 @@ public class DriveVehicleGoal extends Goal {
 
         int slotRole = VehicleWeapons.selectWeaponForEntity(vehicle, 0, target, this.unit);
         if (slotRole == VehicleWeapons.UNCLASSIFIED) return;
+
+        // DragonRise M3A3 Bradley / ZBL-08 block ATGM launch while moving.
+        if (DragonRiseCompat.isStopToShootAtgmIfv(vehicle)
+                && slotRole == VehicleWeapons.WEAPON_SPECIAL
+                && vehicle.getDeltaMovement().horizontalDistanceSqr() > 0.008D) {
+            GroundVehicleNavigator.stop(vehicle);
+            return;
+        }
 
         double coneDeg = slotRole == VehicleWeapons.WEAPON_SPECIAL ? 12.0D : 8.0D;
         VehicleWeapons.tryAiFireAtEntity(vehicle, this.unit, target, coneDeg);
@@ -791,7 +803,9 @@ public class DriveVehicleGoal extends Goal {
         BlockPos depotPos = BoardVehicleGoal.getParkDepot(this.unit);
         BlockPos queuePos = BoardVehicleGoal.getDepotQueuePos(this.unit);
         boolean onDuty = this.unit instanceof PmcUnitEntity pmc && UnitChunkDutyGoal.dutyOf(pmc) != 0;
-        if (depotPos == null && queuePos == null && ((onDuty && this.idleTicks % 40 == 20)
+        if (depotPos == null && queuePos == null
+                && !com.poseidon.sem_classsystem.compat.sbw.air.HeliTransportSupport.hasPlayerPassenger(vehicle)
+                && ((onDuty && this.idleTicks % 40 == 20)
                 || (this.idleTicks >= 120 && this.idleTicks % 60 == 0))) {
             BoardVehicleGoal.tryQueueAutoRtb(sl, this.unit, vehicle, 0.65F, 0.25F);
             depotPos = BoardVehicleGoal.getParkDepot(this.unit);
@@ -1022,7 +1036,7 @@ public class DriveVehicleGoal extends Goal {
                 || order == OrderType.FORM_COLUMN) {
             UUID ownerId = pmc.getOwnerUUID();
             Player owner = ownerId != null ? vehicle.level().getPlayerByUUID(ownerId) : null;
-            if (owner != null && owner.isAlive()) {
+            if (owner != null && owner.isAlive() && owner.getVehicle() != vehicle) {
                 double standoff = 16.0D + (Math.abs(vehicle.getId()) % 3) * 8.0D;
                 if (vehicle.distanceToSqr(owner) > standoff * standoff) {
                     VehicleCrewCoordinator.setVehicleStatus(vehicle, "CONVOY");

@@ -113,6 +113,29 @@ public final class UnitAmmoService {
         }
     }
 
+    // Checks if the unit carries any matching TaCZ reserve ammo in its storage slots for the given gun.
+    public static boolean hasReserveAmmo(LivingEntity entity, ItemStack gun) {
+        IGun iGun = IGun.getIGunOrNull(gun);
+        if (iGun == null) return false;
+        ResourceLocation gunId = iGun.getGunId(gun);
+        if (gunId == null) return false;
+        ResourceLocation ammoId = TimelessAPI.getCommonGunIndex(gunId)
+                .map(index -> index.getGunData() == null ? null : index.getGunData().getAmmoId())
+                .orElse(null);
+        if (ammoId == null) return false;
+        IItemHandler raw = entity.getCapability(ForgeCapabilities.ITEM_HANDLER).orElse(null);
+        if (raw == null) return false;
+        for (int slot = STORAGE_START; slot < raw.getSlots(); slot++) {
+            ItemStack s = raw.getStackInSlot(slot);
+            if (s.isEmpty()) continue;
+            IAmmo ammo = IAmmo.getIAmmoOrNull(s);
+            if (ammo != null && ammoId.equals(ammo.getAmmoId(s))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // Splits totalRounds into <= MAX_SAFE_STACK pieces: first topping up
     // partially-filled matching stacks in storage, then filling empty slots.
     public static void placeSplitAmmo(IItemHandlerModifiable modifiable, ItemStack template, int totalRounds) {

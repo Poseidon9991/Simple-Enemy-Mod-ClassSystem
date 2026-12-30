@@ -129,6 +129,19 @@ public class ClassSystemConfig {
     private static ForgeConfigSpec.DoubleValue SBW_ARTILLERY_MAX_RANGE;
     private static ForgeConfigSpec.BooleanValue SBW_AUTO_PARK_AT_DEPOT;
     private static ForgeConfigSpec.BooleanValue SBW_DEPOT_PARK_QUEUE_WHEN_BUSY;
+    private static ForgeConfigSpec.BooleanValue SBW_VEHICLE_TREE_FELLING;
+    private static ForgeConfigSpec.BooleanValue SBW_VEHICLE_TREE_EXEMPT_GIANT;
+    private static ForgeConfigSpec.BooleanValue SBW_ANIMATED_BOARDING;
+    private static ForgeConfigSpec.BooleanValue PERF_UNIT_LOD_ENABLED;
+    private static ForgeConfigSpec.IntValue PERF_UNIT_LOD_NEAR;
+    private static ForgeConfigSpec.IntValue PERF_UNIT_LOD_FAR;
+    private static ForgeConfigSpec.IntValue PERF_UNIT_LOD_MID_STRIDE;
+    private static ForgeConfigSpec.IntValue PERF_UNIT_LOD_FAR_STRIDE;
+    private static ForgeConfigSpec.IntValue PERF_UNIT_LOD_WAKE_TICKS;
+    private static ForgeConfigSpec.BooleanValue PERF_CLIENT_VEHICLE_SIM_LOD;
+    private static ForgeConfigSpec.IntValue PERF_CLIENT_VEHICLE_FAR_SIM_DIST;
+    private static ForgeConfigSpec.BooleanValue PERF_EMBEDDIUM_VEHICLE_CULL;
+    private static ForgeConfigSpec.IntValue PERF_TACZ_ATTACHMENT_LOD_DIST;
     private static ForgeConfigSpec.BooleanValue SBW_HOSTILE_DRONES_ENABLED;
     private static ForgeConfigSpec.DoubleValue SBW_DRONE_MAX_RANGE;
     private static ForgeConfigSpec.BooleanValue SBW_HOSTILE_HELICOPTERS_ENABLED;
@@ -601,6 +614,15 @@ public class ClassSystemConfig {
         SBW_DEPOT_PARK_QUEUE_WHEN_BUSY = BUILDER
                 .comment("When true, idle vehicles/helicopters whose nearest Vehicle Depot pad is occupied will queue in a staging hold nearby and dock as soon as a pad opens. When false, idle vehicles skip busy depots.")
                 .define("depotParkQueueWhenBusy", true);
+        SBW_VEHICLE_TREE_FELLING = BUILDER
+                .comment("When Enhanced Falling Trees (efallingtrees) is installed, armored/tracked AI ground vehicles plow through and fell trees instead of routing around every trunk.")
+                .define("vehicleTreeFellingEnabled", true);
+        SBW_VEHICLE_TREE_EXEMPT_GIANT = BUILDER
+                .comment("Exempt 2x2 giant tree trunks (dark oak, mega spruce/jungle) from vehicle tree felling.")
+                .define("vehicleTreeFellingExemptGiantTrunks", true);
+        SBW_ANIMATED_BOARDING = BUILDER
+                .comment("When Interactive Animation + Superb Warfare: Boarding are installed, AI crew play animated climbing/boarding clips before seating.")
+                .define("animatedBoardingEnabled", true);
         SBW_HOSTILE_DRONES_ENABLED = BUILDER
                 .comment("Allow hostile units (RU, US, Terrorists) to deploy or operate drones in raids (default false).")
                 .define("hostileDronesEnabled", false);
@@ -630,10 +652,10 @@ public class ClassSystemConfig {
                 .define("hostileCombinedArmsEnabled", true);
         SBW_PLANE_CRUISE_AGL = BUILDER
                 .comment("Default cruise altitude in blocks above terrain for AI-flown fixed-wing aircraft.")
-                .defineInRange("planeCruiseAgl", 72.0, 32.0, 180.0);
+                .defineInRange("planeCruiseAgl", 104.0, 32.0, 220.0);
         SBW_PLANE_ENGAGE_RANGE = BUILDER
                 .comment("Max combat acquisition radius in blocks for AI fixed-wing aircraft.")
-                .defineInRange("planeEngageRange", 240.0, 96.0, 480.0);
+                .defineInRange("planeEngageRange", 320.0, 96.0, 640.0);
         SBW_PLANE_CAS_RANGE = BUILDER
                 .comment("Max radio CAS / airstrike call-in radius in blocks for AI fixed-wing aircraft.")
                 .defineInRange("planeCasRange", 640.0, 160.0, 1200.0);
@@ -766,6 +788,40 @@ public class ClassSystemConfig {
                         o -> o instanceof String s && !s.isBlank() && s.indexOf(':') > 0);
         BUILDER.pop();   // close [superbwarfare.pools]
         BUILDER.pop();   // close [superbwarfare]
+
+        BUILDER.comment("Server AI LOD and client rendering optimizations for large battles.")
+                .push("performance");
+        PERF_UNIT_LOD_ENABLED = BUILDER
+                .comment("Enable distance-based AI GoalSelector throttling for far-away units (keeps 20 TPS in 80+ unit battles; wakes instantly on damage or new targets).")
+                .define("unitLodEnabled", true);
+        PERF_UNIT_LOD_NEAR = BUILDER
+                .comment("Units within this distance (blocks) of any player run at full vanilla AI rate.")
+                .defineInRange("unitLodNearBlocks", 96, 32, 512);
+        PERF_UNIT_LOD_FAR = BUILDER
+                .comment("Units beyond this distance (blocks) drop to the far AI stride.")
+                .defineInRange("unitLodFarBlocks", 192, 64, 1024);
+        PERF_UNIT_LOD_MID_STRIDE = BUILDER
+                .comment("GoalSelector evaluation stride (ticks, even) in the mid band.")
+                .defineInRange("unitLodMidStride", 4, 2, 16);
+        PERF_UNIT_LOD_FAR_STRIDE = BUILDER
+                .comment("GoalSelector evaluation stride (ticks, even) in the far band.")
+                .defineInRange("unitLodFarStride", 8, 2, 32);
+        PERF_UNIT_LOD_WAKE_TICKS = BUILDER
+                .comment("Ticks a throttled unit runs at full AI rate after taking damage or acquiring a new target.")
+                .defineInRange("unitLodWakeTicks", 40, 0, 200);
+        PERF_CLIENT_VEHICLE_SIM_LOD = BUILDER
+                .comment("Skip redundant client-side collision prediction on parked, unseen, or distant non-local SBW vehicles and throttle distant terrainCompact.")
+                .define("clientVehicleSimLod", true);
+        PERF_CLIENT_VEHICLE_FAR_SIM_DIST = BUILDER
+                .comment("Distance (blocks) beyond which non-local SBW vehicles throttle client simulation and cull turret turn audio.")
+                .defineInRange("clientVehicleFarSimDistance", 96, 32, 512);
+        PERF_EMBEDDIUM_VEHICLE_CULL = BUILDER
+                .comment("When Embeddium is installed, occlusion-cull SBW vehicles hidden behind terrain/walls using an expanded turret-safe culling box.")
+                .define("embeddiumVehicleOcclusionCull", true);
+        PERF_TACZ_ATTACHMENT_LOD_DIST = BUILDER
+                .comment("Skip rendering tiny TaCZ gun attachments (scopes/grips/muzzles) on third-person units beyond this distance (0 = disable).")
+                .defineInRange("taczAttachmentLodDistance", 40, 0, 256);
+        BUILDER.pop();   // close [performance]
 
         // Freeze all 3 builders into immutable specs for Forge registration
         SPEC = BUILDER.build();
@@ -1610,6 +1666,82 @@ public class ClassSystemConfig {
         } catch (IllegalStateException notLoadedYet) {
             return true;
         }
+    }
+
+    public static boolean sbwVehicleTreeFellingEnabled() {
+        try {
+            return SBW_VEHICLE_TREE_FELLING.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return true;
+        }
+    }
+
+    public static boolean sbwVehicleTreeExemptGiantTrunks() {
+        try {
+            return SBW_VEHICLE_TREE_EXEMPT_GIANT.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return true;
+        }
+    }
+
+    public static boolean sbwAnimatedBoardingEnabled() {
+        try {
+            return SBW_ANIMATED_BOARDING.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return true;
+        }
+    }
+
+    public static boolean perfUnitLodEnabled() {
+        try {
+            return PERF_UNIT_LOD_ENABLED.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return true;
+        }
+    }
+
+    public static int perfUnitLodNearBlocks() {
+        return safeInt(PERF_UNIT_LOD_NEAR, 96);
+    }
+
+    public static int perfUnitLodFarBlocks() {
+        return safeInt(PERF_UNIT_LOD_FAR, 192);
+    }
+
+    public static int perfUnitLodMidStride() {
+        return safeInt(PERF_UNIT_LOD_MID_STRIDE, 4);
+    }
+
+    public static int perfUnitLodFarStride() {
+        return safeInt(PERF_UNIT_LOD_FAR_STRIDE, 8);
+    }
+
+    public static int perfUnitLodWakeTicks() {
+        return safeInt(PERF_UNIT_LOD_WAKE_TICKS, 40);
+    }
+
+    public static boolean perfClientVehicleSimLod() {
+        try {
+            return PERF_CLIENT_VEHICLE_SIM_LOD.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return true;
+        }
+    }
+
+    public static int perfClientVehicleFarSimDistance() {
+        return safeInt(PERF_CLIENT_VEHICLE_FAR_SIM_DIST, 96);
+    }
+
+    public static boolean perfEmbeddiumVehicleCull() {
+        try {
+            return PERF_EMBEDDIUM_VEHICLE_CULL.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return true;
+        }
+    }
+
+    public static int perfTaczAttachmentLodDistance() {
+        return safeInt(PERF_TACZ_ATTACHMENT_LOD_DIST, 40);
     }
 
     public static boolean sbwHostileDronesEnabled() {

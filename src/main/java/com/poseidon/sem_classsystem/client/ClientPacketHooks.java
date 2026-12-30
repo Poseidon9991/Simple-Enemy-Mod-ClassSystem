@@ -31,6 +31,10 @@ public final class ClientPacketHooks {
         UnitMarkerStore.acceptVehiclePools(msg.canEdit(), msg.spawnPools(), msg.roleLists(), msg.catalog());
     }
 
+    public static void onBrigades(com.poseidon.sem_classsystem.network.PacketSyncBrigades msg) {
+        UnitMarkerStore.acceptBrigades(msg.brigades(), msg.squads(), msg.controlGroups());
+    }
+
     public static void onClaims(PacketSyncClaims msg) {
         UnitMarkerStore.acceptClaims(msg.dimension(), msg.claims());
     }

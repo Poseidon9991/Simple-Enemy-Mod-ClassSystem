@@ -154,6 +154,27 @@ public final class ClientTanyaState {
         return anyActiveCaster;
     }
 
+    // Fast render-thread check: true only if at least one entity has active casting,
+    // mana-bullet infusion, or an unexpired barrier impact flash.
+    public static boolean hasAnyWorldVisual(long nowMs) {
+        if (anyActiveCaster) {
+            return true;
+        }
+        if (STATES.isEmpty()) {
+            return false;
+        }
+        for (Entry e : STATES.values()) {
+            if (e.barrierActive && e.manaTicks > 0 && !e.barrierImpacts.isEmpty()) {
+                for (BarrierImpact imp : e.barrierImpacts) {
+                    if (nowMs - imp.startMs <= 650L) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     public static boolean hasAnyFlyer() {
         return anyFlyer;
     }

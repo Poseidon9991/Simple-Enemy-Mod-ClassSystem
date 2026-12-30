@@ -1,6 +1,7 @@
 package com.poseidon.sem_classsystem.entity.ai;
 
 import com.poseidon.sem_classsystem.entity.UnitCrewPresentation;
+import com.poseidon.sem_classsystem.entity.UnitDownedSupport;
 import com.poseidon.sem_classsystem.entity.VdfUnitEntity;
 import com.poseidon.sem_classsystem.event.UnitMarkerTracker;
 import com.poseidon.sem_classsystem.faction.UnitClass;
@@ -161,6 +162,7 @@ public class UnitMedicHealGoal extends Goal {
             this.smokeCooldown--;
         }
         if (this.mob.isPassenger() || UnitCrewPresentation.shouldHideHeldWeapon(this.mob)
+                || UnitDownedSupport.isDowned(this.mob)
                 || WeaponClassSupport.get(this.mob) != WeaponClass.MEDIC
                 || !this.mob.isAlive()
                 || !canPerformTriage()) {
@@ -188,10 +190,14 @@ public class UnitMedicHealGoal extends Goal {
             return false;
         }
         if (this.patient != this.mob) {
-            double maxRangeSqr = hasActiveUrgentRequest() ? URGENT_RANGE_SQR : SCAN_RANGE * SCAN_RANGE;
+            boolean downed = UnitDownedSupport.isDowned(this.patient)
+                    || (this.patient instanceof Player pl && UnitDownedSupport.isPlayerBleeding(pl));
+            double maxRangeSqr = downed ? (48.0D * 48.0D)
+                    : (hasActiveUrgentRequest() ? URGENT_RANGE_SQR : SCAN_RANGE * SCAN_RANGE);
             if (this.mob.distanceToSqr(this.patient) >= maxRangeSqr) {
                 return false;
             }
+            if (downed) return true;
         }
         return this.patient.getHealth() < this.patient.getMaxHealth() - 0.25F;
     }
@@ -255,6 +261,9 @@ public class UnitMedicHealGoal extends Goal {
         beginTriagePose();
 
         this.treatTicks++;
+        if (this.patient instanceof PmcUnitEntity downedPmc && UnitDownedSupport.isDowned(downedPmc)) {
+            UnitDownedSupport.pauseBleedoutTick(downedPmc);
+        }
         if (this.treatTicks == 1) {
             tryDeployTacticalSmoke();
         }
@@ -368,9 +377,13 @@ public class UnitMedicHealGoal extends Goal {
                 mx, my, mz, 24, 1.35D, 0.45D, 1.35D, 0.018D);
         serverLevel.sendParticles(ParticleTypes.POOF,
                 mx, my + 0.25D, mz, 12, 1.05D, 0.35D, 1.05D, 0.025D);
+        com.poseidon.sem_classsystem.world.SmokeVision.registerCloud(
+                serverLevel, "medic:" + this.mob.getId(),
+                new net.minecraft.world.phys.Vec3(mx, my + 0.85D, mz), 5.5D, 160);
 
         for (Mob enemy : threats) {
-            if (enemy.distanceToSqr(this.mob) > SMOKE_DROP_DIST_SQR) {
+            if (!com.poseidon.sem_classsystem.world.SmokeVision.hasThermalSight(enemy)
+                    && enemy.distanceToSqr(this.mob) > SMOKE_DROP_DIST_SQR) {
                 enemy.setTarget(null);
             }
         }
@@ -390,6 +403,14 @@ public class UnitMedicHealGoal extends Goal {
     private void performHeal(LivingEntity patient) {
         if (!consumeMedicalKit()) {
             return;
+        }
+        if (patient instanceof PmcUnitEntity downedPmc && UnitDownedSupport.isDowned(downedPmc)) {
+            UnitDownedSupport.reviveUnit(downedPmc, this.mob, 0.75F);
+            playMedicVoice(this.mob, MedicVoiceKind.DONE);
+            return;
+        }
+        if (patient instanceof Player bleedingPlayer && UnitDownedSupport.isPlayerBleeding(bleedingPlayer)) {
+            UnitDownedSupport.tryReviveBleedingPlayer(bleedingPlayer);
         }
         boolean wasCritical = patient.getHealth() < patient.getMaxHealth() * 0.35F;
 
@@ -510,6 +531,31 @@ public class UnitMedicHealGoal extends Goal {
         UnitClass myFaction = UnitClass.of(this.mob);
         UUID owner = this.mob instanceof PmcUnitEntity pmc ? pmc.getOwnerUUID() : null;
         boolean isVdf = this.mob instanceof VdfUnitEntity;
+
+        // 0. Top priority: Downed owned PMC/BHQ squadmates or PlayerRevive bleeding owner/teammate within 48m
+        if (owner != null) {
+            Player ownerPlayer = this.mob.level().getPlayerByUUID(owner);
+            if (ownerPlayer != null && ownerPlayer.isAlive() && !ownerPlayer.isSpectator()
+                    && UnitDownedSupport.isPlayerBleeding(ownerPlayer)
+                    && this.mob.distanceToSqr(ownerPlayer) <= 48.0D * 48.0D) {
+                return ownerPlayer;
+            }
+            LivingEntity nearestDowned = null;
+            double bestDownedSq = 48.0D * 48.0D;
+            for (PmcUnitEntity ally : this.mob.level().getEntitiesOfClass(
+                    PmcUnitEntity.class, this.mob.getBoundingBox().inflate(48.0D, 16.0D, 48.0D),
+                    a -> a != this.mob && a.isAlive() && UnitDownedSupport.isDowned(a)
+                            && owner.equals(a.getOwnerUUID()))) {
+                double dSq = this.mob.distanceToSqr(ally);
+                if (dSq < bestDownedSq) {
+                    bestDownedSq = dSq;
+                    nearestDowned = ally;
+                }
+            }
+            if (nearestDowned != null) {
+                return nearestDowned;
+            }
+        }
 
         // 1. Honor explicit [J] or click-request from an injured player
         if (hasActiveUrgentRequest()) {

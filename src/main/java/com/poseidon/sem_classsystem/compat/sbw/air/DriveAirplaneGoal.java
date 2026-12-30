@@ -2,6 +2,7 @@ package com.poseidon.sem_classsystem.compat.sbw.air;
 
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
 import com.poseidon.sem_classsystem.block.RunwayBlock;
+import com.poseidon.sem_classsystem.compat.sbw.DragonRiseCompat;
 import com.poseidon.sem_classsystem.compat.sbw.FcpCompat;
 import com.poseidon.sem_classsystem.compat.sbw.HullClassifier;
 import com.poseidon.sem_classsystem.compat.sbw.MortarSupport;
@@ -62,9 +63,21 @@ public class DriveAirplaneGoal extends Goal {
     private enum DogfightPhase {
         BVR_INTERCEPT,
         CRANK,
+        BVR_PUMP,
         WVR_PURSUIT,
         HIGH_YOYO,
         DEFENSIVE_BREAK
+    }
+
+    // Pure helper for Pugachev's Cobra 3-stage maneuver profile (30 ticks total):
+    // Stage 1 (rem 30..20): violent -80 deg high-AoA pitch-up + airbrake deceleration
+    // Stage 2 (rem 19..12): rapid +10 deg nose-drop recovery & steep roll onto notch heading
+    // Stage 3 (rem 11..1):  full afterburner perpendicular breakaway
+    public static int computeCobraStage(int remainingTicks) {
+        if (remainingTicks <= 0) return 0;
+        if (remainingTicks >= 20) return 1;
+        if (remainingTicks >= 12) return 2;
+        return 3;
     }
 
     private final Mob unit;
@@ -89,6 +102,10 @@ public class DriveAirplaneGoal extends Goal {
     private int evadeTicks = 0;
     private int evadeBreakSign = 1;
     private float evadeBreakYaw = 0.0F;
+    private int cobraTicks = 0;
+    private int cobraCooldown = 0;
+    private float cobraEntryYaw = 0.0F;
+    private float cobraBreakYaw = 0.0F;
     private int paradropCooldown = 0;
     private boolean cargoDroppedOnPass = false;
     private int lastOrderSeq = -1;
@@ -133,6 +150,15 @@ public class DriveAirplaneGoal extends Goal {
         tag.putBoolean(NBT_PLANE_PARKED, false);
         tag.putBoolean(NBT_PLANE_TAKEOFF, true);
         BoardVehicleGoal.clearParkDepot(pilot);
+        BoardVehicleGoal.clearParkFieldSpot(pilot);
+        bumpOrderSeq(tag);
+    }
+
+    public static void orderHoldParked(Mob pilot) {
+        CompoundTag tag = UnitCrewAdapter.data(pilot);
+        tag.remove(NBT_PLANE_LAND_POS);
+        tag.remove(NBT_PLANE_TAKEOFF);
+        tag.putBoolean(NBT_PLANE_PARKED, true);
         BoardVehicleGoal.clearParkFieldSpot(pilot);
         bumpOrderSeq(tag);
     }
@@ -226,7 +252,7 @@ public class DriveAirplaneGoal extends Goal {
         this.lastOrderSeq = tag.getInt(NBT_PLANE_ORDER_SEQ);
         if (this.unit.getVehicle() instanceof VehicleEntity plane) {
             this.activeVehicle = plane;
-            FcpCompat.startEngineNow(plane);
+            DragonRiseCompat.ensureAircraftMode(plane);
             if (!BoardVehicleGoal.hasAssignedVehicle(this.unit)) {
                 BoardVehicleGoal.assignVehicle(this.unit, plane, 0);
             }
@@ -234,6 +260,8 @@ public class DriveAirplaneGoal extends Goal {
                     && !tag.getBoolean(NBT_PLANE_TAKEOFF)
                     && !tag.contains(NBT_PLANE_LAND_POS)) {
                 tag.putBoolean(NBT_PLANE_PARKED, true);
+            } else if (VehicleWeapons.hasFuelForFlight(plane, this.unit)) {
+                FcpCompat.startEngineNow(plane);
             }
         }
     }
@@ -258,14 +286,18 @@ public class DriveAirplaneGoal extends Goal {
         if (!(this.unit.getVehicle() instanceof VehicleEntity plane)) return;
         this.activeVehicle = plane;
 
-        if (FcpCompat.engineBlocked(plane)) {
+        CompoundTag tag = UnitCrewAdapter.data(this.unit);
+        if (!tag.getBoolean(NBT_PLANE_PARKED)
+                && VehicleWeapons.hasFuelForFlight(plane, this.unit)
+                && FcpCompat.engineBlocked(plane)) {
             FcpCompat.holdEngineStart(plane);
         }
+        DragonRiseCompat.ensureAircraftMode(plane);
         if (this.decoyCooldown > 0) this.decoyCooldown--;
         if (this.bombCooldown > 0) this.bombCooldown--;
         if (this.paradropCooldown > 0) this.paradropCooldown--;
+        if (this.cobraCooldown > 0) this.cobraCooldown--;
 
-        CompoundTag tag = UnitCrewAdapter.data(this.unit);
         int seq = tag.getInt(NBT_PLANE_ORDER_SEQ);
         if (seq != this.lastOrderSeq) {
             this.lastOrderSeq = seq;
@@ -278,10 +310,16 @@ public class DriveAirplaneGoal extends Goal {
 
         double cruiseAgl = ClassSystemConfig.sbwPlaneCruiseAgl();
 
-        // 0. Missile Defense & Proper Flare Timing (highest airborne priority):
-        // Hold flares until an inbound missile closes into the 32m seeker/flare-stream window,
-        // then dump flares + execute a high-G 90-deg break turn & vertical slice away from the flare cloud.
+        // 0. Missile Defense, Flare Timing & Pugachev's Cobra Super-Maneuver (highest airborne priority)
         if (!plane.onGround()) {
+            if (this.cobraTicks > 0) {
+                closeStealthBayIfF35(plane);
+                UltimaRatioCompat.setA400mRampOpen(plane, false);
+                UnitCrewAdapter.setInCombat(this.unit, true);
+                VehicleCrewCoordinator.setVehicleStatus(plane, "COBRA");
+                tickCobraManeuver(plane, cruiseAgl);
+                return;
+            }
             VehicleWeapons.IncomingMissileThreat missileThreat =
                     (plane.tickCount & 1) == 0 || this.evadeTicks > 0
                             ? VehicleWeapons.findNearestIncomingMissile(plane, this.unit)
@@ -289,10 +327,28 @@ public class DriveAirplaneGoal extends Goal {
             if (missileThreat != null) {
                 if (missileThreat.inFlareWindow() && this.decoyCooldown <= 0
                         && VehicleWeapons.tryReleaseDecoy(plane)) {
-                    this.decoyCooldown = 36;
+                    this.decoyCooldown = 24;
                     this.evadeBreakSign = -this.evadeBreakSign;
                 }
-                if (missileThreat.inFlareWindow() || missileThreat.distance() <= 145.0D) {
+                // Agile fighters/attack jets trigger Pugachev's Cobra when a missile closes inside critical range!
+                boolean heavyAir = plane.getBbWidth() > 14.0F;
+                double curAgl = PlaneTerrainScanner.aglAt(plane);
+                if (!heavyAir && !VehicleWeapons.isTom6(plane)
+                        && missileThreat.critical()
+                        && this.cobraCooldown <= 0
+                        && curAgl >= 48.0D) {
+                    if (this.decoyCooldown <= 6 && VehicleWeapons.tryReleaseDecoy(plane)) {
+                        this.decoyCooldown = 24;
+                    }
+                    startCobraManeuver(plane, missileThreat.missilePos());
+                    closeStealthBayIfF35(plane);
+                    UltimaRatioCompat.setA400mRampOpen(plane, false);
+                    UnitCrewAdapter.setInCombat(this.unit, true);
+                    VehicleCrewCoordinator.setVehicleStatus(plane, "COBRA");
+                    tickCobraManeuver(plane, cruiseAgl);
+                    return;
+                }
+                if (missileThreat.inFlareWindow() || missileThreat.distance() <= 165.0D) {
                     closeStealthBayIfF35(plane);
                     UltimaRatioCompat.setA400mRampOpen(plane, false);
                     UnitCrewAdapter.setInCombat(this.unit, true);
@@ -306,15 +362,16 @@ public class DriveAirplaneGoal extends Goal {
                 VehicleCrewCoordinator.setVehicleStatus(plane, "EVADING");
                 boolean heavy = plane.getBbWidth() > 14.0F;
                 double agl = PlaneTerrainScanner.aglAt(plane);
-                float pitch = (agl < 42.0D || this.evadeTicks < 14) ? -18.0F : 10.0F;
+                float pitch = (agl < 46.0D || this.evadeTicks < 14) ? -18.0F : 12.0F;
                 submit(plane, PlaneFlightController.FlightMode.CRUISE,
                         new Vec3(plane.getX(), Math.max(plane.getY() + 18.0D,
                                 PlaneTerrainScanner.safeCruiseAltitude(plane, plane.getX(), plane.getZ(), cruiseAgl)), plane.getZ()),
-                        this.evadeBreakYaw, true, pitch, heavy ? 1.24D : 1.40D, heavy ? 42.0F : 78.0F, false, false);
+                        this.evadeBreakYaw, true, pitch, heavy ? 1.24D : 1.42D, heavy ? 42.0F : 80.0F, false, false);
                 return;
             }
         } else {
             this.evadeTicks = 0;
+            this.cobraTicks = 0;
         }
 
         // 1. Runway Pad RTB / Parking
@@ -350,26 +407,58 @@ public class DriveAirplaneGoal extends Goal {
         boolean followOrder = order == OrderType.FOLLOW_COMMANDER
                 || order == OrderType.FORM_WEDGE
                 || order == OrderType.FORM_COLUMN;
+        // 3B. Hard No-Fuel Ground Lock: owned PMC/BHQ aircraft cannot spool or take off with 0 energy!
+        if ((plane.onGround() || tag.getBoolean(NBT_PLANE_PARKED) || tag.getBoolean(NBT_PLANE_TAKEOFF))
+                && !VehicleWeapons.hasFuelForFlight(plane, this.unit)) {
+            boolean triedLaunch = tag.getBoolean(NBT_PLANE_TAKEOFF);
+            if (triedLaunch) {
+                tag.remove(NBT_PLANE_TAKEOFF);
+                if (plane.level() instanceof ServerLevel sl) {
+                    UUID ownerId = UnitCrewAdapter.getOwnerUuid(this.unit);
+                    ServerPlayer owner = ownerId != null ? sl.getServer().getPlayerList().getPlayer(ownerId) : null;
+                    if (owner != null) {
+                        owner.displayClientMessage(Component.literal(
+                                "[Aircraft] " + plane.getDisplayName().getString()
+                                        + " has 0% fuel — recharge at Runway/Depot first!")
+                                .withStyle(net.minecraft.ChatFormatting.RED), true);
+                    }
+                }
+            }
+            tag.putBoolean(NBT_PLANE_PARKED, true);
+            closeStealthBayIfF35(plane);
+            UnitCrewAdapter.setInCombat(this.unit, false);
+            VehicleCrewCoordinator.setVehicleStatus(plane, "NO FUEL");
+            submit(plane, PlaneFlightController.FlightMode.PARKED, plane.position(),
+                    plane.getYRot(), false, 0.0F, 0.0D, 0.0F, true, true);
+            return;
+        }
+
         Vec3 casMission = MortarSupport.snapMissionAutoYIfLoaded(this.unit);
-        LivingEntity target = (casMission != null || ceaseFire || planeRole == HullClassifier.Role.PLANE_TRANSPORT)
-                ? null : resolveTarget(plane);
-        Entity designatedEmptyVeh = (target == null && casMission == null && !ceaseFire
+        Entity designatedTarget = (casMission == null && !ceaseFire
                 && planeRole != HullClassifier.Role.PLANE_TRANSPORT)
                 ? VehicleCrewCoordinator.resolveDesignatedTargetEntity(plane, this.unit)
                 : null;
+        LivingEntity target = (casMission != null || designatedTarget != null || ceaseFire
+                || planeRole == HullClassifier.Role.PLANE_TRANSPORT)
+                ? null : resolveTarget(plane);
+        Entity designatedEmptyVeh = designatedTarget;
         if (ceaseFire) {
             this.unit.setTarget(null);
         }
         boolean hasFlightOrder = hasActiveFlightOrder(plane);
 
-        // 4. Parked on Runway / ground: stay parked until woken by order, CAS mission, or threat (not while HOLD/CEASE)
+        // 4. Parked on Runway / ground: stay parked until EXPLICITLY launched (Launch Aircraft, CAS/Attack order, or flight order).
+        //    Never auto-scramble owned aircraft on passive nearby mobs while teammates are still boarding!
         if (tag.getBoolean(NBT_PLANE_PARKED)) {
-            boolean wakeForTarget = (target != null || designatedEmptyVeh != null) && !holdPos && !ceaseFire;
+            boolean explicitAttack = designatedEmptyVeh != null && !ceaseFire;
             if (!UnitCrewAdapter.isOwned(this.unit) || tag.getBoolean(NBT_PLANE_TAKEOFF)
-                    || hasFlightOrder || wakeForTarget || casMission != null) {
+                    || hasFlightOrder || explicitAttack || casMission != null) {
                 tag.putBoolean(NBT_PLANE_PARKED, false);
                 tag.putBoolean(NBT_PLANE_TAKEOFF, true);
                 this.takeoffPlan = null;
+                if (FcpCompat.isFcp(plane) && VehicleWeapons.hasFuelForFlight(plane, this.unit)) {
+                    FcpCompat.startEngineNow(plane);
+                }
             } else {
                 closeStealthBayIfF35(plane);
                 UnitCrewAdapter.setInCombat(this.unit, false);
@@ -452,9 +541,9 @@ public class DriveAirplaneGoal extends Goal {
             this.cargoDroppedOnPass = false;
         }
 
-        // 6A2. Explicit player movement / hold orders ALWAYS override autonomous combat chasing!
+        // 6A2. Explicit player movement / hold orders override autonomous combat chasing (NOT explicit attack orders!)
         String patrolStatus = getAirMode(this.unit) == AIR_MODE_CAP ? "CAP" : "PATROL";
-        if (casMission == null) {
+        if (casMission == null && designatedEmptyVeh == null) {
             if (holdPos) {
                 closeStealthBayIfF35(plane);
                 UltimaRatioCompat.setA400mRampOpen(plane, false);
@@ -534,8 +623,11 @@ public class DriveAirplaneGoal extends Goal {
             this.orbitCenter = null;
             UnitCrewAdapter.setInCombat(this.unit, true);
             Entity combatEntity = lockedMissionEnt != null ? lockedMissionEnt
-                    : (target != null ? target : designatedEmptyVeh);
-            boolean airTarget = combatEntity != null && VehicleWeapons.isAirEntity(combatEntity);
+                    : (designatedEmptyVeh != null ? designatedEmptyVeh : target);
+            // Parked/grounded aircraft (e.g. empty jet/heli on tarmac) must be struck via CAS attack run, not A2A dogfight!
+            boolean airTarget = combatEntity != null
+                    && VehicleWeapons.isAirEntity(combatEntity)
+                    && !combatEntity.onGround();
             if (airTarget && (planeRole == HullClassifier.Role.PLANE_FIGHTER
                     || VehicleWeapons.hasAirToAirCapability(plane))) {
                 VehicleCrewCoordinator.setVehicleStatus(plane, "DOGFIGHT");
@@ -543,8 +635,8 @@ public class DriveAirplaneGoal extends Goal {
             } else {
                 VehicleCrewCoordinator.setVehicleStatus(plane, "CAS");
                 LivingEntity strikeLiving = target != null ? target
-                        : (lockedMissionEnt instanceof LivingEntity le ? le : null);
-                Entity strikeEntity = lockedMissionEnt != null ? lockedMissionEnt : designatedEmptyVeh;
+                        : (combatEntity instanceof LivingEntity le ? le : null);
+                Entity strikeEntity = combatEntity;
                 Vec3 fallbackPos = strikeLiving == null && strikeEntity != null
                         ? strikeEntity.getBoundingBox().getCenter()
                         : casMission;
@@ -586,8 +678,12 @@ public class DriveAirplaneGoal extends Goal {
             this.takeoffPlan = PlaneTerrainScanner.planTakeoff(plane);
         }
         double agl = PlaneTerrainScanner.aglAt(plane);
-        boolean gearDown = agl < 10.0D;
-        if (!plane.onGround() && agl >= Math.min(28.0D, cruiseAgl * 0.55D)) {
+        boolean lightProp = VehicleWeapons.isTom6(plane);
+        boolean gearDown = agl < (lightProp ? 10.0D : 16.0D);
+        double climbExitAgl = lightProp
+                ? Math.min(30.0D, cruiseAgl * 0.45D)
+                : Math.min(48.0D, cruiseAgl * 0.50D);
+        if (!plane.onGround() && agl >= climbExitAgl) {
             tag.remove(NBT_PLANE_TAKEOFF);
             this.takeoffPlan = null;
             return;
@@ -595,9 +691,9 @@ public class DriveAirplaneGoal extends Goal {
         PlaneFlightController.FlightMode mode = this.takeoffPlan.hasRunwayStrip()
                 ? PlaneFlightController.FlightMode.TAKEOFF_ROLL
                 : PlaneFlightController.FlightMode.TAKEOFF_STOL;
-        double targetY = plane.getY() + 30.0D;
-        submit(plane, mode, new Vec3(plane.getX(), targetY, plane.getZ()),
-                this.takeoffPlan.headingYaw(), false, 0.0F, 0.90D, 10.0F, gearDown, false);
+        double targetY = plane.getY() + 40.0D;
+        PlaneFlightController.submitTakeoffOrder(plane, mode, new Vec3(plane.getX(), targetY, plane.getZ()),
+                this.takeoffPlan.headingYaw(), 0.94D, 10.0F, gearDown, this.takeoffPlan.clearDistance());
     }
 
     // Smooth A-10A / Ju-87 / Tom-6 / Fighter-CAS racetrack attack cycle: INGRESS -> ATTACK_RUN -> PULL_UP -> EGRESS
@@ -930,6 +1026,15 @@ public class DriveAirplaneGoal extends Goal {
                                     this.missileSalvoOnPass = 0;
                                     this.egressAnchor = computeEgressPoint(plane, tp, dx, dz, distH);
                                 }
+                            } else if (this.missileLockTicks >= 24) {
+                                // Seeker/weapon could not fire at this target (e.g. empty hull or incompatible lock):
+                                // fall back to gun/cannon on this pass instead of circling without shooting!
+                                int gunSlot = findPlaneCannonSlot(plane);
+                                if (gunSlot >= 0) {
+                                    plane.changeWeapon(0, gunSlot, false);
+                                    this.committedAttackSlot = gunSlot;
+                                    this.missileLockTicks = 0;
+                                }
                             }
                         }
                     } else {
@@ -988,6 +1093,51 @@ public class DriveAirplaneGoal extends Goal {
                     }
                 }
             }
+        }
+    }
+
+    private void startCobraManeuver(VehicleEntity plane, Vec3 threatPos) {
+        this.cobraTicks = 30;
+        this.cobraCooldown = 220;
+        this.cobraEntryYaw = plane.getYRot();
+        float bearingToThreat = yawTowards(plane.position(), threatPos);
+        float leftNotch = Mth.wrapDegrees(bearingToThreat - 95.0F);
+        float rightNotch = Mth.wrapDegrees(bearingToThreat + 95.0F);
+        float errL = Math.abs(Mth.wrapDegrees(leftNotch - plane.getYRot()));
+        float errR = Math.abs(Mth.wrapDegrees(rightNotch - plane.getYRot()));
+        this.cobraBreakYaw = errL <= errR ? leftNotch : rightNotch;
+        this.evadeBreakYaw = this.cobraBreakYaw;
+        this.evadeTicks = 24;
+    }
+
+    // Executes the 3-stage Pugachev's Cobra maneuver via PlaneFlightController.FlightMode.COBRA.
+    private void tickCobraManeuver(VehicleEntity plane, double cruiseAgl) {
+        int stage = computeCobraStage(this.cobraTicks);
+        this.cobraTicks--;
+        Vec3 hp = plane.position();
+        double agl = PlaneTerrainScanner.aglAt(plane);
+        double safeY = PlaneTerrainScanner.safeCruiseAltitude(plane, hp.x, hp.z, cruiseAgl);
+
+        if (stage == 1) {
+            // Stage 1: Violent -80 deg high-AoA pitch-up + airbrake slam (missile overshoots into flares!)
+            submit(plane, PlaneFlightController.FlightMode.COBRA,
+                    new Vec3(hp.x, Math.max(hp.y + 10.0D, safeY), hp.z),
+                    this.cobraEntryYaw, true, -80.0F, 0.36D, 12.0F, false, true);
+        } else if (stage == 2) {
+            // Stage 2: Rapid nose-drop recovery & steep 80 deg roll into orthogonal notch heading
+            float dropPitch = agl < 52.0D ? -6.0F : 10.0F;
+            submit(plane, PlaneFlightController.FlightMode.COBRA,
+                    new Vec3(hp.x, Math.max(hp.y, safeY), hp.z),
+                    this.cobraBreakYaw, true, dropPitch, 0.88D, 82.0F, false, false);
+        } else {
+            // Stage 3: Full afterburner perpendicular breakaway + follow-up flare burst
+            if (this.cobraTicks == 9 && this.decoyCooldown <= 0 && VehicleWeapons.tryReleaseDecoy(plane)) {
+                this.decoyCooldown = 24;
+            }
+            float climbPitch = agl < 65.0D ? -18.0F : -10.0F;
+            submit(plane, PlaneFlightController.FlightMode.COBRA,
+                    new Vec3(hp.x, Math.max(hp.y + 16.0D, safeY), hp.z),
+                    this.cobraBreakYaw, true, climbPitch, 1.46D, 76.0F, false, false);
         }
     }
 
@@ -1074,39 +1224,55 @@ public class DriveAirplaneGoal extends Goal {
             enemyOnOurSix = enemyPointingAtUs > 0.65D;
         }
 
-        // Phase transitions
+        // Phase transitions (BVR-first doctrine: fighters stay high and engage from long range while holding AAMs!)
+        boolean heavyJet = plane.getBbWidth() > 14.0F;
         if (this.dogfightPhase == DogfightPhase.DEFENSIVE_BREAK) {
-            if ((!enemyOnOurSix && this.dogfightPhaseTicks >= 22) || this.dogfightPhaseTicks >= 40) {
-                this.dogfightPhase = DogfightPhase.WVR_PURSUIT;
+            if ((!enemyOnOurSix && this.dogfightPhaseTicks >= 24) || this.dogfightPhaseTicks >= 44) {
+                this.dogfightPhase = (hasAam && distH > 155.0D) ? DogfightPhase.BVR_INTERCEPT : DogfightPhase.WVR_PURSUIT;
                 this.dogfightPhaseTicks = 0;
             }
         } else if (this.dogfightPhase == DogfightPhase.HIGH_YOYO) {
-            if ((distH >= 72.0D && this.dogfightPhaseTicks >= 16) || this.dogfightPhaseTicks >= 32) {
+            if ((distH >= 84.0D && this.dogfightPhaseTicks >= 18) || this.dogfightPhaseTicks >= 34) {
                 this.dogfightPhase = DogfightPhase.WVR_PURSUIT;
                 this.dogfightPhaseTicks = 0;
             }
+        } else if (this.dogfightPhase == DogfightPhase.BVR_PUMP) {
+            if (!hasAam || distH >= 245.0D || this.dogfightPhaseTicks >= 52) {
+                this.dogfightPhase = hasAam ? DogfightPhase.BVR_INTERCEPT : DogfightPhase.WVR_PURSUIT;
+                this.dogfightPhaseTicks = 0;
+            }
         } else if (this.dogfightPhase == DogfightPhase.CRANK) {
-            if (distH < 105.0D || this.dogfightPhaseTicks >= 34) {
-                this.dogfightPhase = distH > 165.0D && hasAam ? DogfightPhase.BVR_INTERCEPT : DogfightPhase.WVR_PURSUIT;
+            if (hasAam && distH < 155.0D && this.dogfightPhaseTicks >= 16) {
+                // Still holding long-range AAMs: pump cold to re-open BVR distance instead of blindly merging!
+                this.dogfightPhase = DogfightPhase.BVR_PUMP;
+                this.dogfightPhaseTicks = 0;
+            } else if (distH < 105.0D || this.dogfightPhaseTicks >= 52) {
+                this.dogfightPhase = (distH > 150.0D && hasAam) ? DogfightPhase.BVR_INTERCEPT : DogfightPhase.WVR_PURSUIT;
                 this.dogfightPhaseTicks = 0;
             }
         } else {
-            if (enemyOnOurSix && (VehicleCrewCoordinator.hasActiveLockWarning(plane)
-                    || VehicleCrewCoordinator.wasDamagedRecently(plane, 40L) || distH < 110.0D)) {
+            if (enemyOnOurSix && !heavyJet && !VehicleWeapons.isTom6(plane)
+                    && distH < 105.0D && this.cobraCooldown <= 0 && agl >= 52.0D) {
+                // Enemy fighter glued to our 6 o'clock: pull Pugachev's Cobra to force an overshoot!
+                startCobraManeuver(plane, tp);
+                VehicleCrewCoordinator.setVehicleStatus(plane, "COBRA");
+                tickCobraManeuver(plane, cruiseAgl);
+                return;
+            } else if (enemyOnOurSix && (VehicleCrewCoordinator.hasActiveLockWarning(plane)
+                    || VehicleCrewCoordinator.wasDamagedRecently(plane, 40L) || distH < 115.0D)) {
                 this.dogfightPhase = DogfightPhase.DEFENSIVE_BREAK;
                 this.dogfightPhaseTicks = 0;
                 this.dogfightTurnSign = ((plane.tickCount & 1) == 0) ? 1 : -1;
                 this.missileLockTicks = 0;
-            } else if (distH < (targetIsPlane ? 44.0D : 40.0D)
-                    && (targetInFrontDot < 0.45D || distH < 26.0D)) {
-                // Overshoot recovery Yo-Yo (only when actually merging/passing, never aborting a hot tail gun run)
+            } else if (distH < (targetIsPlane ? 48.0D : 42.0D)
+                    && (targetInFrontDot < 0.45D || distH < 28.0D)) {
                 this.dogfightPhase = DogfightPhase.HIGH_YOYO;
                 this.dogfightPhaseTicks = 0;
                 float bearing = yawTowards(hp, tp);
                 float rel = Mth.wrapDegrees(bearing - plane.getYRot());
                 this.dogfightTurnSign = rel >= 0.0F ? 1 : -1;
                 this.missileLockTicks = 0;
-            } else if (distH > 165.0D && hasAam) {
+            } else if (hasAam && distH > 145.0D) {
                 if (this.dogfightPhase != DogfightPhase.BVR_INTERCEPT) {
                     this.dogfightPhase = DogfightPhase.BVR_INTERCEPT;
                     this.dogfightPhaseTicks = 0;
@@ -1117,41 +1283,41 @@ public class DriveAirplaneGoal extends Goal {
             }
         }
 
-        // Execute maneuver by dogfight phase within the bounded combat altitude arena
-        double minSafeY = PlaneTerrainScanner.safeCruiseAltitude(plane, tp.x, tp.z, Math.min(34.0D, cruiseAgl * 0.55D));
-        double maxCombatY = Math.max(minSafeY + 40.0D, PlaneFlightController.maxFlightAltitude(plane));
+        // Execute maneuver by dogfight phase within the high-altitude combat envelope
+        double minSafeY = PlaneTerrainScanner.safeCruiseAltitude(plane, tp.x, tp.z, Math.max(58.0D, cruiseAgl * 0.65D));
+        double maxCombatY = Math.max(minSafeY + 60.0D, PlaneFlightController.maxFlightAltitude(plane));
+        double bvrPerchY = Math.min(maxCombatY - 12.0D,
+                Math.max(tp.y + 30.0D, PlaneTerrainScanner.safeCruiseAltitude(plane, tp.x, tp.z, cruiseAgl + 36.0D)));
         switch (this.dogfightPhase) {
             case DEFENSIVE_BREAK -> {
                 closeStealthBayIfF35(plane);
                 float breakYaw = Mth.wrapDegrees(yawTowards(hp, tp) + this.dogfightTurnSign * 98.0F);
                 boolean nearCeiling = hp.y >= maxCombatY - 22.0D;
                 float scissorsPitch;
-                if (agl < 46.0D) {
+                if (agl < 56.0D) {
                     scissorsPitch = -18.0F;
-                } else if (nearCeiling || agl > 68.0D) {
+                } else if (nearCeiling || agl > 88.0D) {
                     scissorsPitch = this.dogfightPhaseTicks < 18 ? 14.0F : 0.0F;
                 } else {
                     scissorsPitch = this.dogfightPhaseTicks < 18 ? 12.0F : -10.0F;
                 }
                 double breakY = Mth.clamp(hp.y, minSafeY + 20.0D, maxCombatY - 12.0D);
-                submit(plane, agl < 36.0D ? PlaneFlightController.FlightMode.PULL_UP : PlaneFlightController.FlightMode.CRUISE,
+                submit(plane, agl < 42.0D ? PlaneFlightController.FlightMode.PULL_UP : PlaneFlightController.FlightMode.CRUISE,
                         new Vec3(hp.x, breakY, hp.z),
                         breakYaw, true, scissorsPitch, 1.18D, 78.0F, false, false);
                 return;
             }
             case HIGH_YOYO -> {
                 closeStealthBayIfF35(plane);
-                // Use FlightMode.CRUISE (not PULL_UP) so pitch-over dive actually executes.
-                // When already near combat ceiling, perform a Low Yo-Yo slicing dive instead of climbing!
                 float targetBearing = yawTowards(hp, tp);
                 float yoYoYaw = this.dogfightPhaseTicks < 14
                         ? Mth.wrapDegrees(plane.getYRot() + this.dogfightTurnSign * 44.0F)
                         : targetBearing;
-                boolean doLowYoYo = hp.y >= maxCombatY - 26.0D && agl > 52.0D;
+                boolean doLowYoYo = hp.y >= maxCombatY - 26.0D && agl > 66.0D;
                 float yoYoPitch = doLowYoYo
                         ? (this.dogfightPhaseTicks < 14 ? 16.0F : 4.0F)
                         : (this.dogfightPhaseTicks < 13 ? -16.0F : 14.0F);
-                double yoYoY = Mth.clamp(tp.y + (doLowYoYo ? -10.0D : 16.0D), minSafeY + 20.0D, maxCombatY - 10.0D);
+                double yoYoY = Mth.clamp(tp.y + (doLowYoYo ? -10.0D : 22.0D), minSafeY + 20.0D, maxCombatY - 10.0D);
                 submit(plane, PlaneFlightController.FlightMode.CRUISE,
                         new Vec3(tp.x, yoYoY, tp.z), yoYoYaw, true, yoYoPitch,
                         doLowYoYo ? 1.12D : 1.02D, 74.0F, false, false);
@@ -1159,12 +1325,20 @@ public class DriveAirplaneGoal extends Goal {
             }
             case CRANK -> {
                 closeStealthBayIfF35(plane);
-                // Post-AAM launch crank: offset 42 deg off target nose while staying below combat ceiling
-                float crankYaw = Mth.wrapDegrees(yawTowards(hp, tp) + this.dogfightTurnSign * 42.0F);
-                double crankY = Mth.clamp(tp.y + 6.0D, minSafeY + 20.0D, maxCombatY - 14.0D);
+                // Deep 54-deg BVR crank after firing AAM: maintains standoff while reducing closure rate
+                float crankYaw = Mth.wrapDegrees(yawTowards(hp, tp) + this.dogfightTurnSign * 54.0F);
                 submit(plane, PlaneFlightController.FlightMode.CRUISE,
-                        new Vec3(tp.x, crankY, tp.z), crankYaw, false, 0.0F,
-                        1.26D, 58.0F, false, false);
+                        new Vec3(tp.x, bvrPerchY, tp.z), crankYaw, false, 0.0F,
+                        1.26D, 56.0F, false, false);
+                return;
+            }
+            case BVR_PUMP -> {
+                closeStealthBayIfF35(plane);
+                // Cold extension to reopen long-range BVR engagement distance before turning back in
+                float coldYaw = Mth.wrapDegrees(yawTowards(hp, tp) + 160.0F * this.dogfightTurnSign);
+                submit(plane, PlaneFlightController.FlightMode.CRUISE,
+                        new Vec3(hp.x, bvrPerchY, hp.z), coldYaw, false, 0.0F,
+                        1.42D, 62.0F, false, false);
                 return;
             }
             default -> {
@@ -1178,7 +1352,7 @@ public class DriveAirplaneGoal extends Goal {
         float roughYaw = yawTowards(hp, roughLeadPos);
         float roughYawErr = Math.abs(Mth.wrapDegrees(roughYaw - plane.getYRot()));
 
-        boolean inWeaponSector = roughYawErr <= 38.0F && distH <= 460.0D;
+        boolean inWeaponSector = roughYawErr <= 42.0F && distH <= 560.0D;
         int slot = inWeaponSector
                 ? VehicleWeapons.selectPlaneAttackWeapon(plane, 0, airTarget, distH, agl, false)
                 : -1;
@@ -1199,13 +1373,18 @@ public class DriveAirplaneGoal extends Goal {
         float aimYaw = yawTowards(hp, leadPos);
         float yawErr = Math.abs(Mth.wrapDegrees(aimYaw - plane.getYRot()));
 
-        // Keep altitude bounded below combat ceiling; break neutral horizontal circles with vertical slice
-        double altBias = this.dogfightPhase == DogfightPhase.BVR_INTERCEPT ? 10.0D : 0.0D;
-        if (this.dogfightPhase == DogfightPhase.WVR_PURSUIT && yawErr > 36.0F && this.dogfightPhaseTicks > 24) {
-            boolean sliceLow = ((plane.getId() & 1) == 0 && agl > 54.0D) || hp.y >= maxCombatY - 24.0D;
-            altBias = sliceLow ? -14.0D : 6.0D;
+        // Keep altitude high during BVR; break neutral horizontal circles in WVR with vertical slice
+        double desiredY;
+        if (this.dogfightPhase == DogfightPhase.BVR_INTERCEPT) {
+            desiredY = bvrPerchY;
+        } else {
+            double altBias = 8.0D;
+            if (this.dogfightPhase == DogfightPhase.WVR_PURSUIT && yawErr > 36.0F && this.dogfightPhaseTicks > 24) {
+                boolean sliceLow = ((plane.getId() & 1) == 0 && agl > 68.0D) || hp.y >= maxCombatY - 24.0D;
+                altBias = sliceLow ? -14.0D : 10.0D;
+            }
+            desiredY = Mth.clamp(leadPos.y + altBias, minSafeY, maxCombatY - 8.0D);
         }
-        double desiredY = Mth.clamp(leadPos.y + altBias, minSafeY, maxCombatY - 8.0D);
         double dy = hp.y - desiredY;
         float pitch = Mth.clamp((float) Math.toDegrees(Math.atan2(dy, Math.max(18.0D, distH))), -28.0F, 28.0F);
 
@@ -1241,15 +1420,22 @@ public class DriveAirplaneGoal extends Goal {
                 double cos = Mth.clamp(barrel.normalize().dot(toTgt.normalize()), -1.0D, 1.0D);
                 aimAngle3D = Math.toDegrees(Math.acos(cos));
             }
-            if (aimAngle3D <= 30.0D && dist3D >= 55.0D && dist3D <= 440.0D) {
+            if (aimAngle3D <= 32.0D && dist3D >= 65.0D && dist3D <= 540.0D) {
                 this.missileLockTicks++;
                 if (this.missileLockTicks >= 4) {
                     VehicleCrewCoordinator.recordLockWarning(airTarget, this.missileLockTicks >= 7, hp);
+                    if (plane.level() instanceof ServerLevel sl) {
+                        UUID ownerId = UnitCrewAdapter.getOwnerUuid(this.unit);
+                        if (ownerId != null) {
+                            com.poseidon.sem_classsystem.compat.sbw.RadarDatalink.recordLockedTarget(
+                                    sl, ownerId, aimEnt);
+                        }
+                    }
                 }
                 if (this.missileLockTicks >= 8) {
-                    if (VehicleWeapons.tryAiFirePlaneForward(plane, this.unit, airTarget, 30.0D)) {
+                    if (VehicleWeapons.tryAiFirePlaneForward(plane, this.unit, airTarget, 32.0D)) {
                         this.missileLockTicks = 0;
-                        if (distH >= 135.0D) {
+                        if (distH >= 125.0D) {
                             closeStealthBayIfF35(plane);
                             this.dogfightPhase = DogfightPhase.CRANK;
                             this.dogfightPhaseTicks = 0;
@@ -1595,19 +1781,19 @@ public class DriveAirplaneGoal extends Goal {
 
     private static double roleAltBonus(HullClassifier.Role role) {
         return switch (role) {
-            case PLANE_FIGHTER -> 24.0D;
-            case PLANE_GUNSHIP -> 26.0D;
-            case PLANE_TRANSPORT -> 16.0D;
-            default -> 0.0D;
+            case PLANE_FIGHTER -> 38.0D;
+            case PLANE_GUNSHIP -> 32.0D;
+            case PLANE_TRANSPORT -> 22.0D;
+            default -> 8.0D;
         };
     }
 
     private static double orbitRadiusForRole(HullClassifier.Role role) {
         return switch (role) {
-            case PLANE_FIGHTER -> 142.0D;
-            case PLANE_GUNSHIP -> 145.0D;
-            case PLANE_TRANSPORT -> 128.0D;
-            default -> 118.0D;
+            case PLANE_FIGHTER -> 175.0D;
+            case PLANE_GUNSHIP -> 152.0D;
+            case PLANE_TRANSPORT -> 140.0D;
+            default -> 132.0D;
         };
     }
 
@@ -1789,7 +1975,19 @@ public class DriveAirplaneGoal extends Goal {
         int airMode = getAirMode(this.unit);
         boolean preferAir = role == HullClassifier.Role.PLANE_FIGHTER || airMode == AIR_MODE_CAP;
         double baseRange = ClassSystemConfig.sbwPlaneEngageRange();
-        double range = preferAir ? Math.max(baseRange, 380.0D) : Math.max(baseRange, 280.0D);
+        double range = preferAir ? Math.max(baseRange, 480.0D) : Math.max(baseRange, 340.0D);
+        // Check allied ground radar datalink first for BVR air contacts (up to 640m!)
+        if (airMode != AIR_MODE_CAS && plane.level() instanceof ServerLevel sl) {
+            Entity cued = com.poseidon.sem_classsystem.compat.sbw.RadarDatalink.queryForAircraft(
+                    sl, plane, this.unit, range);
+            if (cued instanceof LivingEntity le && UnitCrewAdapter.isValidTarget(this.unit, le)) {
+                return le;
+            }
+            if (cued instanceof VehicleEntity v && v.getFirstPassenger() instanceof LivingEntity driver
+                    && UnitCrewAdapter.isValidTarget(this.unit, driver)) {
+                return driver;
+            }
+        }
         return VehicleCrewCoordinator.resolvePrimaryTarget(plane, this.unit, range, preferAir, airMode);
     }
 

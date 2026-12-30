@@ -23,6 +23,7 @@ public final class UnitCrewPresentation {
     public static final byte ACTIVITY_NONE = 0;
     public static final byte ACTIVITY_MANNING_MORTAR = 1;
     public static final byte ACTIVITY_LOADING_MORTAR = 2;
+    public static final byte ACTIVITY_PARACHUTING = 3;
 
     public static final int MORTAR_LOAD_TICKS = 14;
     public static final int ROCKET_LOAD_TICKS = 10;
@@ -139,6 +140,30 @@ public final class UnitCrewPresentation {
     public static boolean isManningOrLoadingMortar(LivingEntity entity) {
         byte act = getCrewActivity(entity);
         return act == ACTIVITY_MANNING_MORTAR || act == ACTIVITY_LOADING_MORTAR;
+    }
+
+    public static boolean isParachuting(@javax.annotation.Nullable LivingEntity entity) {
+        if (entity == null || !entity.isAlive() || entity.isPassenger()) {
+            return false;
+        }
+        return getCrewActivity(entity) == ACTIVITY_PARACHUTING;
+    }
+
+    // Server tick hook: automatically collapses parachute and strips residual SLOW_FALLING on touchdown.
+    public static void tickParachuteState(LivingEntity entity) {
+        if (entity.level().isClientSide()) return;
+        if (getCrewActivity(entity) != ACTIVITY_PARACHUTING) return;
+        long until = entity.getPersistentData().getLong("semcs_parachute_until");
+        boolean landed = entity.onGround() || entity.isInWater() || entity.isPassenger();
+        boolean expired = !entity.hasEffect(net.minecraft.world.effect.MobEffects.SLOW_FALLING)
+                || (until > 0L && entity.level().getGameTime() > until);
+        if (landed || expired) {
+            clearCrewActivity(entity);
+            entity.getPersistentData().remove("semcs_parachute_until");
+            if (landed) {
+                entity.removeEffect(net.minecraft.world.effect.MobEffects.SLOW_FALLING);
+            }
+        }
     }
 
     /**

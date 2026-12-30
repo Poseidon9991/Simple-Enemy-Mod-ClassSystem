@@ -56,28 +56,29 @@ public class VdfArmorLayer extends RenderLayer<VdfUnitEntity, VdfUnitModel> {
         if (entity.isDeadOrDying()) {
             return;
         }
+        // Resolve bone anchors once per entity render instead of four times per frame.
+        ModelPart fakeRoot = this.getParentModel().root().getChild("fakeRoot");
+        ModelPart unit = fakeRoot.getChild("unit");
         this.renderArmorPiece(poseStack, buffer, entity, EquipmentSlot.HEAD, packedLight,
-                limbSwing, limbSwingAmount, partialTicks, ageInTicks, netHeadYaw, headPitch);
+                limbSwing, limbSwingAmount, partialTicks, ageInTicks, netHeadYaw, headPitch, fakeRoot, unit);
         this.renderArmorPiece(poseStack, buffer, entity, EquipmentSlot.CHEST, packedLight,
-                limbSwing, limbSwingAmount, partialTicks, ageInTicks, netHeadYaw, headPitch);
+                limbSwing, limbSwingAmount, partialTicks, ageInTicks, netHeadYaw, headPitch, fakeRoot, unit);
         this.renderArmorPiece(poseStack, buffer, entity, EquipmentSlot.LEGS, packedLight,
-                limbSwing, limbSwingAmount, partialTicks, ageInTicks, netHeadYaw, headPitch);
+                limbSwing, limbSwingAmount, partialTicks, ageInTicks, netHeadYaw, headPitch, fakeRoot, unit);
         this.renderArmorPiece(poseStack, buffer, entity, EquipmentSlot.FEET, packedLight,
-                limbSwing, limbSwingAmount, partialTicks, ageInTicks, netHeadYaw, headPitch);
+                limbSwing, limbSwingAmount, partialTicks, ageInTicks, netHeadYaw, headPitch, fakeRoot, unit);
     }
 
     private void renderArmorPiece(PoseStack poseStack, MultiBufferSource buffer,
                                   VdfUnitEntity entity, EquipmentSlot slot, int packedLight,
                                   float limbSwing, float limbSwingAmount, float partialTicks,
-                                  float ageInTicks, float netHeadYaw, float headPitch) {
+                                  float ageInTicks, float netHeadYaw, float headPitch,
+                                  ModelPart fakeRoot, ModelPart unit) {
         ItemStack stack = entity.getItemBySlot(slot);
         if (!(stack.getItem() instanceof ArmorItem armorItem)
                 || armorItem.getEquipmentSlot() != slot) {
             return;
         }
-        // Resolve the bone anchors once - same names the model bakes.
-        ModelPart fakeRoot = this.getParentModel().root().getChild("fakeRoot");
-        ModelPart unit = fakeRoot.getChild("unit");
 
         // Inner layer for pants/boots, outer for chest/head (vanilla split)
         HumanoidModel<VdfUnitEntity> base =

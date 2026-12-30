@@ -216,11 +216,16 @@ public final class VehicleCrewCoordinator {
         long now = vehicle.level().getGameTime();
         CrewBoard board = boardFor(vehicle);
         LivingEntity cached = resolveByUuid(vehicle, board.primaryTargetUuid);
+        boolean crewThermal = crewHasThermalSight(vehicle, requester);
         boolean cachedMatchesMode = cached != null
                 && (airMode == 0
                 || (airMode == 1 && VehicleWeapons.isAirEntity(cached))
                 || (airMode == 2 && !VehicleWeapons.isAirEntity(cached)));
-        boolean cachedValid = cachedMatchesMode
+        boolean cachedSmokeBlocked = cached != null && !crewThermal
+                && !VehicleWeapons.isAirEntity(cached)
+                && com.poseidon.sem_classsystem.world.SmokeVision.isBlockedBySmoke(
+                        vehicle.level(), vehicle.getEyePosition(), cached.getEyePosition());
+        boolean cachedValid = cachedMatchesMode && !cachedSmokeBlocked
                 && UnitCrewAdapter.isValidTarget(requester, cached)
                 && vehicle.distanceToSqr(cached) <= rangeSq;
 
@@ -265,6 +270,11 @@ public final class VehicleCrewCoordinator {
             boolean candIsAir = VehicleWeapons.isAirEntity(cand);
             if (airMode == 1 && !candIsAir) continue;
             if (airMode == 2 && candIsAir) continue;
+            if (!candIsAir && !crewThermal
+                    && com.poseidon.sem_classsystem.world.SmokeVision.isBlockedBySmoke(
+                            vehicle.level(), vehicle.getEyePosition(), cand.getEyePosition())) {
+                continue;
+            }
 
             double score = UnitCrewAdapter.rankTargetScore(requester, cand, dSq, recentAttacker);
             if (preferAir && candIsAir) {
@@ -298,6 +308,16 @@ public final class VehicleCrewCoordinator {
         board.primaryTargetUuid = best != null ? best.getUUID() : null;
         syncPrimaryToCrew(vehicle, best);
         return best;
+    }
+
+    private static boolean crewHasThermalSight(VehicleEntity vehicle, Mob requester) {
+        if (com.poseidon.sem_classsystem.world.SmokeVision.hasThermalSight(requester)) return true;
+        for (Entity p : vehicle.getPassengers()) {
+            if (p instanceof LivingEntity le && com.poseidon.sem_classsystem.world.SmokeVision.hasThermalSight(le)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Nullable

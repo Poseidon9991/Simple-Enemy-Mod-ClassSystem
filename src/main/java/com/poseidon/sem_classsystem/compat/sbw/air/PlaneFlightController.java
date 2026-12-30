@@ -30,6 +30,7 @@ public final class PlaneFlightController {
         CRUISE,
         ATTACK_RUN,
         PULL_UP,
+        COBRA,
         LANDING_GLIDE,
         LANDING_FLARE
     }
@@ -51,6 +52,8 @@ public final class PlaneFlightController {
         double currentSpeed = 0.0D;
         float yawRateDeg = 0.0F;
         float rollRateDeg = 0.0F;
+        int takeoffClearDistance = 80;
+        boolean takeoffAirborne = false;
         PlaneTerrainScanner.GpwsAlert cachedGpws = PlaneTerrainScanner.GpwsAlert.CLEAR;
         long gpwsTick = Long.MIN_VALUE;
         long sepTick = Long.MIN_VALUE;
@@ -142,8 +145,55 @@ public final class PlaneFlightController {
         if (surf == Integer.MIN_VALUE) {
             return worldCap;
         }
-        double aglCap = surf + Math.max(140.0D, cruiseAgl + 88.0D);
+        double aglCap = surf + Math.max(195.0D, cruiseAgl + 108.0D);
         return Math.min(worldCap, aglCap);
+    }
+
+    // Realistic speed-coupled, bank-limited aerodynamic turn rate (deg/tick).
+    // Fast supersonic jets carve wide sweeping arcs; bleeding down toward corner speed
+    // and banking steeply unlocks tighter combat turns (never instant arcade 180s).
+    public static float computeTurnRateLimitDeg(float engineYawSpeed, boolean heavy, boolean highG,
+                                                double speedRatio, double bankFrac, boolean fineAlignment) {
+        float baseMax = Mth.clamp(engineYawSpeed * (heavy ? 1.55F : 2.95F), 1.30F, heavy ? 2.55F : 4.35F);
+        double clampedSpeed = Mth.clamp(speedRatio, 0.55D, 1.55D);
+        double speedScale = Mth.clamp(1.06D / (0.60D + 0.54D * clampedSpeed), 0.45D, 1.06D);
+        double highGBonus = (highG && !heavy) ? 1.15D : 1.0D;
+        double auth = fineAlignment ? 1.0D : Mth.lerp(Mth.clamp(bankFrac, 0.0D, 1.0D), 0.14D, 1.0D);
+        return (float) (baseMax * speedScale * highGBonus * auth);
+    }
+
+    public record TakeoffProfile(double rotateSpeed, double accelPerTick, float rotatePitchDeg, float climbLerp) {}
+
+    // Realistic runway takeoff profile parameterized by aircraft class and available clear strip length.
+    // On open runways (>=76m clear), jets accelerate smoothly for ~55-75 blocks (~2.7-3.4s) before smooth
+    // nose-up rotation; shorter strips compress rotation speed & boost thrust so aircraft clear obstacles.
+    public static TakeoffProfile computeTakeoffProfile(double vCruise, boolean heavy, boolean lightProp, int clearDistance) {
+        double fieldScale = Mth.clamp((clearDistance - 20.0D) / 56.0D, 0.0D, 1.0D);
+        if (lightProp) {
+            double rotateFrac = Mth.lerp(fieldScale, 0.48D, 0.58D);
+            double accel = Mth.clamp(vCruise * Mth.lerp(fieldScale, 0.028D, 0.018D), 0.022D, 0.036D);
+            return new TakeoffProfile(vCruise * rotateFrac, accel, -14.0F, 0.11F);
+        }
+        if (heavy) {
+            double rotateFrac = Mth.lerp(fieldScale, 0.50D, 0.66D);
+            double accel = Mth.clamp(vCruise * Mth.lerp(fieldScale, 0.022D, 0.0105D), 0.020D, 0.042D);
+            return new TakeoffProfile(vCruise * rotateFrac, accel, -10.5F, 0.08F);
+        }
+        double rotateFrac = Mth.lerp(fieldScale, 0.50D, 0.68D);
+        double accel = Mth.clamp(vCruise * Mth.lerp(fieldScale, 0.024D, 0.0125D), 0.024D, 0.068D);
+        return new TakeoffProfile(vCruise * rotateFrac, accel, -13.0F, 0.095F);
+    }
+
+    public static void submitTakeoffOrder(VehicleEntity plane, FlightMode mode, Vec3 targetPos,
+                                          float desiredYaw, double speedFraction, float maxBankDeg,
+                                          boolean gearDown, int clearDistance) {
+        submitOrder(plane, mode, targetPos, desiredYaw, false, 0.0F, speedFraction, maxBankDeg, gearDown, false);
+        synchronized (ORDERS) {
+            ControlOrder o = ORDERS.get(plane);
+            if (o != null) {
+                o.takeoffClearDistance = Math.max(0, clearDistance);
+            }
+        }
     }
 
     public static void submitOrder(VehicleEntity plane, FlightMode mode, Vec3 targetPos,
@@ -212,8 +262,9 @@ public final class PlaneFlightController {
                 || (plane.getMaxHealth() > 0.0F && plane.getHealth() <= 0.10F * plane.getMaxHealth())) {
             return false;
         }
+        float pitchAlpha = Math.abs(plane.getServerPitch()) > 45.0F ? 0.44F : 0.36F;
         plane.setYRot(HeliFlightController.lerpAngle(plane.getYRot(), plane.getServerYaw(), 0.36F));
-        plane.setXRot(HeliFlightController.lerpAngle(plane.getXRot(), plane.getServerPitch(), 0.36F));
+        plane.setXRot(HeliFlightController.lerpAngle(plane.getXRot(), plane.getServerPitch(), pitchAlpha));
 
         // Server writes exact desired visual bank roll into synced DELTA_ROT
         float targetRoll = Mth.clamp(plane.getDeltaRot(), -85.0F, 85.0F);
@@ -248,9 +299,10 @@ public final class PlaneFlightController {
         boolean heavy = plane.getBbWidth() > 14.0F || engine.getRollSpeed() <= 0.4F;
         double g = Math.max(0.02D, plane.computed().getGravity());
         double vCruise = cruiseSpeedBlocksPerTick(plane, engine);
-        int maxEnergy = plane.getMaxEnergy();
+        boolean hasEnergy = plane.hasEnergyStorage();
+        int maxEnergy = hasEnergy ? plane.getMaxEnergy() : 0;
         int energyCost = (int) engine.getEnergyCostRate();
-        boolean hasFuel = maxEnergy <= 0 || plane.getEnergy() > Math.max(0, energyCost);
+        boolean hasFuel = !hasEnergy || maxEnergy <= 0 || plane.getEnergy() > Math.max(0, energyCost);
 
         // Animate landing gear smoothly (0.0 = down, 1.0 = retracted)
         updateLandingGear(plane, engine, !order.gearDown);
@@ -260,6 +312,7 @@ public final class PlaneFlightController {
             order.smoothedTargetY = Double.NaN;
             order.yawRateDeg = 0.0F;
             order.currentSpeed = 0.0D;
+            order.takeoffAirborne = false;
             order.sepYawBiasDeg = 0.0F;
             order.sepAltBias = 0.0D;
             float nextPow = Math.max(0.0F, plane.getPower() - 0.015F);
@@ -277,20 +330,29 @@ public final class PlaneFlightController {
             return true;
         }
 
-        // 2. Fuel exhaustion: gentle power-off glide instead of nosedive
+        // 2. Fuel exhaustion: dead stop on ground (zero fuel cannot taxi or launch!),
+        //    gentle power-off glide if airborne so pilots don't nosedive into the dirt.
         if (!hasFuel) {
             plane.setEngineStart(false);
             plane.setEngineStartOver(false);
             updateLandingGear(plane, engine, false);
-            float nextPow = Math.max(0.0F, plane.getPower() * 0.94F);
+            float nextPow = Math.max(0.0F, plane.getPower() * (plane.onGround() ? 0.80F : 0.94F));
+            if (nextPow < 0.005F) nextPow = 0.0F;
             plane.setPower(nextPow);
-            plane.setXRot(HeliFlightController.lerpAngle(plane.getXRot(), 5.0F, 0.10F));
-            plane.setZRot(HeliFlightController.lerpAngle(plane.getRoll(), 0.0F, 0.14F));
+            plane.setZRot(HeliFlightController.lerpAngle(plane.getRoll(), 0.0F, 0.18F));
             plane.setDeltaRot(0.0F);
+            if (plane.onGround()) {
+                order.currentSpeed = 0.0D;
+                order.yawRateDeg = 0.0F;
+                plane.setXRot(HeliFlightController.lerpAngle(plane.getXRot(), 0.0F, 0.25F));
+                Vec3 dm = plane.getDeltaMovement();
+                plane.setDeltaMovement(dm.x * 0.50D, Math.min(0.0D, dm.y), dm.z * 0.50D);
+                return true;
+            }
+            plane.setXRot(HeliFlightController.lerpAngle(plane.getXRot(), 5.0F, 0.10F));
             double rad = Math.toRadians(plane.getYRot());
             double glideSpeed = Math.max(0.25D, plane.getDeltaMovement().horizontalDistance() * 0.97D);
-            double vy = plane.onGround() ? 0.0D : (-0.11D + g);
-            plane.setDeltaMovement(-Math.sin(rad) * glideSpeed, vy, Math.cos(rad) * glideSpeed);
+            plane.setDeltaMovement(-Math.sin(rad) * glideSpeed, -0.11D + g, Math.cos(rad) * glideSpeed);
             return true;
         }
 
@@ -308,7 +370,7 @@ public final class PlaneFlightController {
             }
         }
         if (!plane.getEngineStartOver()) {
-            float sp = Math.min(0.45F, plane.getPower() + 0.025F);
+            float sp = Math.min(0.45F, plane.getPower() + 0.018F);
             plane.setPower(sp);
             plane.setPropellerRot(plane.getPropellerRot() + 30.0F * sp);
             if (sp >= 0.40F) {
@@ -316,6 +378,8 @@ public final class PlaneFlightController {
             }
             plane.consumeEnergy((int) (energyCost * sp));
             if (plane.onGround()) {
+                order.currentSpeed = 0.0D;
+                order.takeoffAirborne = false;
                 Vec3 dm = plane.getDeltaMovement();
                 plane.setDeltaMovement(dm.x * 0.85D, Math.min(0.0D, dm.y), dm.z * 0.85D);
                 return true;
@@ -324,13 +388,22 @@ public final class PlaneFlightController {
 
         // 4. Takeoff modes (Runway roll vs tight-terrain STOL assisted climb)
         if (order.mode == FlightMode.TAKEOFF_ROLL || order.mode == FlightMode.TAKEOFF_STOL) {
-            tickTakeoff(plane, engine, order, vCruise, g, energyCost, order.mode == FlightMode.TAKEOFF_STOL);
+            boolean lightProp = plane.getBbWidth() < 4.5F && plane.getMaxHealth() <= 60.0F;
+            tickTakeoff(plane, engine, order, vCruise, g, energyCost,
+                    order.mode == FlightMode.TAKEOFF_STOL, heavy, lightProp);
             return true;
         }
+        order.takeoffAirborne = false;
 
         // 5. Landing glide & flare
         if (order.mode == FlightMode.LANDING_GLIDE || order.mode == FlightMode.LANDING_FLARE) {
             tickLanding(plane, engine, order, vCruise, g, energyCost, heavy);
+            return true;
+        }
+
+        // 5B. Pugachev's Cobra super-maneuverable missile evasion (high-AoA vertical airbrake + rapid break)
+        if (order.mode == FlightMode.COBRA) {
+            tickCobra(plane, engine, order, vCruise, g, energyCost);
             return true;
         }
 
@@ -414,27 +487,24 @@ public final class PlaneFlightController {
         if (Math.abs(yawErr) < 1.5F) {
             desiredRoll = 0.0F;
         }
-        float maxRollStep = Mth.clamp(engine.getRollSpeed() * (heavy ? 3.8F : 9.2F), 3.2F, 13.5F);
+        float maxRollStep = Mth.clamp(engine.getRollSpeed() * (heavy ? 3.2F : 6.8F), 2.8F, 10.5F);
         float rollErr = Mth.wrapDegrees(desiredRoll - plane.getRoll());
-        float desiredRollRate = Mth.clamp(rollErr * 0.28F, -maxRollStep, maxRollStep);
-        order.rollRateDeg = Mth.lerp(0.32F, order.rollRateDeg, desiredRollRate);
+        float desiredRollRate = Mth.clamp(rollErr * 0.24F, -maxRollStep, maxRollStep);
+        order.rollRateDeg = Mth.lerp(0.28F, order.rollRateDeg, desiredRollRate);
         float nextRoll = Mth.clamp(plane.getRoll() + order.rollRateDeg, -82.0F, 82.0F);
         plane.setZRot(nextRoll);
         plane.setDeltaRot(nextRoll);
 
-        // Turn authority builds naturally from bank angle (sin(roll)) + small-angle rudder trim
-        float maxYawStep = Mth.clamp(engine.getYawSpeed() * (heavy ? 2.1F : 4.8F), 1.8F, 7.2F);
-        if (order.maxBankDeg >= 65.0F && !heavy) {
-            // High-G dogfight / missile-evasion turn authority
-            maxYawStep = Math.min(8.4F, maxYawStep * 1.24F);
-        }
-        double bankFrac = Math.min(1.0D, Math.abs(Math.sin(Math.toRadians(nextRoll))) / Math.max(0.35D, Math.sin(Math.toRadians(Math.max(25.0F, maxBank)))));
-        double turnAuthority = Math.abs(yawErr) <= 12.0F
-                ? 1.0D
-                : Mth.lerp(bankFrac, 0.34D, 1.0D);
-        float effectiveMaxYaw = (float) (maxYawStep * turnAuthority);
-        float desiredYawRate = Mth.clamp(yawErr * 0.20F, -effectiveMaxYaw, effectiveMaxYaw);
-        order.yawRateDeg = Mth.lerp(0.28F, order.yawRateDeg, desiredYawRate);
+        // Speed-coupled, bank-dependent G-limited turn rate: fast jets carve realistic wide arcs
+        // and must bank into the turn (and bleed toward corner speed) before pulling hard yaw.
+        double speedRatio = order.currentSpeed / Math.max(0.5D, vCruise);
+        double bankFrac = Math.min(1.0D, Math.abs(Math.sin(Math.toRadians(nextRoll)))
+                / Math.max(0.35D, Math.sin(Math.toRadians(Math.max(25.0F, maxBank)))));
+        float effectiveMaxYaw = computeTurnRateLimitDeg(
+                engine.getYawSpeed(), heavy, order.maxBankDeg >= 65.0F,
+                speedRatio, bankFrac, Math.abs(yawErr) <= 10.0F);
+        float desiredYawRate = Mth.clamp(yawErr * 0.14F, -effectiveMaxYaw, effectiveMaxYaw);
+        order.yawRateDeg = Mth.lerp(0.22F, order.yawRateDeg, desiredYawRate);
         if (Math.abs(yawErr) < 0.22F && Math.abs(order.yawRateDeg) < 0.12F) {
             order.yawRateDeg = 0.0F;
         }
@@ -525,10 +595,69 @@ public final class PlaneFlightController {
         return true;
     }
 
-    private static void tickTakeoff(VehicleEntity plane, EngineInfo.Aircraft engine, ControlOrder order,
-                                    double vCruise, double g, int energyCost, boolean stol) {
+    // Pugachev's Cobra super-maneuverability physics:
+    // Stage 1 (airBrake=true, desiredPitch <= -40): violent nose-up to -78..-84 deg high-AoA airbrake
+    // while momentum slides forward-upward slowly, causing pursuing missiles to overshoot into flares.
+    // Stage 2/3 (nose-drop recovery & afterburner break): rapid nose-down + steep roll + afterburner exit.
+    private static void tickCobra(VehicleEntity plane, EngineInfo.Aircraft engine, ControlOrder order,
+                                  double vCruise, double g, int energyCost) {
+        boolean highAoaStage = order.airBrake && order.desiredPitchDeg <= -35.0F;
+        float pitchTarget = Mth.clamp(order.desiredPitchDeg, -84.0F, 28.0F);
+        float nextPitch = HeliFlightController.lerpAngle(plane.getXRot(), pitchTarget, highAoaStage ? 0.42F : 0.34F);
+        plane.setXRot(nextPitch);
+
         float yawErr = Mth.wrapDegrees(order.desiredYaw - plane.getYRot());
-        float nextYaw = Mth.wrapDegrees(plane.getYRot() + Mth.clamp(yawErr * 0.20F, -4.0F, 4.0F));
+        float desiredRoll = highAoaStage
+                ? 0.0F
+                : Mth.clamp(-yawErr * 1.45F, -Math.min(82.0F, order.maxBankDeg), Math.min(82.0F, order.maxBankDeg));
+        float nextRoll = HeliFlightController.lerpAngle(plane.getRoll(), desiredRoll, 0.30F);
+        plane.setZRot(nextRoll);
+        plane.setDeltaRot(nextRoll);
+
+        float maxYaw = highAoaStage ? 1.8F : 5.4F;
+        order.yawRateDeg = Mth.lerp(0.32F, order.yawRateDeg, Mth.clamp(yawErr * 0.22F, -maxYaw, maxYaw));
+        float nextYaw = Mth.wrapDegrees(plane.getYRot() + order.yawRateDeg);
+        plane.setYRot(nextYaw);
+
+        double targetSpeed = Mth.clamp(vCruise * order.speedFraction, vCruise * 0.34D, Math.min(4.95D, vCruise * 1.48D));
+        order.currentSpeed = Mth.lerp(highAoaStage ? 0.28D : 0.22D, order.currentSpeed, targetSpeed);
+
+        double yawRad = Math.toRadians(nextYaw);
+        Vec3 prev = plane.getDeltaMovement();
+        if (highAoaStage) {
+            // True high-AoA Cobra tail-slide: nose points almost straight up while airframe decelerates
+            // horizontally along its entry vector with slight upward ballooning (not a vertical rocket climb).
+            double vxCmd = -Math.sin(yawRad) * order.currentSpeed;
+            double vzCmd = Math.cos(yawRad) * order.currentSpeed;
+            double vyCmd = Mth.clamp(-Math.sin(Math.toRadians(nextPitch)) * 0.22D * order.currentSpeed, 0.02D, 0.28D);
+            plane.setDeltaMovement(
+                    Mth.lerp(0.36D, prev.x, vxCmd),
+                    Mth.lerp(0.45D, prev.y, vyCmd) + g,
+                    Mth.lerp(0.36D, prev.z, vzCmd));
+        } else {
+            double pitchRad = Math.toRadians(nextPitch);
+            double cosP = Math.cos(pitchRad);
+            double vxCmd = -Math.sin(yawRad) * cosP * order.currentSpeed;
+            double vyCmd = -Math.sin(pitchRad) * order.currentSpeed;
+            double vzCmd = Math.cos(yawRad) * cosP * order.currentSpeed;
+            plane.setDeltaMovement(
+                    Mth.lerp(0.55D, prev.x, vxCmd),
+                    Mth.lerp(0.50D, prev.y, vyCmd) + g,
+                    Mth.lerp(0.55D, prev.z, vzCmd));
+        }
+
+        float targetPow = highAoaStage ? 0.35F : 1.0F;
+        plane.setPower(Mth.lerp(0.28F, plane.getPower(), targetPow));
+        plane.setPropellerRot(plane.getPropellerRot() + 30.0F * plane.getPower());
+        plane.consumeEnergy((int) (energyCost * Math.max(0.25F, Math.abs(plane.getPower()))));
+    }
+
+    private static void tickTakeoff(VehicleEntity plane, EngineInfo.Aircraft engine, ControlOrder order,
+                                    double vCruise, double g, int energyCost,
+                                    boolean stol, boolean heavy, boolean lightProp) {
+        float yawErr = Mth.wrapDegrees(order.desiredYaw - plane.getYRot());
+        float maxYaw = plane.onGround() ? 2.6F : 3.4F;
+        float nextYaw = Mth.wrapDegrees(plane.getYRot() + Mth.clamp(yawErr * 0.18F, -maxYaw, maxYaw));
         plane.setYRot(nextYaw);
         plane.setZRot(HeliFlightController.lerpAngle(plane.getRoll(), 0.0F, 0.24F));
         plane.setDeltaRot(0.0F);
@@ -537,27 +666,67 @@ public final class PlaneFlightController {
         double fx = -Math.sin(yawRad);
         double fz = Math.cos(yawRad);
 
-        float nextPow = Math.min(1.0F, plane.getPower() + 0.045F);
+        // Smooth turbine / afterburner power build during ground roll
+        float powStep = stol ? 0.045F : 0.022F;
+        float nextPow = Math.min(1.0F, plane.getPower() + powStep);
         plane.setPower(nextPow);
         plane.setPropellerRot(plane.getPropellerRot() + 30.0F * nextPow);
 
         if (stol) {
-            // Tight-terrain assisted STOL climb: lift cleanly over trees/buildings without clipping wings
-            order.currentSpeed = Mth.lerp(0.14D, order.currentSpeed, Math.min(1.10D, vCruise * 0.54D));
-            float nextPitch = HeliFlightController.lerpAngle(plane.getXRot(), -20.0F, 0.18F);
+            // Tight-terrain assisted STOL climb: brief forward roll if room permits, then smooth nose-up climb
+            boolean blockedClose = PlaneTerrainScanner.hasTakeoffObstacleAhead(plane, nextYaw, 10.0D);
+            double stolTarget = Math.min(1.15D, vCruise * 0.56D);
+            order.currentSpeed = Math.min(stolTarget, order.currentSpeed + Math.max(0.042D, vCruise * 0.022D));
+            if (blockedClose || order.currentSpeed >= Math.min(0.65D, vCruise * 0.28D) || !plane.onGround()) {
+                order.takeoffAirborne = true;
+            }
+            float targetPitch = order.takeoffAirborne ? -20.0F : 0.0F;
+            float nextPitch = HeliFlightController.lerpAngle(plane.getXRot(), targetPitch, 0.13F);
             plane.setXRot(nextPitch);
-            double climbVy = 0.42D + g;
-            plane.setDeltaMovement(fx * order.currentSpeed, climbVy, fz * order.currentSpeed);
+            double vy;
+            if (order.takeoffAirborne && (blockedClose || nextPitch <= -3.0F)) {
+                double liftBlend = blockedClose ? 1.0D : Mth.clamp((-nextPitch - 3.0D) / 8.0D, 0.20D, 1.0D);
+                vy = (0.40D * liftBlend) + g;
+            } else {
+                vy = Math.min(0.0D, plane.getDeltaMovement().y);
+            }
+            plane.setDeltaMovement(fx * order.currentSpeed, vy, fz * order.currentSpeed);
         } else {
-            // Smooth brisk runway acceleration roll -> rotate cleanly at 56% cruise speed
-            double rotateSpeed = vCruise * 0.56D;
-            order.currentSpeed = Math.min(vCruise * 0.94D, order.currentSpeed + Math.max(0.055D, vCruise * 0.028D));
-            boolean rotating = order.currentSpeed >= rotateSpeed || !plane.onGround();
-            float targetPitch = rotating ? -14.0F : 0.0F;
-            float nextPitch = HeliFlightController.lerpAngle(plane.getXRot(), targetPitch, 0.16F);
+            // Realistic runway roll -> build airspeed to V_R -> smooth nose-up rotation -> aerodynamic liftoff
+            TakeoffProfile prof = computeTakeoffProfile(vCruise, heavy, lightProp, order.takeoffClearDistance);
+            double powerFactor = 0.55D + 0.45D * nextPow;
+            double climbMaxSpeed = vCruise * 0.96D;
+            order.currentSpeed = Math.min(climbMaxSpeed, order.currentSpeed + prof.accelPerTick() * powerFactor);
+
+            // Don't trigger liftoff on 1-block tarmac bumps; only rotate at V_R, on genuine drop-off (>2.5m AGL),
+            // or if an unexpected obstacle looms close ahead once above minimum flying speed.
+            if (!order.takeoffAirborne) {
+                boolean droppedOffDeck = !plane.onGround() && PlaneTerrainScanner.aglAt(plane) > 2.5D;
+                boolean obstacleAhead = (plane.tickCount & 1) == 0
+                        && order.currentSpeed >= vCruise * 0.36D
+                        && PlaneTerrainScanner.hasTakeoffObstacleAhead(plane, nextYaw, Math.max(18.0D, order.currentSpeed * 12.0D));
+                if (order.currentSpeed >= prof.rotateSpeed() || droppedOffDeck || obstacleAhead) {
+                    order.takeoffAirborne = true;
+                    if (droppedOffDeck) {
+                        order.currentSpeed = Math.max(order.currentSpeed, prof.rotateSpeed() * 0.85D);
+                    }
+                }
+            }
+
+            float targetPitch = order.takeoffAirborne ? prof.rotatePitchDeg() : 0.0F;
+            float nextPitch = HeliFlightController.lerpAngle(plane.getXRot(), targetPitch, prof.climbLerp());
             plane.setXRot(nextPitch);
-            double vy = rotating ? (Math.max(0.30D, -Math.sin(Math.toRadians(nextPitch)) * order.currentSpeed) + g)
-                    : Math.min(0.0D, plane.getDeltaMovement().y);
+
+            // Keep main wheels planted while nose gear rises (0..-3 deg), then let true aerodynamic lift carry it off
+            double vy;
+            if (order.takeoffAirborne && (nextPitch <= -3.0F || !plane.onGround())) {
+                double liftBlend = Mth.clamp((-nextPitch - 3.0D) / 7.0D, 0.0D, 1.0D);
+                double aeroVy = -Math.sin(Math.toRadians(nextPitch)) * order.currentSpeed;
+                double climbVy = Math.max(aeroVy, 0.14D * liftBlend);
+                vy = climbVy + g;
+            } else {
+                vy = Math.min(0.0D, plane.getDeltaMovement().y);
+            }
             plane.setDeltaMovement(fx * order.currentSpeed, vy, fz * order.currentSpeed);
         }
         plane.consumeEnergy((int) (energyCost * nextPow));

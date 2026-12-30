@@ -14,9 +14,14 @@ import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.ItemStack;
 import software.bernie.geckolib.renderer.GeoItemRenderer;
 
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
 // Renders ArmorPlateItem as a sharp 2D sprite in GUI/inventory slots and as a
 // true sculpted 3D ballistic SAPI plate or curved helmet applique in hand, dropped, or framed.
 public class SemcsPlateItemRenderer extends GeoItemRenderer<ArmorPlateItem> {
+
+    private static final Map<String, ModelResourceLocation> FLAT_MODEL_IDS = new ConcurrentHashMap<>();
 
     public SemcsPlateItemRenderer() {
         super(new BhqPlateModel());
@@ -73,8 +78,9 @@ public class SemcsPlateItemRenderer extends GeoItemRenderer<ArmorPlateItem> {
     private void renderFlat(ItemStack stack, ArmorPlateItem plate, ItemDisplayContext context,
                             PoseStack poseStack, MultiBufferSource bufferSource,
                             int packedLight, int packedOverlay) {
-        BakedModel flat = Minecraft.getInstance().getModelManager().getModel(
-                new ModelResourceLocation(SemClassSystem.MODID, plate.modelSlug() + "_flat", "inventory"));
+        ModelResourceLocation mrl = FLAT_MODEL_IDS.computeIfAbsent(plate.modelSlug(),
+                slug -> new ModelResourceLocation(SemClassSystem.MODID, slug + "_flat", "inventory"));
+        BakedModel flat = Minecraft.getInstance().getModelManager().getModel(mrl);
         Lighting.setupForFlatItems();
         poseStack.pushPose();
         poseStack.translate(0.5f, 0.5f, 0.5f);

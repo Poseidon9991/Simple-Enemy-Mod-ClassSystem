@@ -4,6 +4,7 @@ import com.poseidon.sem_classsystem.block.VehicleDepotBlockEntity;
 import com.poseidon.sem_classsystem.map.VehicleCatalogEntry;
 import com.poseidon.sem_classsystem.map.VehicleMarker;
 import com.poseidon.sem_classsystem.network.PacketOpenArtilleryRadio;
+import com.poseidon.sem_classsystem.network.PacketSbwOrder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -55,9 +56,9 @@ public final class SbwBridgeImpl implements SbwBridge {
     }
 
     @Override
-    public void handleOrder(ServerPlayer sender, int actionOrdinal, int[] unitIds,
+    public void handleOrder(ServerPlayer sender, PacketSbwOrder.Action action, int[] unitIds,
                             @Nullable BlockPos targetPos, int targetEntityId) {
-        SbwAiHooks.handleOrder(sender, actionOrdinal, unitIds, targetPos, targetEntityId);
+        SbwAiHooks.handleOrder(sender, action, unitIds, targetPos, targetEntityId);
     }
 
     @Override
@@ -170,5 +171,25 @@ public final class SbwBridgeImpl implements SbwBridge {
     @Override
     public List<com.poseidon.sem_classsystem.map.DepotPadMarker> collectDepotPadMarkers(ServerLevel level, ServerPlayer viewer) {
         return SbwAiHooks.collectDepotPadMarkers(level, viewer);
+    }
+
+    @Override
+    public Set<Integer> collectLockedEntityIds(ServerLevel level, ServerPlayer viewer) {
+        return RadarDatalink.collectLockedEntityIdsFor(level, viewer);
+    }
+
+    @Override
+    public Set<Integer> collectRadarAirEntityIds(ServerLevel level, ServerPlayer viewer) {
+        return RadarDatalink.collectRadarAirEntityIdsFor(level, viewer);
+    }
+
+    @Override
+    public void appendVehicleWailaData(Entity entity, net.minecraft.nbt.CompoundTag tag) {
+        SbwAiHooks.appendVehicleWailaData(entity, tag);
+    }
+
+    @Override
+    public void registerClientTooltips() {
+        SbwVehicleTooltipHandler.register();
     }
 }

@@ -27,6 +27,7 @@ public final class UnitMarkerStore {
 
     private static List<UnitMarker> markers = List.of();
     private static final Map<Integer, UnitMarker> BY_ID = new HashMap<>();
+    private static final Map<UUID, UnitMarker> BY_UUID = new HashMap<>();
     private static final Set<Integer> SELECTED = new HashSet<>();
     private static List<VehicleMarker> vehicleMarkers = List.of();
     private static String depotDimension = "";
@@ -36,9 +37,15 @@ public final class UnitMarkerStore {
     private static Map<String, List<String>> worldSpawnPools = Map.of();
     private static Map<String, List<String>> worldRoleLists = Map.of();
     private static List<VehicleCatalogEntry> vehicleCatalog = List.of();
+    private static List<com.poseidon.sem_classsystem.world.BrigadeSavedData.BrigadeEntry> brigades = List.of();
+    private static List<com.poseidon.sem_classsystem.world.BrigadeSavedData.SquadEntry> squads = List.of();
     @Nullable
     private static VehicleMarker rightClickedVehicle;
+    @Nullable
+    private static UnitMarker rightClickedUnit;
     private static int selectedVehicleId = -1;
+    // Persistent RTS control groups 1..9 (slot -> member unit UUIDs, synced from BrigadeSavedData)
+    private static final Map<Integer, Set<UUID>> CONTROL_GROUPS = new HashMap<>();
 
     // dimension -> owner -> chunk longs, from PacketSyncClaims
     private static String claimsDimension = "";
@@ -71,8 +78,12 @@ public final class UnitMarkerStore {
     public static void acceptMarkers(List<UnitMarker> incoming) {
         markers = List.copyOf(incoming);
         BY_ID.clear();
+        BY_UUID.clear();
         for (UnitMarker m : markers) {
             BY_ID.put(m.entityId(), m);
+            if (m.entityUuid() != null) {
+                BY_UUID.put(m.entityUuid(), m);
+            }
         }
         SELECTED.removeIf(id -> !BY_ID.containsKey(id));
     }
@@ -157,6 +168,163 @@ public final class UnitMarkerStore {
         return rightClickedVehicle;
     }
 
+    public static void setRightClickedUnit(@Nullable UnitMarker um) {
+        rightClickedUnit = um;
+    }
+
+    @Nullable
+    public static UnitMarker rightClickedUnit() {
+        return rightClickedUnit;
+    }
+
+    // ---- brigades, squads & control groups ----------------------------------
+
+    public static void acceptBrigades(
+            List<com.poseidon.sem_classsystem.world.BrigadeSavedData.BrigadeEntry> b,
+            List<com.poseidon.sem_classsystem.world.BrigadeSavedData.SquadEntry> s,
+            Map<Integer, List<UUID>> groups) {
+        brigades = List.copyOf(b);
+        squads = List.copyOf(s);
+        CONTROL_GROUPS.clear();
+        if (groups != null) {
+            for (Map.Entry<Integer, List<UUID>> e : groups.entrySet()) {
+                int slot = e.getKey();
+                if (slot >= 1 && slot <= 9 && e.getValue() != null && !e.getValue().isEmpty()) {
+                    CONTROL_GROUPS.put(slot, new HashSet<>(e.getValue()));
+                }
+            }
+        }
+    }
+
+    public static List<com.poseidon.sem_classsystem.world.BrigadeSavedData.BrigadeEntry> brigades() {
+        return brigades;
+    }
+
+    public static List<com.poseidon.sem_classsystem.world.BrigadeSavedData.SquadEntry> squads() {
+        return squads;
+    }
+
+    @Nullable
+    public static com.poseidon.sem_classsystem.world.BrigadeSavedData.SquadEntry squadById(@Nullable String id) {
+        if (id == null || id.isEmpty()) return null;
+        for (var s : squads) {
+            if (s.id().equals(id)) return s;
+        }
+        return null;
+    }
+
+    @Nullable
+    public static com.poseidon.sem_classsystem.world.BrigadeSavedData.BrigadeEntry brigadeById(@Nullable String id) {
+        if (id == null || id.isEmpty()) return null;
+        for (var b : brigades) {
+            if (b.id().equals(id) || b.name().equalsIgnoreCase(id)) return b;
+        }
+        return null;
+    }
+
+    public static int selectSquad(String squadId, boolean additive) {
+        if (squadId == null || squadId.isEmpty()) return 0;
+        if (!additive) {
+            SELECTED.clear();
+            selectedVehicleId = -1;
+        }
+        int added = 0;
+        for (UnitMarker m : markers) {
+            if (m.allegiance() == UnitMarker.Allegiance.OWN && squadId.equals(m.squad())) {
+                SELECTED.add(m.entityId());
+                added++;
+            }
+        }
+        return added;
+    }
+
+    public static int selectBrigade(String brigadeIdOrName, boolean additive) {
+        if (brigadeIdOrName == null || brigadeIdOrName.isEmpty()) return 0;
+        var b = brigadeById(brigadeIdOrName);
+        String bId = b != null ? b.id() : brigadeIdOrName;
+        String bName = b != null ? b.name() : brigadeIdOrName;
+        Set<String> memberSquads = new HashSet<>();
+        for (var s : squads) {
+            if (bId.equals(s.brigadeId())) {
+                memberSquads.add(s.id());
+            }
+        }
+        if (!additive) {
+            SELECTED.clear();
+            selectedVehicleId = -1;
+        }
+        int added = 0;
+        for (UnitMarker m : markers) {
+            if (m.allegiance() == UnitMarker.Allegiance.OWN
+                    && (memberSquads.contains(m.squad()) || bName.equalsIgnoreCase(m.brigade()))) {
+                SELECTED.add(m.entityId());
+                added++;
+            }
+        }
+        return added;
+    }
+
+    public static int assignControlGroup(int slot, Set<Integer> unitIds) {
+        if (slot < 1 || slot > 9) return 0;
+        if (unitIds == null || unitIds.isEmpty()) {
+            CONTROL_GROUPS.remove(slot);
+            return 0;
+        }
+        Set<UUID> copy = new HashSet<>();
+        for (int id : unitIds) {
+            UnitMarker m = BY_ID.get(id);
+            if (m != null && m.allegiance() == UnitMarker.Allegiance.OWN && m.entityUuid() != null) {
+                copy.add(m.entityUuid());
+            }
+        }
+        if (copy.isEmpty()) {
+            CONTROL_GROUPS.remove(slot);
+            return 0;
+        }
+        CONTROL_GROUPS.put(slot, copy);
+        return copy.size();
+    }
+
+    public static int recallControlGroup(int slot, boolean additive) {
+        Set<UUID> group = CONTROL_GROUPS.get(slot);
+        if (group == null || group.isEmpty()) return 0;
+        if (!additive) {
+            SELECTED.clear();
+            selectedVehicleId = -1;
+        }
+        int selected = 0;
+        for (UUID uuid : group) {
+            UnitMarker m = BY_UUID.get(uuid);
+            if (m != null && m.allegiance() == UnitMarker.Allegiance.OWN) {
+                SELECTED.add(m.entityId());
+                selected++;
+            }
+        }
+        return selected;
+    }
+
+    public static int controlGroupOf(int entityId) {
+        UnitMarker m = BY_ID.get(entityId);
+        if (m == null || m.entityUuid() == null) return 0;
+        UUID uuid = m.entityUuid();
+        for (int slot = 1; slot <= 9; slot++) {
+            Set<UUID> g = CONTROL_GROUPS.get(slot);
+            if (g != null && g.contains(uuid)) {
+                return slot;
+            }
+        }
+        return 0;
+    }
+
+    public static int controlGroupOfVehicle(VehicleMarker vm) {
+        if (vm.ownedCrewIds() == null) return 0;
+        for (int id : vm.ownedCrewIds()) {
+            int g = controlGroupOf(id);
+            if (g > 0) return g;
+        }
+        return 0;
+    }
+
     public static boolean isVehicleSelected(VehicleMarker vm) {
         return selectedVehicleId >= 0 && vm.entityId() == selectedVehicleId;
     }
@@ -197,6 +365,26 @@ public final class UnitMarkerStore {
             }
         }
         return null;
+    }
+
+    @Nullable
+    public static VehicleMarker vehicleMarkerById(int vehicleEntityId) {
+        for (VehicleMarker vm : vehicleMarkers) {
+            if (vm.entityId() == vehicleEntityId) {
+                return vm;
+            }
+        }
+        return null;
+    }
+
+    public static boolean hasAnyOwnedHeli() {
+        for (VehicleMarker vm : vehicleMarkers) {
+            if ("HELI".equals(vm.roleTag())
+                    && (vm.crewAllegiance() == 1 || vm.crewAllegiance() == 3)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // ---- casualty board ------------------------------------------------------
@@ -415,6 +603,7 @@ public final class UnitMarkerStore {
     public static void clear() {
         markers = List.of();
         BY_ID.clear();
+        BY_UUID.clear();
         SELECTED.clear();
         vehicleMarkers = List.of();
         depotDimension = "";
@@ -423,7 +612,11 @@ public final class UnitMarkerStore {
         worldSpawnPools = Map.of();
         worldRoleLists = Map.of();
         vehicleCatalog = List.of();
+        brigades = List.of();
+        squads = List.of();
         rightClickedVehicle = null;
+        rightClickedUnit = null;
+        CONTROL_GROUPS.clear();
         claimsDimension = "";
         CLAIMS.clear();
         pingDimension = "";

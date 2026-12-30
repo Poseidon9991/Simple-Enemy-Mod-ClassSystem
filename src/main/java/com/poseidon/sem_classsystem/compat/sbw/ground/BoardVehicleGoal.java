@@ -1,8 +1,10 @@
 package com.poseidon.sem_classsystem.compat.sbw.ground;
 
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
+import com.poseidon.sem_classsystem.compat.sbw.BoardingMotionCompat;
 import com.poseidon.sem_classsystem.compat.sbw.FcpCompat;
 import com.poseidon.sem_classsystem.compat.sbw.HullClassifier;
+import com.poseidon.sem_classsystem.compat.sbw.IaBoardingCompat;
 import com.poseidon.sem_classsystem.compat.sbw.UnitCrewAdapter;
 import com.poseidon.sem_classsystem.compat.sbw.VehicleWeapons;
 import com.poseidon.sem_classsystem.config.ClassSystemConfig;
@@ -41,6 +43,9 @@ public class BoardVehicleGoal extends Goal {
     private VehicleEntity targetVehicle;
     private Vec3 pendingPos;
     private int unresolvedTicks = 0;
+    private int animBusyWaitTicks = 0;
+    private int animApproachTicks = 0;
+    private boolean animRefusedForCurrent = false;
 
     public BoardVehicleGoal(Mob unit) {
         this.unit = unit;
@@ -63,6 +68,11 @@ public class BoardVehicleGoal extends Goal {
 
     public static boolean hasAssignedVehicle(Mob mob) {
         return UnitCrewAdapter.data(mob).hasUUID(NBT_VEH_UUID);
+    }
+
+    public static boolean isAssignedToVehicle(Mob mob, UUID vehicleUuid) {
+        CompoundTag tag = UnitCrewAdapter.data(mob);
+        return tag.hasUUID(NBT_VEH_UUID) && vehicleUuid.equals(tag.getUUID(NBT_VEH_UUID));
     }
 
     public static void setParkDepot(Mob mob, BlockPos pos) {
@@ -347,6 +357,9 @@ public class BoardVehicleGoal extends Goal {
         this.targetVehicle = null;
         this.pendingPos = null;
         this.unresolvedTicks = 0;
+        this.animBusyWaitTicks = 0;
+        this.animApproachTicks = 0;
+        this.animRefusedForCurrent = false;
     }
 
     @Override
@@ -380,23 +393,98 @@ public class BoardVehicleGoal extends Goal {
             return;
         }
         for (Entity p : this.targetVehicle.getPassengers()) {
-            if (p instanceof Player || (p instanceof Mob m && !UnitCrewAdapter.isAllied(this.unit, m))) {
+            if (p instanceof Player pl) {
+                if (!UnitCrewAdapter.isSameOwnerOrSquad(this.unit, pl)) {
+                    clearVehicle(this.unit);
+                    return;
+                }
+            } else if (p instanceof Mob m && !UnitCrewAdapter.isAllied(this.unit, m)) {
                 clearVehicle(this.unit);
                 return;
             }
         }
-        this.unit.getNavigation().stop();
-        int explicitSeat = UnitCrewAdapter.data(this.unit).contains(NBT_VEH_SEAT)
-                ? UnitCrewAdapter.data(this.unit).getInt(NBT_VEH_SEAT) : -1;
-        int desiredSeat = VehicleWeapons.pickPreferredSeat(this.targetVehicle, this.unit, explicitSeat);
-        if (this.unit.startRiding(this.targetVehicle, true)) {
-            if (desiredSeat >= 0 && this.targetVehicle.getSeatIndex(this.unit) != desiredSeat) {
-                this.targetVehicle.changeSeat(this.unit, desiredSeat);
+
+        // Optional animated climbing/boarding when Interactive Animation + Superb Warfare: Boarding are installed
+        if (!this.animRefusedForCurrent
+                && IaBoardingCompat.boardingAvailable()
+                && this.targetVehicle.getDeltaMovement().horizontalDistanceSqr() < 0.04D) {
+            if (IaBoardingCompat.inScene(this.unit)) {
+                this.unit.getNavigation().stop();
+                return;
             }
-            if (this.targetVehicle.getSeatIndex(this.unit) == 0 && FcpCompat.isFcp(this.targetVehicle)) {
-                FcpCompat.startEngineNow(this.targetVehicle);
+            if (IaBoardingCompat.boardingOnto(this.targetVehicle) && this.animBusyWaitTicks < 60) {
+                this.animBusyWaitTicks++;
+                this.unit.getNavigation().stop();
+                return;
+            }
+            BoardingMotionCompat.Plan plan = BoardingMotionCompat.plan(this.targetVehicle, this.unit);
+            if (plan != null) {
+                Vec3 approach = BoardingMotionCompat.approachWorld(this.targetVehicle, plan);
+                double approachSq = this.unit.position().distanceToSqr(approach);
+                if (approachSq > BoardingMotionCompat.START_REACH * BoardingMotionCompat.START_REACH
+                        && this.animApproachTicks < 30) {
+                    this.animApproachTicks++;
+                    if (this.unit.tickCount % 5 == 0 || this.unit.getNavigation().isDone()) {
+                        this.unit.getNavigation().moveTo(approach.x, approach.y, approach.z, 1.15D);
+                    }
+                    return;
+                }
+                this.unit.getNavigation().stop();
+                VehicleEntity targetRef = this.targetVehicle;
+                IaBoardingCompat.Result res = IaBoardingCompat.board(
+                        this.unit, targetRef, plan, () -> seatUnitNow(this.unit, targetRef));
+                if (res == IaBoardingCompat.Result.PLAYING) {
+                    return;
+                }
+                if (res == IaBoardingCompat.Result.BUSY && this.animBusyWaitTicks < 60) {
+                    this.animBusyWaitTicks++;
+                    return;
+                }
+            }
+            this.animRefusedForCurrent = true;
+        }
+        seatUnitNow(this.unit, this.targetVehicle);
+    }
+
+    public static boolean seatUnitNow(Mob mob, VehicleEntity vehicle) {
+        if (!mob.isAlive() || mob.isPassenger() || !vehicle.isAlive() || vehicle.isWreck()) {
+            return false;
+        }
+        if (vehicle.getPassengers().size() >= vehicle.getMaxPassengers()) {
+            return false;
+        }
+        for (Entity p : vehicle.getPassengers()) {
+            if (p instanceof Player pl) {
+                if (!UnitCrewAdapter.isSameOwnerOrSquad(mob, pl)) return false;
+            } else if (p instanceof Mob m && !UnitCrewAdapter.isAllied(mob, m)) {
+                return false;
             }
         }
+        mob.getNavigation().stop();
+        int explicitSeat = UnitCrewAdapter.data(mob).contains(NBT_VEH_SEAT)
+                ? UnitCrewAdapter.data(mob).getInt(NBT_VEH_SEAT) : -1;
+        int desiredSeat = VehicleWeapons.pickPreferredSeat(vehicle, mob, explicitSeat);
+        if (mob.startRiding(vehicle, true)) {
+            if (desiredSeat >= 0 && vehicle.getSeatIndex(mob) != desiredSeat) {
+                vehicle.changeSeat(mob, desiredSeat);
+            }
+            if (vehicle.getSeatIndex(mob) == 0) {
+                boolean ownedAirOnGround = UnitCrewAdapter.isOwned(mob)
+                        && HullClassifier.isAirHull(vehicle)
+                        && vehicle.onGround();
+                if (ownedAirOnGround) {
+                    if (HullClassifier.isAirplaneHull(vehicle)) {
+                        com.poseidon.sem_classsystem.compat.sbw.air.DriveAirplaneGoal.orderHoldParked(mob);
+                    } else if (HullClassifier.isHelicopterHull(vehicle)) {
+                        com.poseidon.sem_classsystem.compat.sbw.air.DriveHelicopterGoal.orderHoldParked(mob);
+                    }
+                } else if (FcpCompat.isFcp(vehicle) && VehicleWeapons.hasFuelForFlight(vehicle, mob)) {
+                    FcpCompat.startEngineNow(vehicle);
+                }
+            }
+            return true;
+        }
+        return false;
     }
 
     private static double distanceToBoxSqr(Vec3 p, AABB box) {
