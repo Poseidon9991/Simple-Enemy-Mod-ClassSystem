@@ -198,4 +198,11 @@ public final class SbwBridgeImpl implements SbwBridge {
     public Vec3 findBlockingVehicleInFireLine(Mob shooter, @Nullable Entity target, Vec3 start, Vec3 end) {
         return SbwAiHooks.findBlockingVehicleInFireLine(shooter, target, start, end);
     }
+
+    @Override
+    public void applyClientTurretSync(net.minecraft.world.level.Level level, int vehicleId,
+                                      float turretYRot, float turretXRot,
+                                      float gunYRot, float gunXRot, boolean snap) {
+        SbwAiHooks.applyClientTurretSync(level, vehicleId, turretYRot, turretXRot, gunYRot, gunXRot, snap);
+    }
 }

@@ -94,4 +94,12 @@ public final class ClientPacketHooks {
     public static void onTanyaBarrierHit(PacketTanyaBarrierHit msg) {
         ClientTanyaState.addBarrierImpact(msg.entityId(), msg.dirX(), msg.dirY(), msg.dirZ(), msg.intensity());
     }
+
+    public static void onVehicleTurretSync(com.poseidon.sem_classsystem.network.PacketSyncVehicleTurret msg) {
+        net.minecraft.world.level.Level level = Minecraft.getInstance().level;
+        if (level == null) return;
+        com.poseidon.sem_classsystem.compat.sbw.SbwCompat.applyClientTurretSync(
+                level, msg.vehicleId(), msg.turretYRot(), msg.turretXRot(),
+                msg.gunYRot(), msg.gunXRot(), msg.snap());
+    }
 }

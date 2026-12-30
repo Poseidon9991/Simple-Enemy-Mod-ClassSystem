@@ -99,4 +99,8 @@ public interface SbwBridge {
 
     @Nullable
     Vec3 findBlockingVehicleInFireLine(Mob shooter, @Nullable Entity target, Vec3 start, Vec3 end);
+
+    void applyClientTurretSync(net.minecraft.world.level.Level level, int vehicleId,
+                               float turretYRot, float turretXRot,
+                               float gunYRot, float gunXRot, boolean snap);
 }

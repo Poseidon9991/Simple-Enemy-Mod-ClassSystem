@@ -1970,6 +1970,7 @@ public final class SbwAiHooks {
         IaBoardingCompat.clear();
         MinefieldTracker.clearAll();
         com.poseidon.sem_classsystem.compat.sbw.air.HeliTransportSupport.clearPlayerRappels();
+        CLIENT_TURRET_SYNC_TICK.clear();
     }
 
     public static void applyWorldRoleOverrides(Map<String, String> raw) {
@@ -2016,5 +2017,46 @@ public final class SbwAiHooks {
                 mob.setNoGravity(false);
             }
         }
+    }
+
+    private static final java.util.Map<Integer, Long> CLIENT_TURRET_SYNC_TICK =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static void applyClientTurretSync(net.minecraft.world.level.Level level, int vehicleId,
+                                             float turretYRot, float turretXRot,
+                                             float gunYRot, float gunXRot, boolean snap) {
+        if (level == null || !level.isClientSide()) return;
+        Entity entity = level.getEntity(vehicleId);
+        if (!(entity instanceof VehicleEntity vehicle) || vehicle.isWreck()) return;
+        if (CLIENT_TURRET_SYNC_TICK.size() > 256) {
+            CLIENT_TURRET_SYNC_TICK.clear();
+        }
+        CLIENT_TURRET_SYNC_TICK.put(vehicleId, level.getGameTime());
+        if (snap || Math.abs(net.minecraft.util.Mth.degreesDifference(vehicle.getTurretYRotO(), turretYRot)) > 45.0F) {
+            vehicle.setTurretYRotO(turretYRot);
+        }
+        if (snap || Math.abs(vehicle.getTurretXRotO() - turretXRot) > 45.0F) {
+            vehicle.setTurretXRotO(turretXRot);
+        }
+        if (snap || Math.abs(net.minecraft.util.Mth.degreesDifference(vehicle.getGunYRotO(), gunYRot)) > 45.0F) {
+            vehicle.setGunYRotO(gunYRot);
+        }
+        if (snap || Math.abs(vehicle.getGunXRotO() - gunXRot) > 45.0F) {
+            vehicle.setGunXRotO(gunXRot);
+        }
+        vehicle.setTurretYRot(turretYRot);
+        vehicle.setTurretXRot(turretXRot);
+        vehicle.setGunYRot(gunYRot);
+        vehicle.setGunXRot(gunXRot);
+    }
+
+    public static boolean hasRecentClientTurretSync(net.minecraft.world.level.Level level, int vehicleId) {
+        if (level == null || !level.isClientSide()) return false;
+        Long ts = CLIENT_TURRET_SYNC_TICK.get(vehicleId);
+        if (ts == null) return false;
+        long age = level.getGameTime() - ts;
+        if (age >= 0L && age <= 8L) return true;
+        CLIENT_TURRET_SYNC_TICK.remove(vehicleId, ts);
+        return false;
     }
 }

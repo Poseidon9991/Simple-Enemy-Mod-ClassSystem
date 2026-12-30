@@ -9,6 +9,7 @@ import com.atsuishio.superbwarfare.item.projectile.MediumRocketItem;
 import com.poseidon.sem_classsystem.compat.sbw.MortarSupport;
 import com.poseidon.sem_classsystem.compat.sbw.UnitCrewAdapter;
 import com.poseidon.sem_classsystem.compat.sbw.VehicleMissileAim;
+import com.poseidon.sem_classsystem.compat.sbw.VehicleWeapons;
 import com.poseidon.sem_classsystem.entity.UnitCrewPresentation;
 import com.poseidon.sem_classsystem.item.ArtilleryRadioItem;
 import net.minecraft.sounds.SoundSource;
@@ -204,6 +205,13 @@ public class ManType63Goal extends Goal {
 
         // Solve ballistic arc for Type 63 107mm rocket
         int shellMode = missionPos != null ? MortarSupport.getMissionShellMode(this.unit) : ArtilleryRadioItem.SHELL_AUTO;
+        if (shellMode == ArtilleryRadioItem.SHELL_AUTO) {
+            int autoMode = VehicleWeapons.resolveAutoArtilleryShellMode(this.type63, this.unit, aimPos);
+            shellMode = (autoMode == ArtilleryRadioItem.SHELL_AP
+                    || autoMode == ArtilleryRadioItem.SHELL_CM
+                    || autoMode == ArtilleryRadioItem.SHELL_HE)
+                    ? autoMode : ArtilleryRadioItem.SHELL_HE;
+        }
         int loadedBarrel = findLoadedBarrel(shellMode);
         if (loadedBarrel < 0) {
             if (loadedBarrel == -2 || MortarSupport.hasMediumRocket(this.unit, this.type63)) {

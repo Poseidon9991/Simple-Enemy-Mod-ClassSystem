@@ -209,4 +209,95 @@ class AirRadarAndRoleTest {
         assertEquals("ultimaratio:mica", SbwVehicleDataPatcher.chooseUpgradedAaMissileProjectile(true));
         assertEquals("superbwarfare:ru_9m100_missile", SbwVehicleDataPatcher.chooseUpgradedAaMissileProjectile(false));
     }
+
+    @Test
+    void tacticalShellSelectionDistinguishesSlimeArmorClusterCoverAndAir() {
+        // Lone soft mob (e.g. Slime / Zombie): must pick HE, never AP first
+        assertEquals(com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_HE,
+                VehicleWeapons.choosePrimaryShellMode(false, 1, false, false, false));
+        int[] slimePrio = VehicleWeapons.tacticalShellPriority(false, 1, false, false, false);
+        assertEquals(com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_HE, slimePrio[0]);
+        assertEquals(com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_AP, slimePrio[slimePrio.length - 1]);
+
+        // Armored target (tank / IFV / boss): must pick AP first
+        assertEquals(com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_AP,
+                VehicleWeapons.choosePrimaryShellMode(true, 1, false, false, false));
+
+        // Enemy cluster (3+ hostiles, no friendlies danger-close): must pick CM (Cluster / Grapeshot)
+        assertEquals(com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_CM,
+                VehicleWeapons.choosePrimaryShellMode(false, 4, false, false, false));
+
+        // Entrenched / roof-covered soft target (no friendlies danger-close): must pick WP
+        assertEquals(com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_WP,
+                VehicleWeapons.choosePrimaryShellMode(false, 1, true, false, false));
+
+        // Danger-close friendly: avoids CM and WP splash even against cluster/covered targets
+        int[] dangerClosePrio = VehicleWeapons.tacticalShellPriority(false, 5, true, true, false);
+        assertEquals(com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_HE, dangerClosePrio[0]);
+        for (int mode : dangerClosePrio) {
+            assertFalse(mode == com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_CM
+                    || mode == com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_WP);
+        }
+
+        // Air target: must pick AA proximity shell first
+        assertEquals(VehicleWeapons.SHELL_AA,
+                VehicleWeapons.choosePrimaryShellMode(false, 1, false, false, true));
+    }
+
+    @Test
+    void shellModeMatcherRecognizesAllPackAmmoIds() {
+        assertTrue(VehicleWeapons.matchesShellMode("superbwarfare:large_shell_ap",
+                com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_AP));
+        assertTrue(VehicleWeapons.matchesShellMode("superbwarfare:small_shell_ap",
+                com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_AP));
+        assertTrue(VehicleWeapons.matchesShellMode("superbwarfare:large_shell_he",
+                com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_HE));
+        assertFalse(VehicleWeapons.matchesShellMode("custom:tank_heat",
+                com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_HE));
+        assertTrue(VehicleWeapons.matchesShellMode("custom:tank_heat",
+                com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_AP));
+        assertTrue(VehicleWeapons.matchesShellMode("superbwarfare:large_shell_cm",
+                com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_CM));
+        assertTrue(VehicleWeapons.matchesShellMode("superbwarfare:large_shell_gs",
+                com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_CM));
+        assertTrue(VehicleWeapons.matchesShellMode("superbwarfare:small_shell_gs",
+                com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_CM));
+        assertTrue(VehicleWeapons.matchesShellMode("superbwarfare:large_shell_wp",
+                com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_WP));
+        assertTrue(VehicleWeapons.matchesShellMode("superbwarfare:small_shell_aa",
+                VehicleWeapons.SHELL_AA));
+    }
+
+    @Test
+    void artilleryTurretSettleGateRejectsSlewingOrMisalignedBarrels() {
+        double tightCos = Math.cos(Math.toRadians(0.4D));
+        double wideCos = Math.cos(Math.toRadians(4.0D));
+
+        assertTrue(VehicleWeapons.isTurretSettledForArtillery(tightCos, 0.2D, 1.5D, 1.0D, 0.1D, 0.05D));
+        assertFalse(VehicleWeapons.isTurretSettledForArtillery(wideCos, 0.2D, 1.5D, 1.0D, 0.0D, 0.0D),
+                "Misaligned 3D angle must block firing");
+        assertFalse(VehicleWeapons.isTurretSettledForArtillery(tightCos, 1.6D, 1.5D, 1.0D, 0.0D, 0.0D),
+                "Pitch error above limit must block firing");
+        assertFalse(VehicleWeapons.isTurretSettledForArtillery(tightCos, 0.2D, 1.5D, 1.0D, 2.5D, 0.0D),
+                "Still-slewing turret yaw must block firing");
+        assertFalse(VehicleWeapons.isTurretSettledForArtillery(tightCos, 0.2D, 1.5D, 1.0D, 0.0D, 1.2D),
+                "Still-slewing barrel pitch must block firing");
+    }
+
+    @Test
+    void vehicleTurretSyncPacketRoundTripsCleanly() {
+        FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+        var orig = new com.poseidon.sem_classsystem.network.PacketSyncVehicleTurret(
+                777, 134.25F, -48.5F, 12.0F, -5.25F, true);
+        com.poseidon.sem_classsystem.network.PacketSyncVehicleTurret.encode(orig, buf);
+        var dec = com.poseidon.sem_classsystem.network.PacketSyncVehicleTurret.decode(buf);
+
+        assertEquals(777, dec.vehicleId());
+        assertEquals(134.25F, dec.turretYRot(), 1.0E-5F);
+        assertEquals(-48.5F, dec.turretXRot(), 1.0E-5F);
+        assertEquals(12.0F, dec.gunYRot(), 1.0E-5F);
+        assertEquals(-5.25F, dec.gunXRot(), 1.0E-5F);
+        assertTrue(dec.snap());
+        assertEquals(0, buf.readableBytes());
+    }
 }

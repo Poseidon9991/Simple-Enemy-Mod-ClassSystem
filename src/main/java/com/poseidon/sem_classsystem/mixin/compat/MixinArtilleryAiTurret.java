@@ -29,13 +29,16 @@ public abstract class MixinArtilleryAiTurret {
     private void semcs$preserveAiShootVecHead(CallbackInfo ci) {
         ArtilleryEntity self = (ArtilleryEntity) (Object) this;
         this.semcs$savedAiShootVec = null;
-        if (self.level().isClientSide() || self.isWreck()) return;
+        if (self.isWreck()) return;
         Entity ctrl = self.getNthEntity(self.getTurretControllerIndex());
-        if (ctrl instanceof Mob mob && UnitCrewAdapter.isCrewCapable(mob)
-                && MortarSupport.getActiveFireMission(mob) != null) {
-            Vector3f cur = self.getShootVec();
-            if (cur != null && cur.lengthSquared() > 1.0E-4F) {
-                this.semcs$savedAiShootVec = new Vector3f(cur);
+        if (ctrl instanceof Mob mob) {
+            boolean preserve = self.level().isClientSide()
+                    || (UnitCrewAdapter.isCrewCapable(mob) && MortarSupport.getActiveFireMission(mob) != null);
+            if (preserve) {
+                Vector3f cur = self.getShootVec();
+                if (cur != null && cur.lengthSquared() > 1.0E-4F) {
+                    this.semcs$savedAiShootVec = new Vector3f(cur);
+                }
             }
         }
     }
@@ -47,11 +50,16 @@ public abstract class MixinArtilleryAiTurret {
             this.semcs$savedAiShootVec = null;
             return;
         }
+        if (this.semcs$savedAiShootVec != null) {
+            self.setShootVec(this.semcs$savedAiShootVec);
+            this.semcs$savedAiShootVec = null;
+        }
         if (!self.level().isClientSide()) {
-            if (this.semcs$savedAiShootVec != null) {
-                self.setShootVec(this.semcs$savedAiShootVec);
-                this.semcs$savedAiShootVec = null;
-            }
+            return;
+        }
+        // When authoritative server turret sync packets are actively arriving, do not double-step
+        // or fight the server turret angles on the client.
+        if (com.poseidon.sem_classsystem.compat.sbw.SbwAiHooks.hasRecentClientTurretSync(self.level(), self.getId())) {
             return;
         }
         if (self.getLockTurret()) return;

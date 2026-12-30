@@ -206,6 +206,7 @@ public final class VehicleWeapons {
         boolean isAir = isAirEntity(target);
         boolean isIncomingMissile = target instanceof MissileProjectile && !(target instanceof SwarmDroneEntity);
         boolean targetArmored = isArmoredTarget(target);
+        boolean lightSoft = isLightSoftTarget(target);
         double distSq = vehicle.distanceToSqr(target);
         double targetAlt = isAir ? heightAboveGround(target) : 0.0D;
 
@@ -218,6 +219,9 @@ public final class VehicleWeapons {
                     ? WEAPON_CANNON : WEAPON_SPECIAL;
         } else if (targetArmored) {
             desiredRole = WEAPON_SPECIAL;
+        } else if (lightSoft && distSq <= 54.0D * 54.0D) {
+            // Use coaxial/secondary MG on slimes, zombies, and light infantry instead of wasting main cannon shells
+            desiredRole = WEAPON_MG;
         } else if (distSq <= 32.0D * 32.0D) {
             desiredRole = WEAPON_MG;
         } else {
@@ -267,8 +271,8 @@ public final class VehicleWeapons {
         if (bestSlot >= 0 && vehicle.getSelectedWeapon(seatIndex) != bestSlot) {
             vehicle.changeWeapon(seatIndex, bestSlot, false);
         }
-        if (bestSlot >= 0 && isAir && bestRole == WEAPON_CANNON) {
-            selectAaShellIfAvailable(vehicle, gunData(vehicle, seatIndex, bestSlot));
+        if (bestSlot >= 0 && bestRole == WEAPON_CANNON) {
+            selectSmartShellForEntity(vehicle, gunData(vehicle, seatIndex, bestSlot), target, crew, isAir);
         }
         return bestRole;
     }
@@ -357,30 +361,127 @@ public final class VehicleWeapons {
         return bestRole;
     }
 
-    private static boolean matchesShellMode(String ammoId, int wantMode) {
+    public static final int SHELL_AA = 99;
+    private static final String NBT_NEXT_SHELL_SWAP = "semcs_next_shell_swap";
+    private static final String NBT_LAST_SHELL_CAT = "semcs_last_shell_cat";
+
+    public static boolean matchesShellMode(String ammoId, int wantMode) {
         String s = ammoId.toLowerCase(Locale.ROOT);
         return switch (wantMode) {
             case com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_HE ->
                     s.endsWith("_he") || s.contains("shell_he") || s.contains("_he_") || s.contains("high_explosive");
             case com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_AP ->
-                    s.endsWith("_ap") || s.contains("shell_ap") || s.contains("_ap_") || s.contains("apfsds");
+                    s.endsWith("_ap") || s.contains("shell_ap") || s.contains("_ap_")
+                            || s.contains("apfsds") || s.contains("sabot") || s.contains("heat");
             case com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_CM ->
-                    s.endsWith("_cm") || s.contains("shell_cm") || s.contains("cluster");
+                    s.endsWith("_cm") || s.contains("shell_cm") || s.contains("cluster")
+                            || s.endsWith("_gs") || s.contains("shell_gs")
+                            || s.contains("grapeshot") || s.contains("canister")
+                            || s.contains("shrapnel") || s.contains("flechette");
             case com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_WP ->
-                    s.endsWith("_wp") || s.contains("shell_wp") || s.contains("phosphor") || s.contains("smoke");
+                    s.endsWith("_wp") || s.contains("shell_wp") || s.contains("phosphor")
+                            || s.contains("smoke") || s.contains("incendiary");
+            case SHELL_AA ->
+                    s.endsWith("_aa") || s.contains("shell_aa") || s.contains("_vt")
+                            || s.contains("he_vt") || s.contains("prox") || s.contains("flak");
             default -> false;
         };
     }
 
+    // Pure tactical shell decision:
+    // - Air target -> AA
+    // - Armored vehicle / heavy boss -> AP
+    // - 3+ clustered enemies (no friendly danger-close) -> CM (Cluster / Grapeshot)
+    // - Entrenched / roof-covered soft target (no friendly danger-close) -> WP (White Phosphorus)
+    // - General / single soft target (slime, zombie, infantry, light truck) -> HE
+    public static int choosePrimaryShellMode(boolean armored, int nearbyHostiles,
+                                             boolean targetInCover, boolean friendlyNear,
+                                             boolean isAir) {
+        if (isAir) return SHELL_AA;
+        if (armored) return ArtilleryRadioItem.SHELL_AP;
+        if (!friendlyNear && nearbyHostiles >= 3) return ArtilleryRadioItem.SHELL_CM;
+        if (!friendlyNear && targetInCover) return ArtilleryRadioItem.SHELL_WP;
+        return ArtilleryRadioItem.SHELL_HE;
+    }
+
+    public static int[] tacticalShellPriority(boolean armored, int nearbyHostiles,
+                                              boolean targetInCover, boolean friendlyNear,
+                                              boolean isAir) {
+        if (isAir) {
+            return new int[]{SHELL_AA, ArtilleryRadioItem.SHELL_HE, ArtilleryRadioItem.SHELL_CM, ArtilleryRadioItem.SHELL_AP};
+        }
+        if (armored) {
+            return new int[]{ArtilleryRadioItem.SHELL_AP, ArtilleryRadioItem.SHELL_HE,
+                    ArtilleryRadioItem.SHELL_CM, ArtilleryRadioItem.SHELL_WP};
+        }
+        if (friendlyNear) {
+            return new int[]{ArtilleryRadioItem.SHELL_HE, ArtilleryRadioItem.SHELL_AP};
+        }
+        if (nearbyHostiles >= 3) {
+            return new int[]{ArtilleryRadioItem.SHELL_CM, ArtilleryRadioItem.SHELL_HE,
+                    ArtilleryRadioItem.SHELL_WP, ArtilleryRadioItem.SHELL_AP};
+        }
+        if (targetInCover) {
+            return new int[]{ArtilleryRadioItem.SHELL_WP, ArtilleryRadioItem.SHELL_HE,
+                    ArtilleryRadioItem.SHELL_CM, ArtilleryRadioItem.SHELL_AP};
+        }
+        return new int[]{ArtilleryRadioItem.SHELL_HE, ArtilleryRadioItem.SHELL_CM,
+                ArtilleryRadioItem.SHELL_WP, ArtilleryRadioItem.SHELL_AP};
+    }
+
+    public static int resolveAutoArtilleryShellMode(VehicleEntity vehicle, Mob crew, @Nullable Vec3 shotPos) {
+        int[] prio = resolveAutoArtilleryShellPriority(vehicle, crew, shotPos);
+        return prio.length > 0 ? prio[0] : ArtilleryRadioItem.SHELL_HE;
+    }
+
+    private static int[] resolveAutoArtilleryShellPriority(VehicleEntity vehicle, Mob crew, @Nullable Vec3 shotPos) {
+        if (shotPos == null || !(vehicle.level() instanceof ServerLevel sl)
+                || !sl.isLoaded(BlockPos.containing(shotPos))) {
+            return new int[]{ArtilleryRadioItem.SHELL_HE, ArtilleryRadioItem.SHELL_CM,
+                    ArtilleryRadioItem.SHELL_WP, ArtilleryRadioItem.SHELL_AP};
+        }
+        AABB area = new AABB(shotPos.x - 18.0D, shotPos.y - 10.0D, shotPos.z - 18.0D,
+                shotPos.x + 18.0D, shotPos.y + 12.0D, shotPos.z + 18.0D);
+        boolean hasHostileArmor = false;
+        int hostileCount = 0;
+        int coveredHostiles = 0;
+        boolean friendlyNear = false;
+        for (Entity e : sl.getEntities(vehicle, area, ent -> ent != null && ent.isAlive() && !ent.isSpectator())) {
+            if (e instanceof VehicleEntity v && !v.isWreck()) {
+                if (SbwAllyCompat.isFriendlyForSbw(crew, v)) {
+                    if (v.distanceToSqr(shotPos) <= 14.0D * 14.0D) friendlyNear = true;
+                } else if (isHeavyArmorForShell(v)) {
+                    hasHostileArmor = true;
+                }
+                continue;
+            }
+            if (!(e instanceof LivingEntity le)) continue;
+            if (SbwAllyCompat.isFriendlyForSbw(crew, le)) {
+                if (le.distanceToSqr(shotPos) <= 14.0D * 14.0D) friendlyNear = true;
+                continue;
+            }
+            if (!UnitCrewAdapter.isValidTarget(crew, le)) continue;
+            hostileCount++;
+            if (isHeavyArmorForShell(le)) {
+                hasHostileArmor = true;
+            }
+            if (!sl.canSeeSky(le.blockPosition().above())) {
+                coveredHostiles++;
+            }
+        }
+        boolean inCover = coveredHostiles > 0 && coveredHostiles * 2 >= Math.max(1, hostileCount);
+        return tacticalShellPriority(hasHostileArmor, hostileCount, inCover, friendlyNear, false);
+    }
+
     private static void selectShellTypeForMission(VehicleEntity vehicle, @Nullable GunData gun,
-                                                  int shellMode, @Nullable Vec3 shootPos,
+                                                  Mob crew, int shellMode, @Nullable Vec3 shootPos,
                                                   @Nullable Vec3 shotPos, boolean preferHighArc) {
         if (gun == null) return;
         try {
             List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
             if (consumers == null || consumers.size() <= 1) return;
             boolean explicitShell = shellMode != com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_AUTO;
-            int want = explicitShell ? shellMode : com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_HE;
+            int[] autoPrio = explicitShell ? null : resolveAutoArtilleryShellPriority(vehicle, crew, shotPos);
             int orig = gun.selectedAmmoType.get();
             net.minecraftforge.items.IItemHandler fcpHold = null;
             if (FcpCompat.hasHold(vehicle)) {
@@ -400,8 +501,18 @@ public final class VehicleWeapons {
             for (int i = 0; i < consumers.size(); i++) {
                 AmmoConsumer c = consumers.get(i);
                 String ammoStr = c != null && c.getAmmo() != null ? c.getAmmo() : "";
-                boolean matchesWant = matchesShellMode(ammoStr, want);
-                if (explicitShell && !matchesWant) continue;
+                int shellBonus = 0;
+                if (explicitShell) {
+                    if (!matchesShellMode(ammoStr, shellMode)) continue;
+                    shellBonus = 40;
+                } else {
+                    for (int r = 0; r < autoPrio.length; r++) {
+                        if (matchesShellMode(ammoStr, autoPrio[r])) {
+                            shellBonus = (autoPrio.length - r) * 10;
+                            break;
+                        }
+                    }
+                }
 
                 boolean stocked = false;
                 double vel = 0.0D;
@@ -431,7 +542,6 @@ public final class VehicleWeapons {
                 if (!stocked) continue;
 
                 // Tier prioritizes: preferred shell match > reachable preferred arc > reachable any arc > stocked
-                int shellBonus = matchesWant ? 10 : 0;
                 int tier = shellBonus + 1;
                 double elevScore = -Double.MAX_VALUE;
                 if (shootPos != null && shotPos != null && vel > 0.0D) {
@@ -482,7 +592,8 @@ public final class VehicleWeapons {
     private static final String NBT_NEXT_MG_SHOT = "semcs_next_mg_shot";
     private static final String NBT_SODAYO_RELOAD_AT = "semcs_sodayo_reload_at";
     private static final String NBT_TURRET_SETTLE_TICKS = "semcs_turret_settle";
-    private static final int ARTILLERY_BARREL_SETTLE_TICKS = 4;
+    private static final int ARTILLERY_BARREL_SETTLE_TICKS = 6;
+    private static final double MAX_ARTILLERY_SLEW_DEG = 0.60D;
     private static final double AI_MG_FIRE_RATE_SCALE = 0.35D; // 65% fire-rate reduction for AI vehicle/heli MGs
     private static final double MAX_ARTILLERY_RANGE = 5000.0D;
 
@@ -646,37 +757,90 @@ public final class VehicleWeapons {
         return elevDeg >= (minP - 2.0D) && elevDeg <= (maxP + 2.0D);
     }
 
-    private static void selectAaShellIfAvailable(VehicleEntity vehicle, @Nullable GunData gun) {
-        if (gun == null) return;
+    private static boolean isConsumerStocked(VehicleEntity vehicle, GunData gun, int idx, int orig,
+                                             @Nullable net.minecraftforge.items.IItemHandler fcpHold) {
+        if (idx == orig && (gun.ammo.get() > 0 || gun.virtualAmmo.get() > 0)) {
+            return true;
+        }
+        boolean switched = false;
+        try {
+            if (idx != orig) {
+                gun.selectedAmmoType.set(idx);
+                switched = true;
+            }
+            return gun.hasInfiniteBackupAmmo(vehicle)
+                    || gun.countBackupAmmo(vehicle) > 0
+                    || (fcpHold != null && gun.countBackupAmmo(fcpHold) > 0);
+        } finally {
+            if (switched) {
+                gun.selectedAmmoType.set(orig);
+            }
+        }
+    }
+
+    private static void selectSmartShellForEntity(VehicleEntity vehicle, @Nullable GunData gun,
+                                                  Entity target, Mob crew, boolean isAir) {
+        if (gun == null || target == null) return;
         try {
             List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
             if (consumers == null || consumers.size() <= 1) return;
             int orig = gun.selectedAmmoType.get();
-            AmmoConsumer cur = orig >= 0 && orig < consumers.size() ? consumers.get(orig) : null;
-            if (cur != null && cur.getAmmo() != null
-                    && cur.getAmmo().toLowerCase(Locale.ROOT).contains("shell_aa")) {
+            net.minecraftforge.items.IItemHandler fcpHold = null;
+            if (FcpCompat.hasHold(vehicle)) {
+                var hold = FcpCompat.getHold(vehicle);
+                if (hold != null) {
+                    fcpHold = new net.minecraftforge.items.wrapper.InvWrapper(hold);
+                }
+            }
+
+            boolean armored = !isAir && isHeavyArmorForShell(target);
+            int cat = isAir ? 2 : (armored ? 1 : 0);
+            long now = vehicle.level().getGameTime();
+            var vTag = vehicle.getPersistentData();
+            long nextSwap = vTag.getLong(NBT_NEXT_SHELL_SWAP);
+            int lastCat = vTag.contains(NBT_LAST_SHELL_CAT) ? vTag.getInt(NBT_LAST_SHELL_CAT) : -1;
+            boolean curStocked = orig >= 0 && orig < consumers.size()
+                    && isConsumerStocked(vehicle, gun, orig, orig, fcpHold);
+            if (curStocked && cat == lastCat && now < nextSwap) {
                 return;
             }
-            for (int i = 0; i < consumers.size(); i++) {
-                AmmoConsumer c = consumers.get(i);
-                if (c == null || c.getAmmo() == null) continue;
-                if (!c.getAmmo().toLowerCase(Locale.ROOT).contains("shell_aa")) continue;
-                boolean stocked;
-                if (i == orig) {
-                    stocked = true;
-                } else {
-                    gun.selectedAmmoType.set(i);
-                    try {
-                        stocked = gun.hasInfiniteBackupAmmo(vehicle)
-                                || gun.countBackupAmmo(vehicle) > 0;
-                    } finally {
-                        gun.selectedAmmoType.set(orig);
+
+            int nearbyHostiles = target instanceof LivingEntity ? 1 : 0;
+            boolean friendlyNear = false;
+            boolean targetInCover = false;
+            if (!isAir && !armored) {
+                targetInCover = !vehicle.level().canSeeSky(target.blockPosition().above());
+                AABB scan = target.getBoundingBox().inflate(8.0D);
+                for (LivingEntity e : vehicle.level().getEntitiesOfClass(LivingEntity.class, scan,
+                        le -> le != null && le.isAlive() && !le.isSpectator() && le != target && le != crew)) {
+                    if (SbwAllyCompat.isFriendlyForSbw(crew, e)) {
+                        if (e.distanceToSqr(target) <= 6.5D * 6.5D) {
+                            friendlyNear = true;
+                        }
+                    } else if (UnitCrewAdapter.isValidTarget(crew, e)) {
+                        nearbyHostiles++;
                     }
                 }
-                if (stocked) {
-                    gun.changeAmmoConsumer(i, vehicle);
-                    return;
+            }
+
+            int[] prio = tacticalShellPriority(armored, nearbyHostiles, targetInCover, friendlyNear, isAir);
+            int bestIdx = -1;
+            outer:
+            for (int want : prio) {
+                for (int i = 0; i < consumers.size(); i++) {
+                    AmmoConsumer c = consumers.get(i);
+                    String ammoStr = c != null && c.getAmmo() != null ? c.getAmmo() : "";
+                    if (!matchesShellMode(ammoStr, want)) continue;
+                    if (isConsumerStocked(vehicle, gun, i, orig, fcpHold)) {
+                        bestIdx = i;
+                        break outer;
+                    }
                 }
+            }
+            vTag.putInt(NBT_LAST_SHELL_CAT, cat);
+            vTag.putLong(NBT_NEXT_SHELL_SWAP, now + 30L);
+            if (bestIdx >= 0 && bestIdx != orig) {
+                gun.changeAmmoConsumer(bestIdx, vehicle);
             }
         } catch (Throwable ignored) {
         }
@@ -907,6 +1071,30 @@ public final class VehicleWeapons {
         return -1;
     }
 
+    public static boolean isTurretSettledForArtillery(double cos3d, double pitchErrDeg,
+                                                      double coneDeg, double maxPitchErrDeg,
+                                                      double yawSlewDeg, double pitchSlewDeg) {
+        if (cos3d < Math.cos(Math.toRadians(coneDeg))) return false;
+        if (Math.abs(pitchErrDeg) > maxPitchErrDeg) return false;
+        return Math.abs(yawSlewDeg) <= MAX_ARTILLERY_SLEW_DEG
+                && Math.abs(pitchSlewDeg) <= MAX_ARTILLERY_SLEW_DEG;
+    }
+
+    private static void syncTurretToTrackingClients(VehicleEntity vehicle, boolean force) {
+        if (!(vehicle.level() instanceof ServerLevel)) return;
+        float yRot = vehicle.getTurretYRot();
+        float xRot = vehicle.getTurretXRot();
+        boolean slewing = Math.abs(net.minecraft.util.Mth.degreesDifference(vehicle.getTurretYRotO(), yRot)) > 0.05F
+                || Math.abs(xRot - vehicle.getTurretXRotO()) > 0.05F;
+        if (!force && !slewing && (vehicle.level().getGameTime() % 4L) != 0L) {
+            return;
+        }
+        com.poseidon.sem_classsystem.network.SemcsNetwork.CHANNEL.send(
+                net.minecraftforge.network.PacketDistributor.TRACKING_ENTITY.with(() -> vehicle),
+                new com.poseidon.sem_classsystem.network.PacketSyncVehicleTurret(
+                        vehicle.getId(), yRot, xRot, vehicle.getGunYRot(), vehicle.getGunXRot(), false));
+    }
+
     public static boolean tryAiFireArtillery(VehicleEntity vehicle, Mob crew, Vec3 launchDir,
                                              Vec3 targetPos, @Nullable java.util.UUID targetId,
                                              double coneDeg, double maxPitchErrDeg) {
@@ -925,8 +1113,14 @@ public final class VehicleWeapons {
         double cos3d = actualNorm.dot(launchNorm);
         double actualPitch = Math.toDegrees(Math.atan2(actualNorm.y, Math.hypot(actualNorm.x, actualNorm.z)));
         double launchPitch = Math.toDegrees(Math.atan2(launchNorm.y, Math.hypot(launchNorm.x, launchNorm.z)));
-        boolean aligned = cos3d >= Math.cos(Math.toRadians(coneDeg))
-                && Math.abs(actualPitch - launchPitch) <= maxPitchErrDeg;
+        double yawSlew = rotatingTurret
+                ? Math.abs(net.minecraft.util.Mth.degreesDifference(vehicle.getTurretYRotO(), vehicle.getTurretYRot()))
+                : 0.0D;
+        double pitchSlew = rotatingTurret
+                ? Math.abs(vehicle.getTurretXRot() - vehicle.getTurretXRotO())
+                : 0.0D;
+        boolean aligned = isTurretSettledForArtillery(
+                cos3d, actualPitch - launchPitch, coneDeg, maxPitchErrDeg, yawSlew, pitchSlew);
         if (!aligned) {
             UnitCrewAdapter.data(crew).putInt(NBT_TURRET_SETTLE_TICKS, 0);
             return false;
@@ -937,6 +1131,7 @@ public final class VehicleWeapons {
             return false;
         }
         if (!vehicle.canShoot(crew)) return false;
+        syncTurretToTrackingClients(vehicle, true);
         vehicle.vehicleShoot(crew, targetId, targetPos);
         return true;
     }
@@ -978,8 +1173,9 @@ public final class VehicleWeapons {
             boolean himarsStyle = invokeSetCoordTarget(vehicle, targetBlock);
             if (himarsStyle) {
                 // FCP HIMARS lays its pod at 20 deg toward coordTarget inside adjustTurretAngle(),
-                // which SBW skips for Mob controllers - drive it explicitly every tick.
+                // which SBW skips for Mob controllers - drive it explicitly every tick and sync to clients.
                 vehicle.adjustTurretAngle();
+                syncTurretToTrackingClients(vehicle, false);
                 Vec3 horiz = shotPos.subtract(vehicle.position());
                 double hLen = Math.hypot(horiz.x, horiz.z);
                 if (hLen < 1.0D) return false;
@@ -988,8 +1184,13 @@ public final class VehicleWeapons {
                 crew.getLookControl().setLookAt(lookPt.x, lookPt.y, lookPt.z, 60.0F, 60.0F);
                 Vec3 barrel = vehicle.getBarrelVector(1.0F);
                 if (barrel.lengthSqr() < 1.0E-6D) return false;
-                double cos = barrel.normalize().dot(layDir);
-                if (cos < Math.cos(Math.toRadians(2.2D))) {
+                Vec3 bNorm = barrel.normalize();
+                double cos = bNorm.dot(layDir);
+                double bp = Math.toDegrees(Math.atan2(bNorm.y, Math.hypot(bNorm.x, bNorm.z)));
+                double lp = Math.toDegrees(Math.atan2(layDir.y, Math.hypot(layDir.x, layDir.z)));
+                double yawSlew = Math.abs(net.minecraft.util.Mth.degreesDifference(vehicle.getTurretYRotO(), vehicle.getTurretYRot()));
+                double pitchSlew = Math.abs(vehicle.getTurretXRot() - vehicle.getTurretXRotO());
+                if (!isTurretSettledForArtillery(cos, bp - lp, 2.2D, 2.0D, yawSlew, pitchSlew)) {
                     UnitCrewAdapter.data(crew).putInt(NBT_TURRET_SETTLE_TICKS, 0);
                     return false;
                 }
@@ -997,6 +1198,7 @@ public final class VehicleWeapons {
                 UnitCrewAdapter.data(crew).putInt(NBT_TURRET_SETTLE_TICKS, Math.min(20, settled));
                 if (settled < ARTILLERY_BARREL_SETTLE_TICKS) return false;
                 if (now < nextShotTick || !vehicle.canShoot(crew)) return false;
+                syncTurretToTrackingClients(vehicle, true);
                 vehicle.vehicleShoot(crew, (java.util.UUID) null, shotPos);
                 UnitCrewAdapter.data(crew).putLong(NBT_NEXT_ARTY_SHOT, now + 60L);
                 MortarSupport.clearVehicleCachedShotTargets(crew);
@@ -1015,6 +1217,7 @@ public final class VehicleWeapons {
                 double elevDeg = net.minecraft.util.Mth.clamp(25.0D, vehicle.getTurretMinPitch(), vehicle.getTurretMaxPitch());
                 Vec3 layDir = new Vec3(horiz.x, Math.tan(Math.toRadians(elevDeg)) * hLen, horiz.z).normalize();
                 vehicle.turretAutoAimFromVector(layDir);
+                syncTurretToTrackingClients(vehicle, false);
                 Vec3 lookPt = vehicle.position().add(layDir.scale(64.0D));
                 crew.getLookControl().setLookAt(lookPt.x, lookPt.y, lookPt.z, 60.0F, 60.0F);
                 if (now < nextShotTick || !vehicle.canShoot(crew)) return false;
@@ -1057,7 +1260,7 @@ public final class VehicleWeapons {
             }
         }
         Vec3 shootPos = vehicle.getShootPos(crew, 1.0F);
-        selectShellTypeForMission(vehicle, gun, shellMode, shootPos, shotPos, preferHighArc);
+        selectShellTypeForMission(vehicle, gun, crew, shellMode, shootPos, shotPos, preferHighArc);
         double vel = vehicle.getProjectileVelocity(crew);
         double grav = vehicle.getProjectileGravity(crew);
         if (gun != null) {
@@ -1076,12 +1279,19 @@ public final class VehicleWeapons {
         }
         if (launch == null) return false;
 
+        boolean baseTickAlreadySlewed = false;
         if (vehicle instanceof ArtilleryEntity arty) {
+            boolean wasLocked = arty.getLockTurret();
             arty.setLockTurret(false);
             arty.setTargetPos(BlockPos.containing(shotPos));
             arty.setShootVec(launch.normalize().toVector3f());
+            // ArtilleryEntity.baseTick() only calls turretAutoAimFromVector when turretController == null && !wasLocked.
+            baseTickAlreadySlewed = !wasLocked && arty.getNthEntity(arty.getTurretControllerIndex()) == null;
         }
-        vehicle.turretAutoAimFromVector(launch);
+        if (!baseTickAlreadySlewed) {
+            vehicle.turretAutoAimFromVector(launch);
+        }
+        syncTurretToTrackingClients(vehicle, false);
         Vec3 launchNorm = launch.normalize();
         Vec3 barrelNow = vehicle.getBarrelVector(1.0F);
         Vec3 visualDir = (barrelNow != null && barrelNow.lengthSqr() > 1.0E-6D) ? barrelNow.normalize() : launchNorm;
@@ -1661,6 +1871,16 @@ public final class VehicleWeapons {
         Vec3 snapped = MortarSupport.snapMissionAutoYIfLoaded(crew);
         Vec3 baseMission = snapped != null ? snapped : missionPos;
         int shellMode = MortarSupport.getMissionShellMode(crew);
+        if (shellMode == ArtilleryRadioItem.SHELL_AUTO) {
+            int autoMode = resolveAutoArtilleryShellMode(sodayo, crew, baseMission);
+            if (autoMode == ArtilleryRadioItem.SHELL_AP
+                    || autoMode == ArtilleryRadioItem.SHELL_CM
+                    || autoMode == ArtilleryRadioItem.SHELL_HE) {
+                shellMode = autoMode;
+            } else {
+                shellMode = ArtilleryRadioItem.SHELL_HE;
+            }
+        }
         boolean preferHighArc = MortarSupport.getMissionArcMode(crew) != ArtilleryRadioItem.ARC_FLAT;
         Vec3 shotPos = MortarSupport.getOrRollMissionShotTarget(crew, baseMission);
         long now = sodayo.level().getGameTime();
@@ -1725,6 +1945,7 @@ public final class VehicleWeapons {
             if (sodayo.getDeltaMovement().lengthSqr() > 0.007D) {
                 sodayo.turretAutoAimFromVector(launch);
             }
+            syncTurretToTrackingClients(sodayo, false);
         }
         Vec3 lookPt = shootPos.add(launchNorm.scale(64.0D));
         crew.getLookControl().setLookAt(lookPt.x, lookPt.y, lookPt.z, 40.0F, 40.0F);
@@ -1734,8 +1955,10 @@ public final class VehicleWeapons {
         Vec3 barrelNorm = barrel.normalize();
         double barrelPitch = Math.toDegrees(Math.atan2(barrelNorm.y, Math.hypot(barrelNorm.x, barrelNorm.z)));
         double launchPitch = Math.toDegrees(Math.atan2(launchNorm.y, Math.hypot(launchNorm.x, launchNorm.z)));
-        if (barrelNorm.dot(launchNorm) < Math.cos(Math.toRadians(1.5D))
-                || Math.abs(barrelPitch - launchPitch) > 1.0D) {
+        double yawSlew = Math.abs(net.minecraft.util.Mth.degreesDifference(sodayo.getTurretYRotO(), sodayo.getTurretYRot()));
+        double pitchSlew = Math.abs(sodayo.getTurretXRot() - sodayo.getTurretXRotO());
+        if (!isTurretSettledForArtillery(
+                barrelNorm.dot(launchNorm), barrelPitch - launchPitch, 1.5D, 1.0D, yawSlew, pitchSlew)) {
             UnitCrewAdapter.data(crew).putInt(NBT_TURRET_SETTLE_TICKS, 0);
             return false;
         }
@@ -1749,6 +1972,7 @@ public final class VehicleWeapons {
         long nextShotTick = UnitCrewAdapter.data(crew).getLong(NBT_NEXT_ARTY_SHOT);
         if (now < nextShotTick || getSodayoCooldown(sodayo) > 0) return false;
 
+        syncTurretToTrackingClients(sodayo, true);
         sodayo.shoot(null, loadedBarrel);
         setSodayoCooldown(sodayo, 20);
         sodayo.getItems().set(loadedBarrel, ItemStack.EMPTY);
@@ -1922,6 +2146,29 @@ public final class VehicleWeapons {
         if (target == null) return false;
         Entity root = target.getVehicle() != null ? target.getVehicle() : target;
         return root instanceof VehicleEntity;
+    }
+
+    public static boolean isHeavyArmorForShell(@Nullable Entity target) {
+        if (target == null) return false;
+        Entity root = target.getVehicle() != null ? target.getVehicle() : target;
+        if (root instanceof DroneEntity) return false;
+        if (root instanceof VehicleEntity v) {
+            HullClassifier.Role r = HullClassifier.roleOf(v);
+            return r != HullClassifier.Role.CAR && r != HullClassifier.Role.NON_GROUND;
+        }
+        if (root instanceof LivingEntity le) {
+            return le.getArmorValue() >= 12 || le.getMaxHealth() >= 100.0F;
+        }
+        return false;
+    }
+
+    public static boolean isLightSoftTarget(@Nullable Entity target) {
+        if (target == null || isAirEntity(target) || isHeavyArmorForShell(target)) return false;
+        if (target.getVehicle() instanceof VehicleEntity) return false;
+        if (target instanceof LivingEntity le) {
+            return le.getMaxHealth() <= 40.0F && le.getArmorValue() < 10;
+        }
+        return false;
     }
 
     public static boolean isAirEntity(@Nullable Entity target) {

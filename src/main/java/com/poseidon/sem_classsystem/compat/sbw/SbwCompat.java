@@ -257,4 +257,13 @@ public final class SbwCompat {
         SbwBridge b = bridge();
         return b != null ? b.findBlockingVehicleInFireLine(shooter, target, start, end) : null;
     }
+
+    public static void applyClientTurretSync(net.minecraft.world.level.Level level, int vehicleId,
+                                             float turretYRot, float turretXRot,
+                                             float gunYRot, float gunXRot, boolean snap) {
+        SbwBridge b = bridge();
+        if (b != null) {
+            b.applyClientTurretSync(level, vehicleId, turretYRot, turretXRot, gunYRot, gunXRot, snap);
+        }
+    }
 }
