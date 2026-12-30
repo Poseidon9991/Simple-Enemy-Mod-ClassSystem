@@ -651,4 +651,35 @@ class AirRadarAndRoleTest {
         assertFalse(dec.markers().get(0).radarLocked());
         assertEquals(0, buf.readableBytes());
     }
+
+    @Test
+    void vehicleImprovementHelpersCoverLogisticsBailoutAndConvoyCohesion() {
+        // Logistics services occupied allied hulls AND empty parked allied hulls, never hostile hulls
+        assertTrue(com.poseidon.sem_classsystem.compat.sbw.ground.LogisticsTruckGoal
+                .isServiceableByOwner(true, false, true, false));
+        assertTrue(com.poseidon.sem_classsystem.compat.sbw.ground.LogisticsTruckGoal
+                .isServiceableByOwner(false, false, false, true));
+        assertFalse(com.poseidon.sem_classsystem.compat.sbw.ground.LogisticsTruckGoal
+                .isServiceableByOwner(true, true, true, true));
+        assertFalse(com.poseidon.sem_classsystem.compat.sbw.ground.LogisticsTruckGoal
+                .isServiceableByOwner(false, false, false, false));
+
+        // Airborne helicopter bailout triggers only at critical hull (<=12%) or wreck, leaving 13-20% for forced landing
+        assertFalse(com.poseidon.sem_classsystem.compat.sbw.ground.BailOutVehicleGoal
+                .shouldAirborneHeliBailout(false, 0.18F));
+        assertTrue(com.poseidon.sem_classsystem.compat.sbw.ground.BailOutVehicleGoal
+                .shouldAirborneHeliBailout(false, 0.12F));
+        assertTrue(com.poseidon.sem_classsystem.compat.sbw.ground.BailOutVehicleGoal
+                .shouldAirborneHeliBailout(true, 0.50F));
+
+        // Convoy speed-matching slows fast cars/IFVs ahead of slower MBTs, never slowing MBTs themselves
+        assertEquals(1.0D, com.poseidon.sem_classsystem.compat.sbw.ground.DriveVehicleGoal
+                .computeConvoySpeedScale(false, 35.0D), 1.0E-6D);
+        assertEquals(1.0D, com.poseidon.sem_classsystem.compat.sbw.ground.DriveVehicleGoal
+                .computeConvoySpeedScale(true, 8.0D), 1.0E-6D);
+        assertEquals(0.65D, com.poseidon.sem_classsystem.compat.sbw.ground.DriveVehicleGoal
+                .computeConvoySpeedScale(true, 18.0D), 1.0E-6D);
+        assertEquals(0.40D, com.poseidon.sem_classsystem.compat.sbw.ground.DriveVehicleGoal
+                .computeConvoySpeedScale(true, 32.0D), 1.0E-6D);
+    }
 }

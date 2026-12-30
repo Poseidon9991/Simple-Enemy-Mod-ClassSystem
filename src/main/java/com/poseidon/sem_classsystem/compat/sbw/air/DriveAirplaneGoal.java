@@ -371,6 +371,9 @@ public class DriveAirplaneGoal extends Goal {
         }
 
         double cruiseAgl = ClassSystemConfig.sbwPlaneCruiseAgl();
+        if (!plane.onGround() && plane.level() instanceof ServerLevel slRadar) {
+            com.poseidon.sem_classsystem.compat.sbw.RadarDatalink.tickAiAirborneRadarEmitter(slRadar, plane, this.unit);
+        }
 
         // 0. Missile Defense, Flare Timing & Pugachev's Cobra Super-Maneuver (highest airborne priority)
         if (!plane.onGround()) {
@@ -403,6 +406,7 @@ public class DriveAirplaneGoal extends Goal {
                         this.decoyCooldown = 18;
                     }
                     startCobraManeuver(plane, missileThreat.missilePos());
+                    VehicleCrewCoordinator.recordAircraftDistress(plane, missileThreat.missile().getOwner());
                     closeStealthBayIfF35(plane);
                     UltimaRatioCompat.setA400mRampOpen(plane, false);
                     UnitCrewAdapter.setInCombat(this.unit, true);
@@ -411,6 +415,7 @@ public class DriveAirplaneGoal extends Goal {
                     return;
                 }
                 if (missileThreat.inFlareWindow() || missileThreat.distance() <= 165.0D) {
+                    VehicleCrewCoordinator.recordAircraftDistress(plane, missileThreat.missile().getOwner());
                     closeStealthBayIfF35(plane);
                     UltimaRatioCompat.setA400mRampOpen(plane, false);
                     UnitCrewAdapter.setInCombat(this.unit, true);
@@ -1401,6 +1406,7 @@ public class DriveAirplaneGoal extends Goal {
                 Math.max(tp.y + 30.0D, PlaneTerrainScanner.safeCruiseAltitude(plane, tp.x, tp.z, cruiseAgl + 36.0D)));
         switch (this.dogfightPhase) {
             case DEFENSIVE_BREAK -> {
+                VehicleCrewCoordinator.recordAircraftDistress(plane, aimEnt);
                 closeStealthBayIfF35(plane);
                 float breakYaw = Mth.wrapDegrees(yawTowards(hp, tp) + this.dogfightTurnSign * 98.0F);
                 boolean nearCeiling = hp.y >= maxCombatY - 22.0D;
@@ -2222,6 +2228,13 @@ public class DriveAirplaneGoal extends Goal {
         boolean preferAir = role == HullClassifier.Role.PLANE_FIGHTER || airMode == AIR_MODE_CAP;
         double baseRange = ClassSystemConfig.sbwPlaneEngageRange();
         double range = preferAir ? Math.max(baseRange, 480.0D) : Math.max(baseRange, 340.0D);
+        // Wingman mutual support: fighters scramble first to clear a bandit off a distressed squadmate's 6
+        if (airMode != AIR_MODE_CAS && preferAir && plane.level() instanceof ServerLevel slWing) {
+            Entity rescue = VehicleCrewCoordinator.findWingmanDistressTarget(slWing, plane, this.unit, Math.max(range, 480.0D));
+            if (rescue != null) {
+                return rescue;
+            }
+        }
         // Check allied ground radar datalink first for BVR air contacts (up to 640m, including drones & unmanned UCAVs)
         if (airMode != AIR_MODE_CAS && plane.level() instanceof ServerLevel sl) {
             Entity cued = com.poseidon.sem_classsystem.compat.sbw.RadarDatalink.queryForAircraft(

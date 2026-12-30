@@ -232,7 +232,17 @@ public class LogisticsTruckGoal extends Goal {
         boolean lowHp = v.getMaxHealth() > 0.0F && v.getHealth() < v.getMaxHealth() * 0.80F;
         boolean lowFuel = v.hasEnergyStorage() && v.getMaxEnergy() > 0
                 && v.getEnergy() < v.getMaxEnergy() * 0.75D;
-        return lowHp || lowFuel || VehicleWeapons.isVehicleLowAmmo(v);
+        boolean lowFlares = HullClassifier.isAirHull(v)
+                && com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures.remainingCountermeasures(v)
+                < com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures.maxCountermeasureCharges(v);
+        return lowHp || lowFuel || lowFlares || VehicleWeapons.isVehicleLowAmmo(v);
+    }
+
+    // Matches both crewed allied vehicles AND empty parked allied vehicles (after "Park Here" dismount).
+    public static boolean isServiceableByOwner(boolean hasPassengers, boolean hasHostilePassenger,
+                                                 boolean hasAlliedPassenger, boolean emptyMatchesOwner) {
+        if (hasHostilePassenger) return false;
+        return hasPassengers ? hasAlliedPassenger : emptyMatchesOwner;
     }
 
     @Nullable
@@ -247,17 +257,54 @@ public class LogisticsTruckGoal extends Goal {
                     : (HullClassifier.isGroundHull(v) || (HullClassifier.isAirHull(v) && v.onGround()));
             if (!domainMatch) continue;
             if (!needsFieldService(v)) continue;
-            boolean alliedOwned = false;
+            boolean hasPassengers = !v.getPassengers().isEmpty();
+            boolean hostile = false;
+            boolean allied = false;
             for (Entity p : v.getPassengers()) {
-                if (p instanceof Mob m) {
-                    UUID mOwner = UnitCrewAdapter.getOwnerUuid(m);
-                    if (mOwner != null && DepotSavedData.canAccess(sl, owner, mOwner)) {
-                        alliedOwned = true;
-                        break;
+                if (p instanceof net.minecraft.world.entity.player.Player pl) {
+                    if (DepotSavedData.canAccess(sl, owner, pl.getUUID())) {
+                        allied = true;
+                    } else {
+                        hostile = true;
+                    }
+                } else if (p instanceof Mob m) {
+                    if (UnitCrewAdapter.isHostileFaction(m)) {
+                        hostile = true;
+                    } else {
+                        UUID mOwner = UnitCrewAdapter.getOwnerUuid(m);
+                        if (mOwner != null) {
+                            if (DepotSavedData.canAccess(sl, owner, mOwner)) {
+                                allied = true;
+                            } else {
+                                hostile = true;
+                            }
+                        }
                     }
                 }
             }
-            if (!alliedOwned) continue;
+            boolean emptyMatchesOwner = false;
+            if (!hasPassengers) {
+                var vTag = v.getPersistentData();
+                if (vTag.hasUUID(BoardVehicleGoal.NBT_VEHICLE_OWNER_UUID)) {
+                    emptyMatchesOwner = DepotSavedData.canAccess(sl, owner,
+                            vTag.getUUID(BoardVehicleGoal.NBT_VEHICLE_OWNER_UUID));
+                } else {
+                    String last = v.getLastDriverUUID();
+                    if (last != null && !last.isEmpty()) {
+                        try {
+                            UUID lastId = UUID.fromString(last);
+                            if (DepotSavedData.canAccess(sl, owner, lastId)) {
+                                emptyMatchesOwner = true;
+                            } else if (sl.getEntity(lastId) instanceof Mob lastMob) {
+                                UUID mobOwner = UnitCrewAdapter.getOwnerUuid(lastMob);
+                                emptyMatchesOwner = mobOwner != null && DepotSavedData.canAccess(sl, owner, mobOwner);
+                            }
+                        } catch (IllegalArgumentException ignored) {
+                        }
+                    }
+                }
+            }
+            if (!isServiceableByOwner(hasPassengers, hostile, allied, emptyMatchesOwner)) continue;
             // Prioritize critical HP/ammo, then nearest distance
             double dist = truck.distanceTo(v);
             double hpFrac = v.getMaxHealth() > 0.0F ? v.getHealth() / v.getMaxHealth() : 1.0D;
@@ -319,6 +366,13 @@ public class LogisticsTruckGoal extends Goal {
 
     private static boolean transferToClient(VehicleEntity truck, VehicleEntity client) {
         boolean transferred = false;
+        // Restock IR flares & radar chaff on grounded allied aircraft
+        if (HullClassifier.isAirHull(client)
+                && com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures.remainingCountermeasures(client)
+                < com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures.maxCountermeasureCharges(client)) {
+            com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures.refillCountermeasures(client);
+            transferred = true;
+        }
         // Transfer up to 2,500 FE while keeping a 15% reserve for the truck itself
         if (truck.hasEnergyStorage() && client.hasEnergyStorage()
                 && truck.getEnergy() > truck.getMaxEnergy() * 0.15D) {

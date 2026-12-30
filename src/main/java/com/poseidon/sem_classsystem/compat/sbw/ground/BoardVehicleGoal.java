@@ -298,10 +298,16 @@ public class BoardVehicleGoal extends Goal {
         UnitCrewAdapter.data(mob).remove(NBT_PARK_FIELD);
     }
 
+    public static final String NBT_VEHICLE_OWNER_UUID = "semcs_owner_uuid";
+
     public static void rememberParkedVehicle(Mob mob, VehicleEntity vehicle) {
         CompoundTag tag = UnitCrewAdapter.data(mob);
         tag.putUUID(NBT_LAST_VEH_UUID, vehicle.getUUID());
         tag.putLong(NBT_VEH_POS, vehicle.blockPosition().asLong());
+        UUID owner = UnitCrewAdapter.getOwnerUuid(mob);
+        if (owner != null) {
+            vehicle.getPersistentData().putUUID(NBT_VEHICLE_OWNER_UUID, owner);
+        }
     }
 
     @Nullable
@@ -545,6 +551,10 @@ public class BoardVehicleGoal extends Goal {
                 vehicle.changeSeat(mob, desiredSeat);
             }
             if (vehicle.getSeatIndex(mob) == 0) {
+                UUID seatOwner = UnitCrewAdapter.getOwnerUuid(mob);
+                if (seatOwner != null) {
+                    vehicle.getPersistentData().putUUID(NBT_VEHICLE_OWNER_UUID, seatOwner);
+                }
                 boolean ownedAirOnGround = UnitCrewAdapter.isOwned(mob)
                         && HullClassifier.isAirHull(vehicle)
                         && vehicle.onGround();

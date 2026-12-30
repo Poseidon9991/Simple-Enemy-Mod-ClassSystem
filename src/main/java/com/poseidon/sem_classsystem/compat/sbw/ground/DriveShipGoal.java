@@ -63,6 +63,13 @@ public class DriveShipGoal extends Goal {
     private float lastSubHp = -1.0F;
     @Nullable
     private Vec3 evasionDest = null;
+    private long formCacheTick = Long.MIN_VALUE;
+    @Nullable private Vec3 cachedFormOffset = null;
+    @Nullable private Vec3 cachedFormDest = null;
+    private long ssbnCacheTick = Long.MIN_VALUE;
+    @Nullable private VehicleEntity cachedAlliedSsbn = null;
+    private int airScanCooldown = 0;
+    @Nullable private Entity cachedAirTarget = null;
 
     public DriveShipGoal(Mob unit) {
         this.unit = unit;
@@ -141,6 +148,13 @@ public class DriveShipGoal extends Goal {
         this.evasionTicks = 0;
         this.lastSubHp = -1.0F;
         this.evasionDest = null;
+        this.formCacheTick = Long.MIN_VALUE;
+        this.cachedFormOffset = null;
+        this.cachedFormDest = null;
+        this.ssbnCacheTick = Long.MIN_VALUE;
+        this.cachedAlliedSsbn = null;
+        this.airScanCooldown = 0;
+        this.cachedAirTarget = null;
         UnitCrewAdapter.setInCombat(this.unit, false);
     }
 
@@ -155,6 +169,10 @@ public class DriveShipGoal extends Goal {
         }
         if (this.decoyCooldown > 0) this.decoyCooldown--;
         if (this.orbitFlipCooldown > 0) this.orbitFlipCooldown--;
+        if (this.airScanCooldown > 0) this.airScanCooldown--;
+        if (vehicle.level() instanceof ServerLevel slRadar && HullClassifier.hasOwnAirRadar(vehicle)) {
+            com.poseidon.sem_classsystem.compat.sbw.RadarDatalink.tickAiSbwRadarEmitter(slRadar, vehicle, this.unit);
+        }
 
         OrderType order = (this.unit instanceof PmcUnitEntity pmc) ? pmc.getOrder() : OrderType.FREE_FIRE;
         boolean ceaseFire = order == OrderType.CEASE_FIRE;
@@ -601,8 +619,14 @@ public class DriveShipGoal extends Goal {
     private void operateDriverWeapons(VehicleEntity vehicle, Entity target) {
         if (UltimaRatioCompat.isTriomphant(vehicle)) return;
         if (!VehicleWeapons.seatHasWeapon(vehicle, 0)) return;
+        // Keep driver/helm weapons aimed & firing, and lock airborne contacts on radar map intel
         Entity aimTarget = target.getVehicle() != null ? target.getVehicle() : target;
         setDriverTurretTarget(vehicle, aimTarget.getStringUUID());
+        if (vehicle.level() instanceof ServerLevel sl
+                && com.poseidon.sem_classsystem.compat.sbw.RadarDatalink.isAirRadarContact(aimTarget)) {
+            com.poseidon.sem_classsystem.compat.sbw.RadarDatalink.recordLockedTarget(
+                    sl, UnitCrewAdapter.getOwnerUuid(this.unit), aimTarget);
+        }
         if (!VehicleWeapons.controlsVehicleWeapon(this.unit)) return;
 
         int slotRole = VehicleWeapons.selectWeaponForEntity(vehicle, 0, target, this.unit);
@@ -757,7 +781,15 @@ public class DriveShipGoal extends Goal {
         return false;
     }
 
-    private static Vec3 applyShipFormationOffset(VehicleEntity self, Vec3 dest) {
+    private Vec3 applyShipFormationOffset(VehicleEntity self, Vec3 dest) {
+        long now = self.level().getGameTime();
+        if (this.cachedFormOffset != null && this.cachedFormDest != null
+                && (now - this.formCacheTick) < 12L
+                && this.cachedFormDest.distanceToSqr(dest) <= 4.0D) {
+            return this.cachedFormOffset;
+        }
+        this.formCacheTick = now;
+        this.cachedFormDest = dest;
         // Naval escort screen: only form around an allied SSBN when dest is already near the SSBN
         // (never hijack explicit Move/Follow orders sailing away from the SSBN!).
         if (!UltimaRatioCompat.isTriomphant(self)) {
@@ -769,8 +801,9 @@ public class DriveShipGoal extends Goal {
                 double rightX = Math.cos(yawRad);
                 double rightZ = Math.sin(yawRad);
                 double side = (self.getId() & 1) == 0 ? 1.0D : -1.0D;
-                return ssbn.position().add(fwdX * 28.0D + rightX * (32.0D * side), 0.0D,
+                this.cachedFormOffset = ssbn.position().add(fwdX * 28.0D + rightX * (32.0D * side), 0.0D,
                         fwdZ * 28.0D + rightZ * (32.0D * side));
+                return this.cachedFormOffset;
             }
         }
         double spacing = UltimaRatioCompat.isTriomphant(self) ? 24.0D : 12.0D;
@@ -785,15 +818,22 @@ public class DriveShipGoal extends Goal {
                             && HullClassifier.isShipHull(other)).isEmpty();
             if (crowded) {
                 double ang = (self.getId() * 2.399963229728653D) % (Math.PI * 2.0D);
-                return dest.add(Math.cos(ang) * spacing, 0.0D, Math.sin(ang) * spacing);
+                this.cachedFormOffset = dest.add(Math.cos(ang) * spacing, 0.0D, Math.sin(ang) * spacing);
+                return this.cachedFormOffset;
             }
         }
-        if (distSq <= spacing * spacing) return dest;
+        if (distSq <= spacing * spacing) {
+            this.cachedFormOffset = dest;
+            return dest;
+        }
         boolean nearOther = !self.level().getEntitiesOfClass(VehicleEntity.class,
                 self.getBoundingBox().inflate(spacing * 1.6D, 8.0D, spacing * 1.6D),
                 other -> other != self && other.isAlive() && !other.isWreck()
                         && HullClassifier.isShipHull(other)).isEmpty();
-        if (!nearOther) return dest;
+        if (!nearOther) {
+            this.cachedFormOffset = dest;
+            return dest;
+        }
         double dist = Math.sqrt(distSq);
         double perpX = -toZ / dist;
         double perpZ = toX / dist;
@@ -805,11 +845,21 @@ public class DriveShipGoal extends Goal {
             case 3 -> spacing * 1.4D;
             default -> -spacing * 1.4D;
         };
-        return dest.add(perpX * lateral, 0.0D, perpZ * lateral);
+        this.cachedFormOffset = dest.add(perpX * lateral, 0.0D, perpZ * lateral);
+        return this.cachedFormOffset;
     }
 
     @Nullable
-    private static VehicleEntity findNearbyAlliedSsbn(VehicleEntity self) {
+    private VehicleEntity findNearbyAlliedSsbn(VehicleEntity self) {
+        long now = self.level().getGameTime();
+        if ((now - this.ssbnCacheTick) < 15L) {
+            if (this.cachedAlliedSsbn != null && this.cachedAlliedSsbn.isAlive() && !this.cachedAlliedSsbn.isWreck()) {
+                return this.cachedAlliedSsbn;
+            }
+            return null;
+        }
+        this.ssbnCacheTick = now;
+        this.cachedAlliedSsbn = null;
         Entity selfCap = self.getFirstPassenger();
         if (!(selfCap instanceof Mob selfMob)) return null;
         for (VehicleEntity other : self.level().getEntitiesOfClass(VehicleEntity.class,
@@ -817,6 +867,7 @@ public class DriveShipGoal extends Goal {
                 v -> v != self && v.isAlive() && !v.isWreck() && UltimaRatioCompat.isTriomphant(v))) {
             Entity otherCap = other.getFirstPassenger();
             if (otherCap instanceof Mob otherMob && UnitCrewAdapter.isAllied(selfMob, otherMob)) {
+                this.cachedAlliedSsbn = other;
                 return other;
             }
         }
@@ -825,10 +876,25 @@ public class DriveShipGoal extends Goal {
 
     @Nullable
     private Entity resolveTarget(VehicleEntity vehicle) {
+        Entity des = VehicleCrewCoordinator.resolveDesignatedTargetEntity(vehicle, this.unit);
+        if (des != null) return des;
+        // Warship air defense + RadarDatalink cueing so ships intercept jets, helis, and drones beyond 96m
+        if (HullClassifier.hasOwnAirRadar(vehicle) || HullClassifier.isAirDefense(vehicle)) {
+            if (this.airScanCooldown <= 0) {
+                this.airScanCooldown = 10;
+                double aaRange = Math.max(VehicleWeapons.computeAaEngageRange(vehicle),
+                        ClassSystemConfig.sbwAaRange());
+                this.cachedAirTarget = VehicleWeapons.resolveAirDefenseTarget(
+                        vehicle, this.unit, aaRange, this.cachedAirTarget);
+            }
+            if (this.cachedAirTarget != null
+                    && VehicleWeapons.isValidAirDefenseTarget(this.unit, this.cachedAirTarget)
+                    && VehicleWeapons.isAirEntity(this.cachedAirTarget)) {
+                return this.cachedAirTarget;
+            }
+        }
         double range = Math.max(96.0D, ClassSystemConfig.sbwAtEngageRange());
-        LivingEntity living = VehicleCrewCoordinator.resolvePrimaryTarget(vehicle, this.unit, range, false);
-        if (living != null) return living;
-        return VehicleCrewCoordinator.resolveDesignatedTargetEntity(vehicle, this.unit);
+        return VehicleCrewCoordinator.resolvePrimaryTarget(vehicle, this.unit, range, false);
     }
 
     private static boolean isSameDutyDimension(PmcUnitEntity pmc, VehicleEntity vehicle) {

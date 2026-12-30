@@ -86,8 +86,7 @@ public final class ArtillerySupportTracker {
 
         List<com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity> radars = new ArrayList<>();
         List<com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity> artys = new ArrayList<>();
-        for (Entity e : level.getAllEntities()) {
-            if (!(e instanceof com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity v)) continue;
+        for (var v : SbwAiHooks.snapshotOf(level).vehicles) {
             if (!v.isAlive() || v.isWreck() || v == shooterVeh) continue;
             if (UltimaRatioCompat.isRadarVehicle(v) && UltimaRatioCompat.isRadarDeployed(v)
                     && v.distanceToSqr(originVec) <= detectRangeSq) {
@@ -101,17 +100,29 @@ public final class ArtillerySupportTracker {
         java.util.Set<UUID> alertedOwners = new java.util.HashSet<>();
         for (var radar : radars) {
             Mob radarCrew = radar.getFirstPassenger() instanceof Mob m ? m : null;
-            if (radarCrew == null || UnitCrewAdapter.isAllied(radarCrew, shooterCrew)) continue;
-            UUID ownerId = UnitCrewAdapter.getOwnerUuid(radarCrew);
+            UUID ownerId;
+            if (radarCrew != null) {
+                if (UnitCrewAdapter.isAllied(radarCrew, shooterCrew)) continue;
+                ownerId = UnitCrewAdapter.getOwnerUuid(radarCrew);
+            } else {
+                ownerId = UltimaRatioCompat.getRadarActivatorUuid(radar);
+                if (ownerId == null) continue;
+                net.minecraft.world.entity.player.Player ownerPlayer = level.getPlayerByUUID(ownerId);
+                if (SbwAllyCompat.shouldUrAutoAaIgnore(radar, ownerPlayer, shooterCrew)) continue;
+            }
             if (ownerId == null || !alertedOwners.add(ownerId)) continue;
 
-            // Find nearest idle friendly artillery battery owned by this player that can reach origin
+            // Find nearest idle friendly/teammate artillery battery accessible to this radar owner
             com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity bestBattery = null;
             Mob bestBatteryCrew = null;
             double bestDistSq = Double.MAX_VALUE;
             for (var bat : artys) {
                 Mob bCrew = bat.getFirstPassenger() instanceof Mob m ? m : null;
-                if (bCrew == null || !ownerId.equals(UnitCrewAdapter.getOwnerUuid(bCrew))) continue;
+                if (bCrew == null) continue;
+                UUID bOwner = UnitCrewAdapter.getOwnerUuid(bCrew);
+                if (bOwner == null || !com.poseidon.sem_classsystem.world.DepotSavedData.canAccess(level, ownerId, bOwner)) {
+                    continue;
+                }
                 if (bCrew instanceof net.nekoyuni.SimpleEnemyMod.entity.unit.PmcUnitEntity pmc) {
                     var ord = pmc.getOrder();
                     if (ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.CEASE_FIRE

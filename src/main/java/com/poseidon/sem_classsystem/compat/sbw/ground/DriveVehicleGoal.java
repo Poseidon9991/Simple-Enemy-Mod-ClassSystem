@@ -80,6 +80,18 @@ public class DriveVehicleGoal extends Goal {
     @Nullable
     private Vec3 lastMoveOrderDest = null;
     private boolean moveOrderArrived = false;
+    private long convoyCacheTick = Long.MIN_VALUE;
+    @Nullable private Vec3 cachedConvoyOffset = null;
+    @Nullable private Vec3 cachedConvoyDest = null;
+    private double cachedConvoySpeedScale = 1.0D;
+
+    // Pure convoy speed-matching helper (unit-testable): when a faster ground vehicle pulls ahead
+    // of a slower allied armored vehicle in the same move group, throttle down to keep cohesion.
+    public static double computeConvoySpeedScale(boolean isFastRole, double leadAheadBlocks) {
+        if (!isFastRole || leadAheadBlocks <= 10.0D) return 1.0D;
+        if (leadAheadBlocks >= 28.0D) return 0.40D;
+        return 0.65D;
+    }
 
     public static boolean shouldDriveToMoveDest(double distSq, double arriveRadius,
                                                 double resumeRadius, boolean alreadyArrived) {
@@ -172,6 +184,10 @@ public class DriveVehicleGoal extends Goal {
         this.m270CabPivotActive = false;
         this.lastMoveOrderDest = null;
         this.moveOrderArrived = false;
+        this.convoyCacheTick = Long.MIN_VALUE;
+        this.cachedConvoyOffset = null;
+        this.cachedConvoyDest = null;
+        this.cachedConvoySpeedScale = 1.0D;
         this.dismountedForFight = false;
         this.dismountedAssaulters.clear();
         resetDepotProgress();
@@ -201,6 +217,10 @@ public class DriveVehicleGoal extends Goal {
         this.m270CabPivotActive = false;
         this.lastMoveOrderDest = null;
         this.moveOrderArrived = false;
+        this.convoyCacheTick = Long.MIN_VALUE;
+        this.cachedConvoyOffset = null;
+        this.cachedConvoyDest = null;
+        this.cachedConvoySpeedScale = 1.0D;
         this.dismountedForFight = false;
         this.dismountedAssaulters.clear();
         resetDepotProgress();
@@ -1223,7 +1243,7 @@ public class DriveVehicleGoal extends Goal {
                     this.moveOrderArrived = false;
                     VehicleCrewCoordinator.setVehicleStatus(vehicle, "CONVOY");
                     if (prepareVlsMove(vehicle)) {
-                        this.navigator.driveToward(vehicle, this.unit, spaced);
+                        this.navigator.driveToward(vehicle, this.unit, spaced, this.cachedConvoySpeedScale);
                     }
                     return;
                 }
@@ -1243,7 +1263,8 @@ public class DriveVehicleGoal extends Goal {
                 if (vehicle.distanceToSqr(owner) > standoff * standoff) {
                     VehicleCrewCoordinator.setVehicleStatus(vehicle, "CONVOY");
                     if (prepareVlsMove(vehicle)) {
-                        this.navigator.driveToward(vehicle, this.unit, applyConvoyOffset(vehicle, owner.position()));
+                        Vec3 spaced = applyConvoyOffset(vehicle, owner.position());
+                        this.navigator.driveToward(vehicle, this.unit, spaced, this.cachedConvoySpeedScale);
                     }
                     return;
                 }
@@ -1253,7 +1274,17 @@ public class DriveVehicleGoal extends Goal {
         GroundVehicleNavigator.stop(vehicle);
     }
 
-    private static Vec3 applyConvoyOffset(VehicleEntity self, Vec3 dest) {
+    private Vec3 applyConvoyOffset(VehicleEntity self, Vec3 dest) {
+        long now = self.level().getGameTime();
+        if (this.cachedConvoyOffset != null && this.cachedConvoyDest != null
+                && (now - this.convoyCacheTick) < 12L
+                && this.cachedConvoyDest.distanceToSqr(dest) <= 4.0D) {
+            return this.cachedConvoyOffset;
+        }
+        this.convoyCacheTick = now;
+        this.cachedConvoyDest = dest;
+        this.cachedConvoySpeedScale = 1.0D;
+
         double toX = dest.x - self.getX();
         double toZ = dest.z - self.getZ();
         double distSq = toX * toX + toZ * toZ;
@@ -1267,21 +1298,48 @@ public class DriveVehicleGoal extends Goal {
                             && HullClassifier.isDrivableGroundHull(other)).isEmpty();
             if (crowded) {
                 double ang = (self.getId() * 2.399963229728653D) % (Math.PI * 2.0D);
-                return dest.add(Math.cos(ang) * 9.0D, 0.0D, Math.sin(ang) * 9.0D);
+                this.cachedConvoyOffset = dest.add(Math.cos(ang) * 9.0D, 0.0D, Math.sin(ang) * 9.0D);
+                return this.cachedConvoyOffset;
             }
         }
 
-        // In transit: smooth column/echelon lateral offset (+-7..11m) when another ground vehicle is within 16m
-        if (distSq <= 10.0D * 10.0D) return dest;
-        boolean nearOther = !self.level().getEntitiesOfClass(VehicleEntity.class,
-                self.getBoundingBox().inflate(16.0D, 6.0D, 16.0D),
-                other -> other != self && other.isAlive() && !other.isWreck()
-                        && HullClassifier.isDrivableGroundHull(other)).isEmpty();
-        if (!nearOther) return dest;
-
+        // In transit: smooth column/echelon offset + convoy speed-matching to slower allied armor behind us
+        if (distSq <= 10.0D * 10.0D) {
+            this.cachedConvoyOffset = dest;
+            return dest;
+        }
         double dist = Math.sqrt(distSq);
         double dirX = toX / dist;
         double dirZ = toZ / dist;
+        HullClassifier.Role myRole = HullClassifier.roleOf(self);
+        boolean isFastRole = myRole == HullClassifier.Role.CAR || myRole == HullClassifier.Role.IFV_APC;
+
+        double scanRadius = isFastRole ? 42.0D : 16.0D;
+        boolean nearOther = false;
+        double maxLeadBehind = 0.0D;
+        for (VehicleEntity other : self.level().getEntitiesOfClass(VehicleEntity.class,
+                self.getBoundingBox().inflate(scanRadius, 8.0D, scanRadius),
+                v -> v != self && v.isAlive() && !v.isWreck()
+                        && HullClassifier.isDrivableGroundHull(v))) {
+            double odSq = self.distanceToSqr(other);
+            if (odSq <= 16.0D * 16.0D) {
+                nearOther = true;
+            }
+            if (isFastRole && HullClassifier.roleOf(other) == HullClassifier.Role.TANK
+                    && other.getFirstPassenger() instanceof Mob otherDrv
+                    && UnitCrewAdapter.isAllied(this.unit, otherDrv)) {
+                double behind = (self.getX() - other.getX()) * dirX + (self.getZ() - other.getZ()) * dirZ;
+                if (behind > maxLeadBehind) {
+                    maxLeadBehind = behind;
+                }
+            }
+        }
+        this.cachedConvoySpeedScale = computeConvoySpeedScale(isFastRole, maxLeadBehind);
+        if (!nearOther) {
+            this.cachedConvoyOffset = dest;
+            return dest;
+        }
+
         double perpX = -dirZ;
         double perpZ = dirX;
         int slot = Math.floorMod(self.getId(), 5);
@@ -1297,6 +1355,7 @@ public class DriveVehicleGoal extends Goal {
             case 1, 2 -> 4.0D;
             default -> 8.0D;
         };
-        return dest.add(perpX * lateral - dirX * back, 0.0D, perpZ * lateral - dirZ * back);
+        this.cachedConvoyOffset = dest.add(perpX * lateral - dirX * back, 0.0D, perpZ * lateral - dirZ * back);
+        return this.cachedConvoyOffset;
     }
 }

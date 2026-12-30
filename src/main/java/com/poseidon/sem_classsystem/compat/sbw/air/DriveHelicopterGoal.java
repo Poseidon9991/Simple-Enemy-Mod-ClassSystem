@@ -103,6 +103,8 @@ public class DriveHelicopterGoal extends Goal {
     private Vec3 rappelSpot = null;
     private int rappelSettleTicks = 0;
     private int rappelTotalTicks = 0;
+    private int hotLzAbortTicks = 0;
+    @Nullable private Vec3 hotLzBreakDest = null;
     private int landPostDismountTicks = 0;
     private boolean unloadAfterLand = false;
 
@@ -338,6 +340,8 @@ public class DriveHelicopterGoal extends Goal {
             VehicleCrewCoordinator.setVehicleStatus(heli, "");
         }
         this.activeVehicle = null;
+        this.hotLzAbortTicks = 0;
+        this.hotLzBreakDest = null;
         resetDepotProgress();
         UnitCrewAdapter.setInCombat(this.unit, false);
     }
@@ -368,6 +372,8 @@ public class DriveHelicopterGoal extends Goal {
             this.cachedLandingRaw = null;
             this.cachedLandingPad = null;
             this.landingScanCooldown = 0;
+            this.hotLzAbortTicks = 0;
+            this.hotLzBreakDest = null;
         }
         double cruiseAgl = ClassSystemConfig.sbwHeliCruiseAgl();
 
@@ -404,7 +410,7 @@ public class DriveHelicopterGoal extends Goal {
             this.evadeDest = null;
         }
 
-        // Emergency forced landing when airborne below bailout HP (crew stays aboard until deck contact)
+        // Emergency forced landing when airborne below bailout HP (auto-dismount crew once on deck!)
         BlockPos depotPos = BoardVehicleGoal.getParkDepot(this.unit);
         if (!heli.onGround()
                 && hpFrac <= (float) ClassSystemConfig.sbwVehicleBailoutHpFrac()
@@ -413,6 +419,7 @@ public class DriveHelicopterGoal extends Goal {
             Vec3 emergencySpot = findCachedLandingSpot(heli, heli.blockPosition(), 24);
             BlockPos emPos = emergencySpot != null ? BlockPos.containing(emergencySpot) : heli.blockPosition();
             tag.putLong(NBT_HELI_LAND_POS, emPos.asLong());
+            tag.putBoolean(NBT_HELI_LAND_DISMOUNT, true);
             tag.remove(NBT_HELI_TAKEOFF);
             tag.putBoolean(NBT_HELI_PARKED, false);
         }
@@ -1498,6 +1505,50 @@ public class DriveHelicopterGoal extends Goal {
             submit(heli, HeliFlightController.FlightMode.PARKED, touchTarget,
                     heli.getYRot(), false, 0.0F, 0.0D, 0.0F);
             return;
+        }
+
+        // Hot-LZ abort: if a transport helicopter carrying troops takes hostile fire while descending
+        // into an LZ, pop flares+chaff and either fast-rope immediately (low over dry ground) or break out laterally.
+        if (this.hotLzAbortTicks > 0 && this.hotLzBreakDest != null) {
+            this.hotLzAbortTicks--;
+            VehicleCrewCoordinator.setVehicleStatus(heli, "EVADING");
+            submit(heli, HeliFlightController.FlightMode.FLYING, this.hotLzBreakDest,
+                    yawTowards(heli.position(), this.hotLzBreakDest), false, 0.0F, 1.02D, 30.0F);
+            if (this.hotLzAbortTicks == 0) {
+                this.hotLzBreakDest = null;
+            }
+            return;
+        }
+        if (unloadCargo && !heli.onGround()
+                && HeliTransportSupport.hasDeployableCargo(heli, this.unit)
+                && VehicleCrewCoordinator.wasDamagedRecently(heli, 35L)) {
+            double curAgl = PlaneTerrainScanner.aglAt(heli);
+            if (curAgl >= 5.0D && curAgl <= 26.0D) {
+                if (this.decoyCooldown <= 0 && AircraftCountermeasures.deployFlareAndChaff(heli, this.unit, false)) {
+                    this.decoyCooldown = 22;
+                }
+                if (curAgl <= 16.5D && !HeliTerrainScanner.isWaterOrHazard(heli.level(), heli.getBlockX(), heli.getBlockZ())) {
+                    this.transportRappelActive = true;
+                    int surf = HeliTerrainScanner.surfaceAtLoaded(heli.level(), heli.getBlockX(), heli.getBlockZ());
+                    double rapY = (surf == Integer.MIN_VALUE ? heli.getY() : surf) + 10.5D;
+                    this.rappelSpot = new Vec3(heli.getX(), rapY, heli.getZ());
+                    this.rappelSettleTicks = 0;
+                    this.rappelTotalTicks = 0;
+                    VehicleCrewCoordinator.setVehicleStatus(heli, "RAPPEL");
+                    return;
+                }
+                double yawRad = Math.toRadians(heli.getYRot() + ((heli.getId() & 1) == 0 ? 110.0D : -110.0D));
+                double breakX = heli.getX() - Math.sin(yawRad) * 48.0D;
+                double breakZ = heli.getZ() + Math.cos(yawRad) * 48.0D;
+                double breakY = HeliTerrainScanner.safeCruiseAltitude(heli, breakX, breakZ, Math.max(24.0D, cruiseAgl * 0.85D));
+                this.hotLzBreakDest = new Vec3(breakX, breakY, breakZ);
+                this.hotLzAbortTicks = 55;
+                VehicleCrewCoordinator.setVehicleStatus(heli, "EVADING");
+                notifyOwner(heli, "[Transport] Hot LZ! Popping flares & breaking off!", net.minecraft.ChatFormatting.GOLD);
+                submit(heli, HeliFlightController.FlightMode.FLYING, this.hotLzBreakDest,
+                        yawTowards(heli.position(), this.hotLzBreakDest), false, 0.0F, 1.02D, 30.0F);
+                return;
+            }
         }
 
         VehicleCrewCoordinator.setVehicleStatus(heli, "LANDING");

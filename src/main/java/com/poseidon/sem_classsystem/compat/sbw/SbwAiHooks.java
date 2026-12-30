@@ -994,6 +994,14 @@ public final class SbwAiHooks {
                         lastLabel = veh.getDisplayName().getString();
                         affected++;
                     } else if (action == PacketSbwOrder.Action.PRESET_ESCORT) {
+                        if ((plane || heli) && (veh.onGround()
+                                || (plane ? DriveAirplaneGoal.isPlaneParked(driver) : DriveHelicopterGoal.isHeliParked(driver)))
+                                && !VehicleWeapons.hasFuelForFlight(veh, driver)) {
+                            sender.displayClientMessage(Component.literal(
+                                    "Cannot launch " + veh.getDisplayName().getString()
+                                            + ": 0% fuel/energy — recharge first!").withStyle(ChatFormatting.RED), true);
+                            continue;
+                        }
                         clearCrewDutyAndMission(level, veh, driver, sender);
                         BoardVehicleGoal.clearParkDepot(driver);
                         BoardVehicleGoal.clearParkFieldSpot(driver);
@@ -1022,6 +1030,14 @@ public final class SbwAiHooks {
                         lastLabel = veh.getDisplayName().getString();
                         affected++;
                     } else if (action == PacketSbwOrder.Action.PRESET_PATROL) {
+                        if ((plane || heli) && (veh.onGround()
+                                || (plane ? DriveAirplaneGoal.isPlaneParked(driver) : DriveHelicopterGoal.isHeliParked(driver)))
+                                && !VehicleWeapons.hasFuelForFlight(veh, driver)) {
+                            sender.displayClientMessage(Component.literal(
+                                    "Cannot launch " + veh.getDisplayName().getString()
+                                            + ": 0% fuel/energy — recharge first!").withStyle(ChatFormatting.RED), true);
+                            continue;
+                        }
                         clearCrewDutyAndMission(level, veh, driver, sender);
                         BoardVehicleGoal.clearParkDepot(driver);
                         BoardVehicleGoal.clearParkFieldSpot(driver);

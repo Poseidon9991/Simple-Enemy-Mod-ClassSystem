@@ -255,6 +255,39 @@ public final class RadarDatalink {
         publish(level, vehicle, crew, range, airContacts, explicitId);
     }
 
+    // Airborne Link-16 / AWACS radar sharing: airborne fighters and radar-equipped planes
+    // publish directly sensed airborne hostile tracks (280-420m) into RadarDatalink so allied
+    // AA batteries, wingmen, and Xaero Map receive high-altitude airborne coverage.
+    public static void tickAiAirborneRadarEmitter(ServerLevel level, VehicleEntity aircraft, Mob pilot) {
+        if (aircraft.onGround() || aircraft.tickCount % 20 != 0) return;
+        if (!HullClassifier.isAirplaneHull(aircraft)) return;
+        HullClassifier.Role role = HullClassifier.roleOf(aircraft);
+        boolean hasRadar = HullClassifier.hasOwnAirRadar(aircraft);
+        if (role != HullClassifier.Role.PLANE_FIGHTER && !hasRadar) return;
+        double baseRange = hasRadar ? resolveSbwVehicleRadarRange(aircraft) : 280.0D;
+        double range = Math.max(280.0D, Math.min(480.0D, baseRange));
+        net.minecraft.world.phys.AABB box = aircraft.getBoundingBox().inflate(range, 240.0D, range);
+        List<Entity> airContacts = level.getEntities((Entity) null, box,
+                e -> e != aircraft && isAirRadarContact(e) && VehicleWeapons.isValidAirDefenseTarget(pilot, e));
+        if (airContacts.isEmpty()) {
+            withdraw(level, aircraft.getId());
+            return;
+        }
+        if (airContacts.size() > 1) {
+            airContacts.sort(java.util.Comparator.comparingDouble(aircraft::distanceToSqr));
+        }
+        Entity explicitLock = VehicleCrewCoordinator.resolveDesignatedTargetEntity(aircraft, pilot);
+        int explicitId = -1;
+        if (explicitLock != null && isAirRadarContact(explicitLock)
+                && aircraft.distanceToSqr(explicitLock) <= range * range) {
+            airContacts = new ArrayList<>(airContacts);
+            airContacts.remove(explicitLock);
+            airContacts.add(0, explicitLock);
+            explicitId = explicitLock.getId();
+        }
+        publish(level, aircraft, pilot, range, airContacts, explicitId);
+    }
+
     private static volatile boolean vehicleRadarGetterInit = false;
     @Nullable private static Method mComputedGetRadar;
 

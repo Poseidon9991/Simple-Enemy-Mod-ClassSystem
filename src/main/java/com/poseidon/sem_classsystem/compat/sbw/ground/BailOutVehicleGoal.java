@@ -22,24 +22,37 @@ public class BailOutVehicleGoal extends Goal {
         this.setFlags(EnumSet.noneOf(Flag.class));
     }
 
+    // Pure helper distinguishing forced-landing HP (<=20%) from imminent mid-air explosion bailout (<=12%).
+    public static boolean shouldAirborneHeliBailout(boolean isWreck, float hpFrac) {
+        return isWreck || hpFrac <= 0.12F;
+    }
+
     @Override
     public boolean canUse() {
         if (this.unit.level().isClientSide()) return false;
         if (!(this.unit.getVehicle() instanceof VehicleEntity vehicle)) return false;
         if (vehicle.isWreck()) return true;
         if (HullClassifier.isHelicopterHull(vehicle) && !vehicle.onGround()) {
-            return false;
+            float hpFrac = vehicle.getMaxHealth() > 0.0F ? vehicle.getHealth() / vehicle.getMaxHealth() : 1.0F;
+            return shouldAirborneHeliBailout(false, hpFrac);
         }
         return VehicleWeapons.isCriticalHull(vehicle);
     }
 
     @Override
     public void start() {
-        if (this.unit.getVehicle() instanceof VehicleEntity vehicle
-                && HullClassifier.isAirplaneHull(vehicle) && !vehicle.onGround()) {
-            int seat = Math.max(0, vehicle.getSeatIndex(this.unit));
-            AirDropSupport.ejectWithParachute(this.unit, vehicle, seat);
-            return;
+        if (this.unit.getVehicle() instanceof VehicleEntity vehicle && !vehicle.onGround()) {
+            if (HullClassifier.isAirplaneHull(vehicle)) {
+                int seat = Math.max(0, vehicle.getSeatIndex(this.unit));
+                AirDropSupport.ejectWithParachute(this.unit, vehicle, seat);
+                return;
+            }
+            if (HullClassifier.isHelicopterHull(vehicle)
+                    && com.poseidon.sem_classsystem.compat.sbw.air.PlaneTerrainScanner.aglAt(vehicle) >= 12.0D) {
+                int seat = Math.max(0, vehicle.getSeatIndex(this.unit));
+                AirDropSupport.ejectWithParachute(this.unit, vehicle, seat);
+                return;
+            }
         }
         this.unit.stopRiding();
         BoardVehicleGoal.clearVehicle(this.unit);

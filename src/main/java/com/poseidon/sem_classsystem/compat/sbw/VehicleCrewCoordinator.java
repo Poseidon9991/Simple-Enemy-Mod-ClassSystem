@@ -44,6 +44,8 @@ public final class VehicleCrewCoordinator {
         long lockWarnUntilTick = Long.MIN_VALUE;
         @Nullable Vec3 lockSourcePos;
         long lastDamageTick = Long.MIN_VALUE;
+        long distressUntilTick = Long.MIN_VALUE;
+        @Nullable UUID distressThreatUuid;
         String statusTag = "";
     }
 
@@ -129,6 +131,52 @@ public final class VehicleCrewCoordinator {
             CrewBoard b = BOARDS.get(vehicle);
             return b != null && (vehicle.level().getGameTime() - b.lastDamageTick) <= windowTicks;
         }
+    }
+
+    public static void recordAircraftDistress(VehicleEntity aircraft, @Nullable Entity threat) {
+        if (aircraft.level().isClientSide()) return;
+        CrewBoard b = boardFor(aircraft);
+        b.distressUntilTick = aircraft.level().getGameTime() + 60L;
+        if (threat != null && threat.isAlive()) {
+            Entity root = threat.getVehicle() != null ? threat.getVehicle() : threat;
+            b.distressThreatUuid = root.getUUID();
+        }
+    }
+
+    // Fighter wingman mutual support: locates the bandit attacking a distressed allied aircraft
+    // within maxRange (480m) so idle/CAP fighters scramble immediately to clear their wingman's six.
+    @Nullable
+    public static Entity findWingmanDistressTarget(ServerLevel level, VehicleEntity responder,
+                                                   Mob pilot, double maxRange) {
+        double maxRangeSq = maxRange * maxRange;
+        long now = level.getGameTime();
+        Entity best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (VehicleEntity ally : SbwAiHooks.snapshotOf(level).vehicles) {
+            if (ally == responder || !ally.isAlive() || ally.isWreck() || ally.onGround()) continue;
+            if (!HullClassifier.isAirHull(ally)) continue;
+            Mob allyPilot = ally.getFirstPassenger() instanceof Mob m ? m : null;
+            if (allyPilot == null || !UnitCrewAdapter.isAllied(pilot, allyPilot)) continue;
+            UUID threatId;
+            long distressUntil;
+            synchronized (BOARDS) {
+                CrewBoard b = BOARDS.get(ally);
+                if (b == null) continue;
+                threatId = b.distressThreatUuid != null ? b.distressThreatUuid : b.attackerUuid;
+                distressUntil = b.distressUntilTick;
+            }
+            if (now > distressUntil || threatId == null) continue;
+            Entity threat = level.getEntity(threatId);
+            if (threat == null || !threat.isAlive()) continue;
+            double dSq = responder.distanceToSqr(threat);
+            if (dSq > maxRangeSq) continue;
+            if (!VehicleWeapons.isValidAirDefenseTarget(pilot, threat)) continue;
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                best = threat;
+            }
+        }
+        return best;
     }
 
     public static void setVehicleStatus(VehicleEntity vehicle, String status) {

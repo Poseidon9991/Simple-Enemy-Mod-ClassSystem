@@ -142,16 +142,21 @@ public final class GroundVehicleNavigator {
     }
 
     public boolean driveToward(VehicleEntity vehicle, Mob driver, Vec3 goalPos) {
-        return driveTowardInternal(vehicle, driver, goalPos, false);
+        return driveTowardInternal(vehicle, driver, goalPos, false, 1.0D);
+    }
+
+    public boolean driveToward(VehicleEntity vehicle, Mob driver, Vec3 goalPos, double speedScale) {
+        return driveTowardInternal(vehicle, driver, goalPos, false, speedScale);
     }
 
     // Dedicated parking approach: drives straight onto the Depot/park spot cleanly without
     // snapping the goal off the pad or sidestepping laterally around neighboring parked vehicles.
     public boolean driveToPark(VehicleEntity vehicle, Mob driver, Vec3 parkSpot) {
-        return driveTowardInternal(vehicle, driver, parkSpot, true);
+        return driveTowardInternal(vehicle, driver, parkSpot, true, 1.0D);
     }
 
-    private boolean driveTowardInternal(VehicleEntity vehicle, Mob driver, Vec3 goalPos, boolean parkingApproach) {
+    private boolean driveTowardInternal(VehicleEntity vehicle, Mob driver, Vec3 goalPos,
+                                        boolean parkingApproach, double speedScale) {
         if (com.poseidon.sem_classsystem.compat.sbw.UltimaRatioCompat.isCaesarDrivingBlocked(vehicle)) {
             com.poseidon.sem_classsystem.compat.sbw.UltimaRatioCompat.requestCaesarPackUp(vehicle);
             stop(vehicle);
@@ -422,7 +427,7 @@ public final class GroundVehicleNavigator {
         boolean easeApproach = !parkingApproach
                 && (gdx * gdx + gdz * gdz) <= 16.0D * 16.0D
                 && Math.abs(vehicle.getPower()) > 0.35F;
-        steerToPoint(vehicle, steerTarget, easeApproach);
+        steerToPoint(vehicle, steerTarget, easeApproach, speedScale);
         return true;
     }
 
@@ -739,7 +744,7 @@ public final class GroundVehicleNavigator {
         return false;
     }
 
-    private void steerToPoint(VehicleEntity vehicle, Vec3 target, boolean easeApproach) {
+    private void steerToPoint(VehicleEntity vehicle, Vec3 target, boolean easeApproach, double speedScale) {
         this.facingPivotActive = false;
         vehicle.setUpInputDown(false);
         double err = bearingErrorRad(vehicle, target);
@@ -779,6 +784,11 @@ public final class GroundVehicleNavigator {
             vehicle.setBackInputDown(false);
         } else if (easeApproach) {
             vehicle.setForwardInputDown((vehicle.tickCount % 2) == 0);
+            vehicle.setBackInputDown(false);
+        } else if (speedScale < 0.85D) {
+            // Convoy speed-matching: pulse throttle so faster cars/IFVs stay aligned with slower MBTs
+            int period = speedScale <= 0.45D ? 3 : 2;
+            vehicle.setForwardInputDown((vehicle.tickCount % period) == 0);
             vehicle.setBackInputDown(false);
         } else {
             vehicle.setForwardInputDown(true);

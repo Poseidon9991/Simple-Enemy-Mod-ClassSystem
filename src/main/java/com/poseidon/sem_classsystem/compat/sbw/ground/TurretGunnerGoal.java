@@ -112,10 +112,13 @@ public class TurretGunnerGoal extends Goal {
         this.activeVehicle = vehicle;
         this.activeSeat = seat;
 
-        // Driver takeover: only step up to seat 0 if seat 0 is empty AND either this is an
-        // aircraft, seat 0 also has weapons, or we are NOT occupying the dedicated cannon seat.
+        // Driver takeover: step up to seat 0 if seat 0 is empty AND either this is an aircraft,
+        // seat 0 also has weapons, we are NOT occupying the dedicated cannon seat, OR a move/park
+        // order requires relocating the vehicle (otherwise a surviving gunner stays frozen forever).
         boolean seat0Empty = !VehicleWeapons.isSeatOccupied(vehicle, 0);
+        boolean needsDriverToRelocate = hasRelocationOrder(this.unit);
         boolean shouldStayOnCannon = !HullClassifier.isAirHull(vehicle)
+                && !needsDriverToRelocate
                 && VehicleWeapons.isCannonSeat(vehicle, seat)
                 && !VehicleWeapons.seatHasWeapon(vehicle, 0);
         if (seat0Empty && !shouldStayOnCannon) {
@@ -258,6 +261,26 @@ public class TurretGunnerGoal extends Goal {
         this.cachedAirTarget = VehicleWeapons.resolveAirDefenseTarget(
                 vehicle, this.unit, VehicleWeapons.computeAaEngageRange(vehicle), this.cachedAirTarget);
         return this.cachedAirTarget;
+    }
+
+    // Pure helper checking if a surviving gunner must take seat 0 to fulfill a relocation/park order.
+    public static boolean hasRelocationOrder(Mob mob) {
+        if (BoardVehicleGoal.getParkDepot(mob) != null
+                || BoardVehicleGoal.getParkFieldSpot(mob) != null
+                || BoardVehicleGoal.getDepotQueuePos(mob) != null) {
+            return true;
+        }
+        if (mob instanceof PmcUnitEntity pmc) {
+            OrderType ord = pmc.getOrder();
+            if (ord == OrderType.MOVE_TO_POSITION
+                    || ord == OrderType.FOLLOW_COMMANDER
+                    || ord == OrderType.FORM_WEDGE
+                    || ord == OrderType.FORM_COLUMN) {
+                return true;
+            }
+            return com.poseidon.sem_classsystem.entity.ai.UnitChunkDutyGoal.dutyOf(pmc) != 0;
+        }
+        return false;
     }
 
     private boolean isDriverOnNeedsBreak(VehicleEntity vehicle) {
