@@ -1,8 +1,6 @@
 package com.poseidon.sem_classsystem.compat.sbw;
 
 import com.atsuishio.superbwarfare.item.container.ContainerBlockItem;
-import com.atsuishio.superbwarfare.item.misc.MortarDeployerItem;
-import com.atsuishio.superbwarfare.item.misc.TowDeployerItem;
 import net.minecraft.ChatFormatting;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
@@ -86,12 +84,6 @@ public final class SbwVehicleTooltipHandler {
     }
 
     private static Optional<EntityType<?>> resolveDirectDeployerType(Item item) {
-        if (item instanceof MortarDeployerItem) {
-            return lookupEntity("superbwarfare", "mortar");
-        }
-        if (item instanceof TowDeployerItem) {
-            return lookupEntity("superbwarfare", "tow");
-        }
         ResourceLocation key = ForgeRegistries.ITEMS.getKey(item);
         if (key == null) return Optional.empty();
         String ns = key.getNamespace().toLowerCase(Locale.ROOT);
@@ -100,6 +92,12 @@ public final class SbwVehicleTooltipHandler {
             return Optional.empty();
         }
         String path = key.getPath().toLowerCase(Locale.ROOT);
+        if ("superbwarfare".equals(ns) && ("mortar_deployer".equals(path) || "mortar".equals(path))) {
+            return lookupEntity("superbwarfare", "mortar");
+        }
+        if ("superbwarfare".equals(ns) && ("tow_deployer".equals(path) || "tow".equals(path))) {
+            return lookupEntity("superbwarfare", "tow");
+        }
         if (path.endsWith("_deployer")) {
             String base = path.substring(0, path.length() - "_deployer".length());
             Optional<EntityType<?>> exact = lookupEntity(ns, base);
