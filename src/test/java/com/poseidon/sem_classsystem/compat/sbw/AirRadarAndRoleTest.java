@@ -367,5 +367,26 @@ class AirRadarAndRoleTest {
                 .doorGunnerOrbitDirection(0, 2));
         assertEquals(-1.0D, com.poseidon.sem_classsystem.compat.sbw.air.DriveHelicopterGoal
                 .doorGunnerOrbitDirection(0, 3));
+
+        // Heli South of target (0,0,10) -> target at (0,0,0), toTarget = (0,0,-1) North
+        net.minecraft.world.phys.Vec3 hp = new net.minecraft.world.phys.Vec3(0.0D, 20.0D, 10.0D);
+        net.minecraft.world.phys.Vec3 tp = new net.minecraft.world.phys.Vec3(0.0D, 0.0D, 0.0D);
+        // Left door gunner (+1): LEFT vector = (cos(yaw), 0, sin(yaw)) must point North (0, 0, -1)
+        float leftYaw = com.poseidon.sem_classsystem.compat.sbw.air.DriveHelicopterGoal.sideGunnerYaw(hp, tp, 1);
+        double leftDotNorth = -Math.sin(Math.toRadians(leftYaw));
+        assertTrue(leftDotNorth > 0.9D, "Left door gunner yaw " + leftYaw + " must present left beam toward target");
+        // Right door gunner (-1): RIGHT vector = (-cos(yaw), 0, -sin(yaw)) must point North (0, 0, -1)
+        float rightYaw = com.poseidon.sem_classsystem.compat.sbw.air.DriveHelicopterGoal.sideGunnerYaw(hp, tp, -1);
+        double rightDotNorth = Math.sin(Math.toRadians(rightYaw));
+        assertTrue(rightDotNorth > 0.9D, "Right door gunner yaw " + rightYaw + " must present right beam toward target");
+    }
+
+    @Test
+    void groundWhiskerRotationTurnsRightAndLeftCorrectlyInMcXZ() {
+        // Facing South (fx=0, fz=+1): RIGHT is West (-X), LEFT is East (+X)
+        double[] right = com.poseidon.sem_classsystem.compat.sbw.ground.GroundVehicleNavigator.rotate2D(0.0D, 1.0D, 28.0D);
+        double[] left = com.poseidon.sem_classsystem.compat.sbw.ground.GroundVehicleNavigator.rotate2D(0.0D, 1.0D, -28.0D);
+        assertTrue(right[0] < -0.4D && right[1] > 0.8D, "Positive rotation from South must point South-West (right)");
+        assertTrue(left[0] > 0.4D && left[1] > 0.8D, "Negative rotation from South must point South-East (left)");
     }
 }

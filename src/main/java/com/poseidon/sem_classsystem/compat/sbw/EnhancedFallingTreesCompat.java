@@ -114,6 +114,9 @@ public final class EnhancedFallingTreesCompat {
         try {
             boolean registered = TREE_TYPE_CACHE.computeIfAbsent(state, EnhancedFallingTreesCompat::lookupTreeTypePresent);
             if (!registered) return false;
+            if (!isNaturalTreeLog(level, pos, state)) {
+                return false;
+            }
             if (ClassSystemConfig.sbwVehicleTreeExemptGiantTrunks() && isGiantTrunk(level, pos, state)) {
                 return false;
             }
@@ -122,6 +125,71 @@ public final class EnhancedFallingTreesCompat {
             warnOnce("isFellable failed", t);
             return false;
         }
+    }
+
+    // Distinguishes real forest tree trunks from village houses / player-built log walls & pillars.
+    // Rejects any log touching man-made structure blocks or lacking a leaf canopy overhead.
+    private static boolean isNaturalTreeLog(BlockGetter level, BlockPos pos, BlockState logState) {
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        // 1. Reject logs attached to man-made structure blocks (village houses, cabins, fences, roofs)
+        for (int dy = 0; dy <= 1; dy++) {
+            int y = pos.getY() + dy;
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    if (dx == 0 && dz == 0) continue;
+                    m.set(pos.getX() + dx, y, pos.getZ() + dz);
+                    BlockState adj = level.getBlockState(m);
+                    if (isStructureBlock(adj)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        // 2. Require actual leaves above the trunk (within 14 blocks up, +-1 XZ) so bare house beams never fell
+        int topLogY = pos.getY();
+        for (int dy = 1; dy <= 12; dy++) {
+            m.set(pos.getX(), pos.getY() + dy, pos.getZ());
+            BlockState up = level.getBlockState(m);
+            if (up.is(BlockTags.LEAVES)) {
+                return true;
+            }
+            if (isStructureBlock(up)) {
+                return false;
+            }
+            if (up.is(logState.getBlock()) || up.is(BlockTags.LOGS)) {
+                topLogY = pos.getY() + dy;
+                continue;
+            }
+            break;
+        }
+        for (int y = topLogY; y <= topLogY + 3; y++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    m.set(pos.getX() + dx, y, pos.getZ() + dz);
+                    BlockState s = level.getBlockState(m);
+                    if (s.is(BlockTags.LEAVES)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isStructureBlock(BlockState s) {
+        if (s.isAir() || s.is(BlockTags.LEAVES) || s.is(BlockTags.LOGS)) return false;
+        if (s.is(BlockTags.PLANKS) || s.is(BlockTags.STAIRS) || s.is(BlockTags.SLABS)
+                || s.is(BlockTags.DOORS) || s.is(BlockTags.TRAPDOORS) || s.is(BlockTags.FENCES)
+                || s.is(BlockTags.FENCE_GATES) || s.is(BlockTags.WALLS) || s.is(BlockTags.BEDS)
+                || s.is(BlockTags.WOOL) || s.is(BlockTags.TERRACOTTA)) {
+            return true;
+        }
+        return s.is(Blocks.COBBLESTONE) || s.is(Blocks.MOSSY_COBBLESTONE)
+                || s.is(Blocks.STONE_BRICKS) || s.is(Blocks.BRICKS)
+                || s.is(Blocks.GLASS) || s.is(Blocks.GLASS_PANE)
+                || s.is(Blocks.CRAFTING_TABLE) || s.is(Blocks.FURNACE)
+                || s.is(Blocks.CHEST) || s.is(Blocks.BARREL)
+                || s.is(Blocks.TORCH) || s.is(Blocks.WALL_TORCH);
     }
 
     private static boolean lookupTreeTypePresent(BlockState state) {

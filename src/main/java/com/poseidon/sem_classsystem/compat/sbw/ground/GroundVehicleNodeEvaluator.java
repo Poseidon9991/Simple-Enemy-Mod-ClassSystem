@@ -1,5 +1,6 @@
 package com.poseidon.sem_classsystem.compat.sbw.ground;
 
+import com.atsuishio.superbwarfare.data.vehicle.subdata.OBBInfo;
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
 import com.poseidon.sem_classsystem.compat.sbw.EnhancedFallingTreesCompat;
 import com.poseidon.sem_classsystem.compat.sbw.MinefieldTracker;
@@ -22,18 +23,21 @@ import net.minecraft.world.level.pathfinder.BlockPathTypes;
 import net.minecraft.world.level.pathfinder.Node;
 import net.minecraft.world.level.pathfinder.NodeEvaluator;
 import net.minecraft.world.level.pathfinder.Target;
+import net.minecraft.world.phys.Vec3;
 
 import javax.annotation.Nullable;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 // Hull-footprint A* node evaluator for ground vehicles.
-// Prevents the classic tacz_sewv bugs:
-//   1. Rejects cave mouths and low overhangs (!canSeeSky or ceiling < hullHeight + 2).
-//   2. Rejects enclosed pit/pinhole traps (cells walled >=2 blocks high on >=3 sides,
-//      or >=2 sides without a <=1-block climb-out neighbor).
-//   3. Rejects steep drops (>1.5 blocks) so hulls never drive off cliffs or into ravines.
-//   4. Applies dynamic penalty costs to recently stalled obstacle cells to force reroutes.
+//   1. Checks EVERY block inside the real hull footprint (OBB-aware halfW, every Y layer including waist dy=1)
+//      so village houses, walls, fences, and roof overhangs are never invisible to A*.
+//   2. Rejects cave mouths and low overhangs (!canSeeSky at center and corners).
+//   3. Rejects steep drops (>1 block) and corners hanging over ditches/cliffs.
+//   4. Forbids diagonal corner-cutting across house corners (checks both cardinal intermediates).
+//   5. Adds strong wall-buffer malus (halfW+1 and halfW+2) so vehicles swing wide around houses
+//      and naturally prefer open fields & village roads.
 public class GroundVehicleNodeEvaluator extends NodeEvaluator {
 
     private final VehicleEntity vehicle;
@@ -47,15 +51,18 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
     @Nullable
     private final Map<Long, Long> badCells;
     private final long nowTick;
-    // Per-search memoization: 0=unsafe, 1=safe dry clear, 2=near water (28F), 3=side obstacle tight (14F)
-    private final Long2ByteOpenHashMap footprintCache = new Long2ByteOpenHashMap(256);
-    private final Long2IntOpenHashMap groundYCache = new Long2IntOpenHashMap(256);
-    private final Long2ByteOpenHashMap skyCache = new Long2ByteOpenHashMap(256);
+    // Per-search memoization:
+    //   0 = unsafe, 1 = wide open clear, 2 = near water (36F),
+    //   3 = wall/house tight at halfW+1 (28F), 4 = wall/house buffer at halfW+2 (10F)
+    private final Long2ByteOpenHashMap footprintCache = new Long2ByteOpenHashMap(512);
+    private final Long2IntOpenHashMap groundYCache = new Long2IntOpenHashMap(512);
+    private final Long2ByteOpenHashMap skyCache = new Long2ByteOpenHashMap(512);
     private final BlockPos.MutableBlockPos scratch = new BlockPos.MutableBlockPos();
 
     public GroundVehicleNodeEvaluator(VehicleEntity vehicle, @Nullable Map<Long, Long> badCells, long nowTick) {
         this.vehicle = vehicle;
-        this.halfW = Math.max(1, Mth.ceil(vehicle.getBbWidth() * 0.5F));
+        double realHalfW = computeHullHalfWidth(vehicle);
+        this.halfW = Mth.clamp(Mth.ceil(realHalfW + 0.25D), 1, 3);
         this.hullH = Math.max(2, Mth.ceil(vehicle.getBbHeight()));
         this.canFellTrees = EnhancedFallingTreesCompat.canVehicleFellTrees(vehicle);
         Entity driver = vehicle.getFirstPassenger();
@@ -76,13 +83,98 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
         this.skyCache.defaultReturnValue((byte) -1);
     }
 
+    public int getHalfWidthBlocks() {
+        return this.halfW;
+    }
+
+    public static double computeHullHalfWidth(VehicleEntity vehicle) {
+        double hw = Math.max(0.9D, vehicle.getBbWidth() * 0.5D);
+        try {
+            List<OBBInfo> obbs = vehicle.getObb();
+            if (obbs != null) {
+                for (OBBInfo info : obbs) {
+                    if (info == null) continue;
+                    Vec3 size = info.getSize();
+                    Vec3 pos = info.getPosition();
+                    if (size == null) continue;
+                    double ox = (pos != null ? Math.abs(pos.x) : 0.0D) + Math.abs(size.x);
+                    if (ox > hw && ox <= 4.0D) {
+                        hw = ox;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return hw;
+    }
+
+    public static double computeHullHalfLength(VehicleEntity vehicle) {
+        double hl = Math.max(1.4D, vehicle.getBbWidth() * 0.65D);
+        try {
+            List<OBBInfo> obbs = vehicle.getObb();
+            if (obbs != null) {
+                for (OBBInfo info : obbs) {
+                    if (info == null) continue;
+                    Vec3 size = info.getSize();
+                    Vec3 pos = info.getPosition();
+                    if (size == null) continue;
+                    double oz = (pos != null ? Math.abs(pos.z) : 0.0D) + Math.abs(size.z);
+                    if (oz > hl && oz <= 6.5D) {
+                        hl = oz;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return hl;
+    }
+
+    public boolean isCellSafeInWorld(BlockGetter worldLevel, int cx, int cy, int cz) {
+        BlockGetter prev = this.level;
+        if (prev == null) {
+            this.level = (net.minecraft.world.level.PathNavigationRegion) (worldLevel instanceof net.minecraft.world.level.PathNavigationRegion r ? r : null);
+        }
+        if (this.level == null) {
+            return false;
+        }
+        long key = BlockPos.asLong(cx, cy, cz);
+        return classifyFootprintCached(cx, cy, cz, key) != 0;
+    }
+
+    public int findSafeGroundY(int x, int hintY, int z) {
+        if (this.level == null) return Integer.MIN_VALUE;
+        int gy = findGroundY(x, hintY, z);
+        if (gy != Integer.MIN_VALUE) return gy;
+        for (int dy = 10; dy >= -10; dy--) {
+            if (dy >= -2 && dy <= 2) continue;
+            int cy = hintY + dy;
+            this.scratch.set(x, cy - 1, z);
+            if (!isSolidSupport(this.level.getBlockState(this.scratch), this.scratch)) continue;
+            this.scratch.set(x, cy, z);
+            if (isPassable(this.level.getBlockState(this.scratch), this.scratch)) {
+                return cy;
+            }
+        }
+        return Integer.MIN_VALUE;
+    }
+
+    public boolean isPassableBlock(BlockGetter world, BlockPos pos, BlockState state) {
+        if (!state.getFluidState().isEmpty()) return false;
+        if (state.is(SemcsRegistries.VEHICLE_DEPOT.get())) return true;
+        if (state.isAir() || state.is(BlockTags.LEAVES) || state.is(BlockTags.REPLACEABLE)) {
+            return true;
+        }
+        if (this.canFellTrees && EnhancedFallingTreesCompat.isFellable(world, pos, state)) {
+            return true;
+        }
+        return state.getCollisionShape(world, pos).isEmpty();
+    }
+
     @Override
     public Node getStart() {
         BlockPos p = this.vehicle.blockPosition();
         int y = findGroundY(p.getX(), p.getY(), p.getZ());
         if (y == Integer.MIN_VALUE) {
-            // Vehicle may already be partially in water or odd terrain: anchor at current Y
-            // so A* can step straight back out onto dry WALKABLE land.
             Node n = this.getNode(p.getX(), p.getY(), p.getZ());
             n.type = BlockPathTypes.WATER;
             n.costMalus = 0.0F;
@@ -99,21 +191,7 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
         int gx = Mth.floor(x);
         int gz = Mth.floor(z);
         int hintY = Mth.floor(y);
-        int gy = findGroundY(gx, hintY, gz);
-        if (gy == Integer.MIN_VALUE) {
-            for (int dy = 14; dy >= -14; dy--) {
-                if (dy >= -2 && dy <= 2) continue;
-                int cy = hintY + dy;
-                this.scratch.set(gx, cy - 1, gz);
-                BlockState below = this.level.getBlockState(this.scratch);
-                if (!isSolidSupport(below, this.scratch)) continue;
-                this.scratch.set(gx, cy, gz);
-                if (isPassable(this.level.getBlockState(this.scratch), this.scratch)) {
-                    gy = cy;
-                    break;
-                }
-            }
-        }
+        int gy = findSafeGroundY(gx, hintY, gz);
         if (gy == Integer.MIN_VALUE) {
             gy = hintY;
         }
@@ -133,12 +211,17 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
                 // Strictly forbid >1 block step up or down (no cliff drops / pit dives)
                 if (Math.abs(ny - current.y) > 1) continue;
 
-                // Diagonal corner-cutting guard
+                // Diagonal corner-cutting guard: BOTH cardinal intermediates must have safe hull footprints
+                // so wide vehicles never cut diagonally through the corner of a village house!
                 if (dx != 0 && dz != 0) {
                     int ay = findGroundY(current.x + dx, current.y, current.z);
                     int by = findGroundY(current.x, current.y, current.z + dz);
                     if (ay == Integer.MIN_VALUE || by == Integer.MIN_VALUE
                             || Math.abs(ay - current.y) > 1 || Math.abs(by - current.y) > 1) {
+                        continue;
+                    }
+                    if (classifyFootprintCached(current.x + dx, ay, current.z, BlockPos.asLong(current.x + dx, ay, current.z)) == 0
+                            || classifyFootprintCached(current.x, by, current.z + dz, BlockPos.asLong(current.x, by, current.z + dz)) == 0) {
                         continue;
                     }
                 }
@@ -151,14 +234,15 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
                 if (node.closed) continue;
 
                 float malus = switch (safety) {
-                    case 2 -> 28.0F;
-                    case 3 -> 14.0F;
+                    case 2 -> 36.0F;
+                    case 3 -> 28.0F;
+                    case 4 -> 10.0F;
                     default -> 0.0F;
                 };
                 if (this.badCells != null) {
                     Long exp = this.badCells.get(cellKey);
                     if (exp != null && exp > this.nowTick) {
-                        malus += 40.0F;
+                        malus += 55.0F;
                     }
                 }
                 if (MinefieldTracker.isFriendlyMineNear(
@@ -216,8 +300,8 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
             return false;
         }
         boolean open = world.canSeeSky(this.scratch);
-        // Under forest canopies, allow tree-felling vehicles to look past leaves & fellable logs
-        // while still rejecting solid non-tree roofs/caves.
+        // Under forest canopies, allow tree-felling vehicles to look past leaves & natural tree trunks
+        // while strictly rejecting solid building roofs, eaves, and caves.
         if (!open && this.canFellTrees) {
             int maxY = Math.min(world.getMaxBuildHeight() - 1, cy + 16);
             boolean treeOnly = true;
@@ -253,8 +337,10 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
             result = 0;
         } else if (isNearWater(cx, cy, cz)) {
             result = 2;
-        } else if (hasSideObstacle(cx, cy, cz)) {
+        } else if (hasRingObstacle(cx, cy, cz, this.halfW + 1)) {
             result = 3;
+        } else if (hasRingObstacle(cx, cy, cz, this.halfW + 2)) {
+            result = 4;
         } else {
             result = 1;
         }
@@ -262,13 +348,16 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
         return result;
     }
 
-    private boolean hasSideObstacle(int cx, int cy, int cz) {
+    private boolean hasRingObstacle(int cx, int cy, int cz, int r) {
         BlockPos.MutableBlockPos m = this.scratch;
-        int r = this.halfW + 1;
         for (int dx = -r; dx <= r; dx++) {
             for (int dz = -r; dz <= r; dz++) {
                 if (Math.abs(dx) < r && Math.abs(dz) < r) continue;
                 m.set(cx + dx, cy + 1, cz + dz);
+                if (!isPassable(this.level.getBlockState(m), m)) {
+                    return true;
+                }
+                m.set(cx + dx, cy, cz + dz);
                 if (!isPassable(this.level.getBlockState(m), m)) {
                     return true;
                 }
@@ -278,25 +367,28 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
     }
 
     private boolean isSafeFootprint(int cx, int cy, int cz) {
-        // 1. Cave / low-overhang rejection: check open sky above vehicle center (never loads unloaded chunks)
-        if (!hasOpenSkyCached(cx, cy + this.hullH + 1, cz)) {
+        // 1. Open sky above center AND hull corners (rejects caves, bridges, and house roof overhangs)
+        int skyY = cy + this.hullH + 1;
+        if (!hasOpenSkyCached(cx, skyY, cz)) {
             return false;
         }
-        BlockPos.MutableBlockPos m = this.scratch;
-        // Sample center column + perimeter ring at ground, waist, and roof heights (~5x fewer lookups than dense cube)
-        int topDy = this.hullH + 1;
-        for (int dy = 0; dy <= topDy; dy++) {
-            m.set(cx, cy + dy, cz);
-            if (!isPassable(this.level.getBlockState(m), m)) {
-                return false;
+        for (int sx = -this.halfW; sx <= this.halfW; sx += this.halfW * 2) {
+            for (int sz = -this.halfW; sz <= this.halfW; sz += this.halfW * 2) {
+                if (!hasOpenSkyCached(cx + sx, skyY, cz + sz)) {
+                    return false;
+                }
             }
         }
+
+        BlockPos.MutableBlockPos m = this.scratch;
         int nearDepotState = -1; // -1 = unchecked, 0 = false, 1 = true
-        int stepY = topDy > 2 ? 2 : 1;
-        for (int dy = 0; dy <= topDy; dy += stepY) {
+
+        // 2. Full hull clearance check: EVERY block inside [-halfW..+halfW] at EVERY integer Y (0..hullH).
+        //    Check dy = 1 (waist height) FIRST so walls, houses, fences, and doors reject on the first hit!
+        for (int pass = 0; pass <= this.hullH; pass++) {
+            int dy = (pass == 0) ? 1 : (pass == 1 ? 0 : pass);
             for (int dx = -this.halfW; dx <= this.halfW; dx++) {
                 for (int dz = -this.halfW; dz <= this.halfW; dz++) {
-                    if (Math.abs(dx) < this.halfW && Math.abs(dz) < this.halfW) continue;
                     m.set(cx + dx, cy + dy, cz + dz);
                     BlockState state = this.level.getBlockState(m);
                     if (dy <= 1 && state.getFluidState().isEmpty()
@@ -316,19 +408,18 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
                 }
             }
         }
-        if ((topDy % stepY) != 0) {
-            for (int dx = -this.halfW; dx <= this.halfW; dx += this.halfW) {
-                for (int dz = -this.halfW; dz <= this.halfW; dz += this.halfW) {
-                    if (dx == 0 && dz == 0) continue;
-                    m.set(cx + dx, cy + topDy, cz + dz);
-                    if (!isPassable(this.level.getBlockState(m), m)) {
-                        return false;
-                    }
+
+        // 3. Corner wheel ground support: reject cells where outer corners hang over ditches/cliffs/water
+        for (int sx = -this.halfW; sx <= this.halfW; sx += this.halfW * 2) {
+            for (int sz = -this.halfW; sz <= this.halfW; sz += this.halfW * 2) {
+                int gy = findGroundY(cx + sx, cy, cz + sz);
+                if (gy == Integer.MIN_VALUE || Math.abs(gy - cy) > 2) {
+                    return false;
                 }
             }
         }
 
-        // 2. Pinhole / pit enclosure rejection: require at least 2 walkable cardinal exits
+        // 4. Pinhole / dead-end trap rejection: require at least 2 walkable cardinal exits
         int exits = 0;
         for (Direction dir : Direction.Plane.HORIZONTAL) {
             int nx = cx + dir.getStepX() * (this.halfW + 1);
@@ -362,7 +453,7 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
                 if (Math.abs(dx) < r && Math.abs(dz) < r) continue;
                 for (int dy = -1; dy <= 0; dy++) {
                     m.set(cx + dx, cy + dy, cz + dz);
-                    if (!this.level.getBlockState(m).getFluidState().isEmpty()) {
+                    if (!this.level.getFluidState(m).isEmpty()) {
                         return true;
                     }
                 }
@@ -377,15 +468,6 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
     }
 
     private boolean isPassable(BlockState state, BlockPos pos) {
-        // Check fluids FIRST so waterlogged plants / seagrass / kelp / bubble columns never count as dry ground!
-        if (!state.getFluidState().isEmpty()) return false;
-        if (state.is(SemcsRegistries.VEHICLE_DEPOT.get())) return true;
-        if (state.isAir() || state.is(BlockTags.LEAVES) || state.is(BlockTags.REPLACEABLE)) {
-            return true;
-        }
-        if (this.canFellTrees && EnhancedFallingTreesCompat.isFellable(this.level, pos, state)) {
-            return true;
-        }
-        return state.getCollisionShape(this.level, pos).isEmpty();
+        return isPassableBlock(this.level, pos, state);
     }
 }

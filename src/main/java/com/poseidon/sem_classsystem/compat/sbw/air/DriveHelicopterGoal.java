@@ -1830,9 +1830,11 @@ public class DriveHelicopterGoal extends Goal {
     }
 
     // Door gunners face sideways out the left (+1) or right (-1) doors: present that beam smoothly
+    // In Minecraft yaw: left of forward is yaw - 90 deg, so to place target (at bear) on the LEFT (+1),
+    // nose must point at bear + 78 deg; to place target on the RIGHT (-1), nose points at bear - 78 deg.
     public static float sideGunnerYaw(Vec3 from, Vec3 to, int sideSign) {
         float bear = yawTowards(from, to);
-        float side = sideSign >= 0 ? -78.0F : 78.0F;
+        float side = sideSign >= 0 ? 78.0F : -78.0F;
         return Mth.wrapDegrees(bear + side);
     }
 
