@@ -549,9 +549,13 @@ public class DriveHelicopterGoal extends Goal {
             }
         }
 
-        // 4B. Explicit player movement orders (MOVE_TO_POSITION / distant FOLLOW) beat autonomous combat chasing,
-        //     unless an explicit designated target attack was ordered!
-        if (designatedTarget == null && moveOrder && this.unit instanceof PmcUnitEntity pmc) {
+        // 4B. Explicit player movement orders (MOVE_TO_POSITION / distant FOLLOW) beat distant chasing,
+        //     but nearby hostile aircraft / combat vehicles still trigger immediate self-defense & engagement!
+        boolean closeVehicleThreat = target != null && !ceaseFire
+                && ((VehicleWeapons.isAirEntity(target) && heli.distanceToSqr(target) <= 135.0D * 135.0D)
+                || (VehicleWeapons.isArmoredTarget(target) && heli.distanceToSqr(target) <= 105.0D * 105.0D)
+                || VehicleCrewCoordinator.wasDamagedRecently(heli, 45L));
+        if (designatedTarget == null && !closeVehicleThreat && moveOrder && this.unit instanceof PmcUnitEntity pmc) {
             Vec3 dest = pmc.getMoveToTarget();
             if (dest != null && dest.lengthSqr() > 1.0E-4D) {
                 double dSq = horizDistSq(heli.position(), dest);
@@ -591,11 +595,11 @@ public class DriveHelicopterGoal extends Goal {
                 }
             }
         }
-        if (designatedTarget == null && followOrder && target != null && this.unit instanceof PmcUnitEntity pmc) {
+        if (designatedTarget == null && !closeVehicleThreat && followOrder && target != null && this.unit instanceof PmcUnitEntity pmc) {
             UUID ownerId = pmc.getOwnerUUID();
             Player owner = ownerId != null ? heli.level().getPlayerByUUID(ownerId) : null;
             if (owner != null && owner.isAlive() && owner.getVehicle() != heli
-                    && horizDistSq(heli.position(), owner.position()) > 48.0D * 48.0D) {
+                    && horizDistSq(heli.position(), owner.position()) > 84.0D * 84.0D) {
                 this.idleHoverTicks = 0;
                 resetDepotProgress();
                 VehicleCrewCoordinator.setVehicleStatus(heli, "PATROL");

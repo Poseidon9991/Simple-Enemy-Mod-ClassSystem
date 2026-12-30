@@ -1,6 +1,7 @@
 package com.poseidon.sem_classsystem.compat.sbw;
 
 import com.atsuishio.superbwarfare.data.CustomData;
+import com.atsuishio.superbwarfare.data.DataLoader;
 import com.atsuishio.superbwarfare.data.gun.GunData;
 import com.atsuishio.superbwarfare.data.vehicle.DefaultVehicleData;
 import com.atsuishio.superbwarfare.data.vehicle.VehicleData;
@@ -80,6 +81,7 @@ public final class SbwVehicleDataPatcher {
         resolveFields();
         if (fWeapons == null) return;
         int patched = 0;
+        boolean sawAlreadyPatched = false;
         try {
             for (Map.Entry<String, DefaultVehicleData> entry : CustomData.VEHICLE_DATA.entrySet()) {
                 try {
@@ -94,8 +96,15 @@ public final class SbwVehicleDataPatcher {
                     boolean changed = false;
                     if ("fcp:ural_grad".equals(lower)) {
                         changed = patchUralGrad(data, weapons);
+                        if (!changed && weapons.get("Main") != null && weapons.get("Main").has("_semcsGradPatched")) {
+                            sawAlreadyPatched = true;
+                        }
                     } else if ("dragonrise_reforge:m270".equals(lower)) {
                         changed = patchDragonRiseM270(data, weapons);
+                        JsonObject m270Wep = weapons.get("Rocket") != null ? weapons.get("Rocket") : weapons.get("Main");
+                        if (!changed && m270Wep != null && m270Wep.has("_semcsM270Patched")) {
+                            sawAlreadyPatched = true;
+                        }
                     } else if (CANNON_ARTY_IDS.contains(lower)) {
                         changed = patchCannonArtillery(data, weapons);
                     }
@@ -115,14 +124,29 @@ public final class SbwVehicleDataPatcher {
                     LOGGER.warn("Skipped SBW vehicle data patch for {}: {}", entry.getKey(), perEntry.toString());
                 }
             }
-            if (patched > 0) {
-                VehicleData.dataCache.invalidateAll();
-                GunData.DATA_CACHE.invalidateAll();
-                LOGGER.info("Patched {} SBW/FCP/DragonRise vehicle data definitions (Grad, M270, AA missiles, short-range charges)", patched);
+            if (patched > 0 || sawAlreadyPatched) {
+                invalidateSbwCaches();
+                if (patched > 0) {
+                    LOGGER.info("Patched {} SBW/FCP/DragonRise vehicle data definitions (Grad, M270, AA missiles, short-range charges)", patched);
+                }
             }
         } catch (Throwable t) {
             LOGGER.warn("Failed patching SBW vehicle data: {}", t.toString());
         }
+    }
+
+    private static void invalidateSbwCaches() {
+        // Critical: IDBasedData.copy() reads DataLoader.JSON_OBJECT_CACHE; without invalidating it,
+        // any vehicle touched before patchAll() keeps returning the unpatched pre-patch JsonObject!
+        try {
+            DataLoader.JSON_OBJECT_CACHE.invalidateAll();
+        } catch (Throwable ignored) {}
+        try {
+            VehicleData.dataCache.invalidateAll();
+        } catch (Throwable ignored) {}
+        try {
+            GunData.DATA_CACHE.invalidateAll();
+        } catch (Throwable ignored) {}
     }
 
     private static boolean patchUralGrad(DefaultVehicleData data, Map<String, JsonObject> weapons) {
@@ -186,7 +210,15 @@ public final class SbwVehicleDataPatcher {
             return false;
         }
 
-        String projId = chooseUpgradedMlrsProjectile(hasRegisteredEntity("ultimaratio:thundart_rocket"));
+        boolean hasUrThundart = hasRegisteredEntity("ultimaratio:thundart_rocket");
+        String projId = chooseUpgradedMlrsProjectile(hasUrThundart);
+        applyM270WeaponPatch(rocket, projId, hasUrThundart);
+        raisePitchLimit(data, GRAD_HIGH_ARC_PITCH);
+        return true;
+    }
+
+    // Pure helper so unit tests can verify M270 weapon JSON transformation and projectile overrides directly.
+    public static void applyM270WeaponPatch(JsonObject rocket, String projId, boolean hasUrThundart) {
         rocket.addProperty("Projectile", projId);
         rocket.addProperty("Magazine", 12);
         rocket.addProperty("EmptyReloadTime", 480);
@@ -199,7 +231,7 @@ public final class SbwVehicleDataPatcher {
         rocket.addProperty("ExplosionDamage", 320.0D);
         rocket.addProperty("ExplosionRadius", 16.0D);
         rocket.addProperty("Name", "weapon.sem_classsystem.m270_he");
-        rocket.addProperty("Icon", hasRegisteredEntity("ultimaratio:thundart_rocket")
+        rocket.addProperty("Icon", hasUrThundart
                 ? "ultimaratio:textures/overlay/vehicle/weapon/icons/thundart_rocket.png"
                 : "superbwarfare:textures/overlay/vehicle/weapon/icons/medium_rocket.png");
         rocket.addProperty("SoundRadius", 48);
@@ -217,31 +249,29 @@ public final class SbwVehicleDataPatcher {
         rocket.add("SoundInfo", soundInfo);
 
         JsonArray ammoArr = new JsonArray();
-        // Standard-range 227mm GMLRS barrage (accepts both medium rockets AND original small_rocket so existing/default M270s always fire!)
-        ammoArr.add(makeGradAmmo("superbwarfare:medium_rocket_he", "HE", "weapon.sem_classsystem.m270_he",
-                GRAD_STD_VEL, 380.0D, 320.0D, 16.0D, 0, 0, false));
-        ammoArr.add(makeGradAmmo("superbwarfare:small_rocket", "HE", "weapon.sem_classsystem.m270_he",
-                GRAD_STD_VEL, 380.0D, 320.0D, 16.0D, 0, 0, false));
-        ammoArr.add(makeGradAmmo("superbwarfare:medium_rocket_ap", "AP", "weapon.sem_classsystem.m270_ap",
-                GRAD_STD_VEL, 620.0D, 180.0D, 8.0D, 0, 120, false));
-        ammoArr.add(makeGradAmmo("superbwarfare:medium_rocket_cm", "CM", "weapon.sem_classsystem.m270_cm",
-                GRAD_STD_VEL, 340.0D, 300.0D, 10.0D, 14, 0, false));
+        // Standard-range 227mm GMLRS barrage (HE/AP/CM first, plus backward-compat small_rocket item
+        // that still spawns the upgraded heavy 227mm GMLRS projectile via explicit Projectile override).
+        ammoArr.add(makeMlrsAmmo("superbwarfare:medium_rocket_he", "HE", "weapon.sem_classsystem.m270_he",
+                projId, GRAD_STD_VEL, 380.0D, 320.0D, 16.0D, 0, 0, false));
+        ammoArr.add(makeMlrsAmmo("superbwarfare:medium_rocket_ap", "AP", "weapon.sem_classsystem.m270_ap",
+                projId, GRAD_STD_VEL, 620.0D, 180.0D, 8.0D, 0, 120, false));
+        ammoArr.add(makeMlrsAmmo("superbwarfare:medium_rocket_cm", "CM", "weapon.sem_classsystem.m270_cm",
+                projId, GRAD_STD_VEL, 340.0D, 300.0D, 10.0D, 14, 0, false));
+        ammoArr.add(makeMlrsAmmo("superbwarfare:small_rocket", "HE", "weapon.sem_classsystem.m270_he",
+                projId, GRAD_STD_VEL, 380.0D, 320.0D, 16.0D, 0, 0, false));
 
-        // Short-range high-arc 227mm GMLRS barrage (~200m..580m)
-        ammoArr.add(makeGradAmmo("superbwarfare:medium_rocket_he", "HE", "weapon.sem_classsystem.m270_he_short",
-                GRAD_SHORT_VEL, 380.0D, 320.0D, 16.0D, 0, 0, true));
-        ammoArr.add(makeGradAmmo("superbwarfare:small_rocket", "HE", "weapon.sem_classsystem.m270_he_short",
-                GRAD_SHORT_VEL, 380.0D, 320.0D, 16.0D, 0, 0, true));
-        ammoArr.add(makeGradAmmo("superbwarfare:medium_rocket_ap", "AP", "weapon.sem_classsystem.m270_ap_short",
-                GRAD_SHORT_VEL, 620.0D, 180.0D, 8.0D, 0, 120, true));
-        ammoArr.add(makeGradAmmo("superbwarfare:medium_rocket_cm", "CM", "weapon.sem_classsystem.m270_cm_short",
-                GRAD_SHORT_VEL, 340.0D, 300.0D, 10.0D, 14, 0, true));
+        // Short-range high-arc 227mm GMLRS barrage (~105m..578m)
+        ammoArr.add(makeMlrsAmmo("superbwarfare:medium_rocket_he", "HE", "weapon.sem_classsystem.m270_he_short",
+                projId, GRAD_SHORT_VEL, 380.0D, 320.0D, 16.0D, 0, 0, true));
+        ammoArr.add(makeMlrsAmmo("superbwarfare:medium_rocket_ap", "AP", "weapon.sem_classsystem.m270_ap_short",
+                projId, GRAD_SHORT_VEL, 620.0D, 180.0D, 8.0D, 0, 120, true));
+        ammoArr.add(makeMlrsAmmo("superbwarfare:medium_rocket_cm", "CM", "weapon.sem_classsystem.m270_cm_short",
+                projId, GRAD_SHORT_VEL, 340.0D, 300.0D, 10.0D, 14, 0, true));
+        ammoArr.add(makeMlrsAmmo("superbwarfare:small_rocket", "HE", "weapon.sem_classsystem.m270_he_short",
+                projId, GRAD_SHORT_VEL, 380.0D, 320.0D, 16.0D, 0, 0, true));
 
         rocket.add("AmmoType", ammoArr);
         rocket.addProperty("_semcsM270Patched", true);
-
-        raisePitchLimit(data, GRAD_HIGH_ARC_PITCH);
-        return true;
     }
 
     // Upgrades DragonRise SPAA & aircraft weapons still firing the old weak superbwarfare:ru_9m336_missile
@@ -278,11 +308,21 @@ public final class SbwVehicleDataPatcher {
     private static JsonObject makeGradAmmo(String ammoItem, String shellType, String nameKey,
                                            double vel, double dmg, double expDmg, double expRad,
                                            int spreadAmount, int apDurability, boolean isShort) {
+        return makeMlrsAmmo(ammoItem, shellType, nameKey, null, vel, dmg, expDmg, expRad,
+                spreadAmount, apDurability, isShort);
+    }
+
+    private static JsonObject makeMlrsAmmo(String ammoItem, String shellType, String nameKey,
+                                           String projId, double vel, double dmg, double expDmg, double expRad,
+                                           int spreadAmount, int apDurability, boolean isShort) {
         JsonObject entry = new JsonObject();
         entry.addProperty("Ammo", ammoItem);
         JsonObject ov = new JsonObject();
         ov.addProperty("Name", nameKey);
         ov.addProperty("ShellType", shellType);
+        if (projId != null && !projId.isEmpty()) {
+            ov.addProperty("Projectile", projId);
+        }
         ov.addProperty("Velocity", vel);
         ov.addProperty("Gravity", GRAD_GRAV);
         ov.addProperty("Damage", dmg);

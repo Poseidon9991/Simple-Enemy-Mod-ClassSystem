@@ -42,6 +42,8 @@ public class OperateUcavGoal extends Goal {
     private BlockPos approachTargetPos = null;
     private boolean approachPlanLoaded = false;
     private boolean passedIaf = false;
+    private boolean landingRollout = false;
+    private int rolloutTicks = 0;
     private Vec3 orbitCenter = null;
     private int fireCooldown = 0;
     private int decoyCooldown = 0;
@@ -101,6 +103,8 @@ public class OperateUcavGoal extends Goal {
         this.approachPlan = null;
         this.approachTargetPos = null;
         this.passedIaf = false;
+        this.landingRollout = false;
+        this.rolloutTicks = 0;
         this.orbitCenter = null;
         this.fireCooldown = 0;
         this.lockTicks = 0;
@@ -283,34 +287,54 @@ public class OperateUcavGoal extends Goal {
             }
         }
 
-        // 3B. Explicit MOVE_TO_POSITION or HOLD_POSITION overrides autonomous combat (not explicit attack orders)
+        // 3B. Player MOVE_TO_POSITION / HOLD_POSITION with automatic local engagement (not CEASE_FIRE)
+        boolean underThreat = VehicleCrewCoordinator.wasDamagedRecently(ucav, 60L)
+                || VehicleCrewCoordinator.hasActiveLockWarning(ucav);
+        double distUcavToTarget = target != null
+                ? Math.hypot(target.getX() - ucav.getX(), target.getZ() - ucav.getZ())
+                : Double.MAX_VALUE;
         if (missionPos == null && designatedVeh == null && moveOrder && this.unit instanceof PmcUnitEntity pmc) {
             Vec3 dest = pmc.getMoveToTarget();
             if (dest != null && dest.lengthSqr() > 1.0E-4D) {
                 double distDest = Math.hypot(dest.x - ucav.getX(), dest.z - ucav.getZ());
-                if (distDest > 110.0D) {
+                double distDestToTarget = target != null
+                        ? Math.hypot(target.getX() - dest.x, target.getZ() - dest.z)
+                        : Double.MAX_VALUE;
+                boolean engageMove = target != null && !ceaseFire
+                        && DriveAirplaneGoal.shouldEngageDuringOrder(DriveAirplaneGoal.ORDER_GATE_MOVE,
+                                VehicleWeapons.isAirEntity(target), distUcavToTarget, distDest,
+                                distDestToTarget, 100.0D, underThreat);
+                if (!engageMove) {
                     UnitCrewAdapter.setInCombat(this.unit, false);
                     VehicleCrewCoordinator.setVehicleStatus(ucav, "ISR");
-                    double flyY = PlaneTerrainScanner.safeCruiseAltitude(ucav, dest.x, dest.z, cruiseAgl + (distDest > 240.0D ? 22.0D : 0.0D));
-                    PlaneFlightController.submitOrder(ucav, PlaneFlightController.FlightMode.CRUISE,
-                            new Vec3(dest.x, flyY, dest.z), yawTowards(ucav.position(), dest),
-                            false, 0.0F, distDest > 240.0D ? 1.28D : 0.98D, 40.0F, false, false);
-                    return;
-                }
-                if (target == null || target.position().distanceToSqr(dest) > 150.0D * 150.0D) {
-                    UnitCrewAdapter.setInCombat(this.unit, false);
-                    VehicleCrewCoordinator.setVehicleStatus(ucav, "ISR");
-                    flyOrbit(ucav, dest, 100.0D, cruiseAgl, 0.76D);
+                    if (distDest > 140.0D) {
+                        double flyY = PlaneTerrainScanner.safeCruiseAltitude(ucav, dest.x, dest.z, cruiseAgl + (distDest > 240.0D ? 22.0D : 0.0D));
+                        PlaneFlightController.submitOrder(ucav, PlaneFlightController.FlightMode.CRUISE,
+                                new Vec3(dest.x, flyY, dest.z), yawTowards(ucav.position(), dest),
+                                false, 0.0F, distDest > 240.0D ? 1.28D : 0.98D, 40.0F, false, false);
+                    } else {
+                        flyOrbit(ucav, dest, 100.0D, cruiseAgl, 0.76D);
+                    }
                     return;
                 }
             }
         }
         if (missionPos == null && designatedVeh == null && holdPos) {
-            UnitCrewAdapter.setInCombat(this.unit, false);
-            VehicleCrewCoordinator.setVehicleStatus(ucav, "ISR");
             if (this.orbitCenter == null) this.orbitCenter = ucav.position();
-            flyOrbit(ucav, this.orbitCenter, 96.0D, cruiseAgl, 0.74D);
-            return;
+            double distAnchorToTarget = target != null
+                    ? Math.hypot(target.getX() - this.orbitCenter.x, target.getZ() - this.orbitCenter.z)
+                    : Double.MAX_VALUE;
+            double distAnchorToUcav = Math.hypot(this.orbitCenter.x - ucav.getX(), this.orbitCenter.z - ucav.getZ());
+            boolean engageHold = target != null && !ceaseFire
+                    && DriveAirplaneGoal.shouldEngageDuringOrder(DriveAirplaneGoal.ORDER_GATE_HOLD,
+                            VehicleWeapons.isAirEntity(target), distUcavToTarget, distAnchorToUcav,
+                            distAnchorToTarget, 96.0D, underThreat);
+            if (!engageHold) {
+                UnitCrewAdapter.setInCombat(this.unit, false);
+                VehicleCrewCoordinator.setVehicleStatus(ucav, "ISR");
+                flyOrbit(ucav, this.orbitCenter, 96.0D, cruiseAgl, 0.74D);
+                return;
+            }
         }
 
         // 4. ISR / Strike Orbit (Hellfire standoff + GBU-12 CCIP fallback; respects Radio weapon mode)
@@ -457,7 +481,13 @@ public class OperateUcavGoal extends Goal {
         }
         Vec3 pad = Vec3.atBottomCenterOf(runwayPos);
         double dSq = horizDistSq(ucav.position(), pad);
-        if (isUcavGroundedAt(ucav, pad.y, 1.0D) && dSq <= 8.5D * 8.5D) {
+        double hSpeedSq = ucav.getDeltaMovement().horizontalDistanceSqr();
+        boolean stoppedOnPad = isUcavGroundedAt(ucav, pad.y, 1.2D)
+                && hSpeedSq <= 0.11D * 0.11D
+                && (dSq <= 11.5D * 11.5D || (this.landingRollout && this.rolloutTicks >= 180));
+        if (stoppedOnPad) {
+            this.landingRollout = false;
+            this.rolloutTicks = 0;
             AircraftCountermeasures.refillCountermeasures(ucav);
             VehicleCrewCoordinator.setVehicleStatus(ucav, "PARKED");
             PlaneFlightController.submitOrder(ucav, PlaneFlightController.FlightMode.PARKED,
@@ -476,25 +506,33 @@ public class OperateUcavGoal extends Goal {
             return;
         }
         VehicleCrewCoordinator.setVehicleStatus(ucav, BoardVehicleGoal.isDepotRtb(this.unit) ? "RTB" : "LANDING");
-        flyLanding(ucav, runwayPos, cruiseAgl);
+        flyLanding(ucav, runwayPos, cruiseAgl, pad);
     }
 
     private void tickControlledLanding(VehicleEntity ucav, BlockPos landPos, double cruiseAgl) {
         int surfY = PlaneTerrainScanner.surfaceAtLoaded(ucav.level(), landPos.getX(), landPos.getZ());
         double groundY = surfY != Integer.MIN_VALUE ? surfY : (landPos.getY() + 1.0D);
         Vec3 touch = new Vec3(landPos.getX() + 0.5D, groundY, landPos.getZ() + 0.5D);
-        if (isUcavGroundedAt(ucav, touch.y, 0.85D) && horizDistSq(ucav.position(), touch) <= 7.0D * 7.0D) {
+        double hSpeedSq = ucav.getDeltaMovement().horizontalDistanceSqr();
+        boolean stoppedRollout = this.landingRollout
+                && hSpeedSq <= 0.085D * 0.085D
+                && (ucav.onGround() || PlaneTerrainScanner.aglAt(ucav) <= 1.1D || this.rolloutTicks >= 95);
+        boolean parkedAtSpot = isUcavGroundedAt(ucav, touch.y, 1.0D)
+                && horizDistSq(ucav.position(), touch) <= 10.0D * 10.0D && hSpeedSq <= 0.085D * 0.085D;
+        if (stoppedRollout || parkedAtSpot) {
+            this.landingRollout = false;
+            this.rolloutTicks = 0;
             CompoundTag tag = UnitCrewAdapter.data(this.unit);
             tag.remove("semcs_plane_land_pos");
             tag.putBoolean("semcs_plane_parked", true);
             this.rtbAlertSent = false;
             VehicleCrewCoordinator.setVehicleStatus(ucav, "PARKED");
             PlaneFlightController.submitOrder(ucav, PlaneFlightController.FlightMode.PARKED,
-                    touch, ucav.getYRot(), false, 0.0F, 0.0D, 0.0F, true, true);
+                    ucav.position(), ucav.getYRot(), false, 0.0F, 0.0D, 0.0F, true, true);
             return;
         }
         VehicleCrewCoordinator.setVehicleStatus(ucav, "LANDING");
-        flyLanding(ucav, landPos, cruiseAgl);
+        flyLanding(ucav, landPos, cruiseAgl, null);
     }
 
     private static boolean isUcavGroundedAt(VehicleEntity ucav, double targetY, double margin) {
@@ -507,7 +545,7 @@ public class OperateUcavGoal extends Goal {
         return !level.getBlockState(below2).getCollisionShape(level, below2).isEmpty();
     }
 
-    private void flyLanding(VehicleEntity ucav, BlockPos targetPos, double cruiseAgl) {
+    private void flyLanding(VehicleEntity ucav, BlockPos targetPos, double cruiseAgl, @Nullable Vec3 taxiToPadCenter) {
         boolean loadedNow = ucav.level().isLoaded(targetPos);
         if (this.approachPlan == null || !targetPos.equals(this.approachTargetPos)
                 || (loadedNow && !this.approachPlanLoaded)) {
@@ -516,32 +554,86 @@ public class OperateUcavGoal extends Goal {
             this.approachPlan = PlaneTerrainScanner.planLandingApproach(ucav.level(), targetPos,
                     loadedNow ? ucav.level().getBlockState(targetPos) : null);
             this.passedIaf = false;
+            this.landingRollout = false;
+            this.rolloutTicks = 0;
         }
         Vec3 hp = ucav.position();
         Vec3 touch = this.approachPlan.touchPos();
+        float approachYaw = this.approachPlan.approachYaw();
+
+        if (this.landingRollout) {
+            this.rolloutTicks++;
+            double hSpeed = ucav.getDeltaMovement().horizontalDistance();
+            if (taxiToPadCenter != null) {
+                double padDist = Math.hypot(taxiToPadCenter.x - hp.x, taxiToPadCenter.z - hp.z);
+                if (hSpeed <= 0.24D && padDist > 7.5D && this.rolloutTicks < 180) {
+                    PlaneFlightController.submitOrder(ucav, PlaneFlightController.FlightMode.LANDING_ROLLOUT,
+                            taxiToPadCenter, yawTowards(hp, taxiToPadCenter), false, 0.0F,
+                            0.12D, 0.0F, true, false);
+                    return;
+                }
+            }
+            PlaneFlightController.submitOrder(ucav, PlaneFlightController.FlightMode.LANDING_ROLLOUT,
+                    taxiToPadCenter != null ? taxiToPadCenter : touch, approachYaw, false, 0.0F,
+                    0.0D, 0.0F, true, true);
+            return;
+        }
+
+        double rad = Math.toRadians(approachYaw);
+        double fwdX = -Math.sin(rad);
+        double fwdZ = Math.cos(rad);
+        double rightX = Math.cos(rad);
+        double rightZ = Math.sin(rad);
+        double alongDist = (touch.x - hp.x) * fwdX + (touch.z - hp.z) * fwdZ;
+        double crossErr = (hp.x - touch.x) * rightX + (hp.z - touch.z) * rightZ;
         double distTouchSq = horizDistSq(hp, touch);
+        double agl = PlaneTerrainScanner.aglAt(ucav);
+
         if (!this.passedIaf) {
             Vec3 iaf = this.approachPlan.iafPos();
-            if (horizDistSq(hp, iaf) <= 24.0D * 24.0D || distTouchSq <= 55.0D * 55.0D) {
+            boolean aligned = alongDist >= 42.0D && alongDist <= 155.0D
+                    && Math.abs(crossErr) <= 24.0D
+                    && Math.abs(Mth.wrapDegrees(approachYaw - ucav.getYRot())) < 38.0F;
+            if (horizDistSq(hp, iaf) <= 32.0D * 32.0D || aligned) {
                 this.passedIaf = true;
             } else {
                 double y = Math.max(iaf.y, PlaneTerrainScanner.safeCruiseAltitude(ucav, iaf.x, iaf.z, 34.0D));
                 PlaneFlightController.submitOrder(ucav, PlaneFlightController.FlightMode.CRUISE,
                         new Vec3(iaf.x, y, iaf.z), yawTowards(hp, iaf), false, 0.0F,
-                        0.76D, 40.0F, distTouchSq <= 95.0D * 95.0D, false);
+                        0.72D, 40.0F, distTouchSq <= 155.0D * 155.0D, false);
                 return;
             }
         }
-        double distTouch = Math.sqrt(distTouchSq);
-        if (distTouch <= 18.0D) {
-            PlaneFlightController.submitOrder(ucav, PlaneFlightController.FlightMode.LANDING_FLARE,
-                    touch, this.approachPlan.approachYaw(), false, 0.0F, 0.25D, 8.0F, true, true);
-        } else {
-            double glideY = touch.y + Math.min(26.0D, distTouch * 0.34D);
-            PlaneFlightController.submitOrder(ucav, PlaneFlightController.FlightMode.LANDING_GLIDE,
-                    new Vec3(touch.x, glideY, touch.z), yawTowards(hp, touch), false, 0.0F,
-                    Mth.clamp(distTouch / 65.0D, 0.36D, 0.66D), 22.0F, true, true);
+        if (ucav.onGround() || (agl <= 0.85D && alongDist <= 34.0D && alongDist >= -44.0D)) {
+            this.landingRollout = true;
+            this.rolloutTicks = 0;
+            PlaneFlightController.submitOrder(ucav, PlaneFlightController.FlightMode.LANDING_ROLLOUT,
+                    taxiToPadCenter != null ? taxiToPadCenter : touch, approachYaw, false, 0.0F,
+                    0.0D, 0.0F, true, true);
+            return;
         }
+        if ((alongDist < -18.0D && agl > 6.5D) || (Math.abs(crossErr) > 28.0D && alongDist < 34.0D && agl > 8.0D)) {
+            this.passedIaf = false;
+            Vec3 iaf = this.approachPlan.iafPos();
+            PlaneFlightController.submitOrder(ucav, PlaneFlightController.FlightMode.CRUISE,
+                    new Vec3(iaf.x, Math.max(iaf.y + 8.0D, hp.y + 12.0D), iaf.z),
+                    yawTowards(hp, iaf), false, 0.0F, 0.84D, 40.0F, false, false);
+            return;
+        }
+        if ((alongDist <= 26.0D && agl <= 9.0D) || (alongDist <= 14.0D && agl <= 11.5D)) {
+            float crossCorr = Mth.clamp((float) (-crossErr * 0.65D), -12.0F, 12.0F);
+            PlaneFlightController.submitOrder(ucav, PlaneFlightController.FlightMode.LANDING_FLARE,
+                    touch, Mth.wrapDegrees(approachYaw + crossCorr), false, 0.0F, 0.34D, 6.0F, true, true);
+            return;
+        }
+        double clampedAlong = Math.max(0.0D, alongDist);
+        double glideY = touch.y + Mth.clamp(clampedAlong * 0.175D, 0.6D, 26.0D);
+        double aimAheadAlong = Math.max(0.0D, clampedAlong - 32.0D);
+        Vec3 centerlineAim = new Vec3(touch.x - fwdX * aimAheadAlong, glideY, touch.z - fwdZ * aimAheadAlong);
+        double speedFrac = Mth.clamp(0.32D + (clampedAlong / 135.0D) * 0.14D, 0.32D, 0.46D);
+        PlaneFlightController.submitOrder(ucav, PlaneFlightController.FlightMode.LANDING_GLIDE,
+                centerlineAim, yawTowards(hp, centerlineAim), false, 0.0F,
+                speedFrac, 22.0F, true, true);
     }
 
     private void flyOrbit(VehicleEntity ucav, Vec3 center, double radius, double agl, double speedFrac) {

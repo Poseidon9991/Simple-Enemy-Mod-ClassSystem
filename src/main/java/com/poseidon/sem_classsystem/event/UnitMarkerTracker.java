@@ -29,7 +29,9 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.PotionItem;
 import net.minecraft.world.item.alchemy.PotionUtils;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
 import net.minecraftforge.common.capabilities.ForgeCapabilities;
+import net.minecraftforge.event.AddReloadListenerEvent;
 import net.minecraftforge.event.OnDatapackSyncEvent;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
@@ -236,6 +238,17 @@ public final class UnitMarkerTracker {
                 brigades.setSquadLeader(ownerId, sqId, best.getUUID());
             }
         }
+    }
+
+    // Runs right after SBW's DataLoader.SERVER_LISTENER finishes loading sbw/vehicles datapacks,
+    // BEFORE spawn chunks load vehicle entities and populate DataLoader.JSON_OBJECT_CACHE.
+    @SubscribeEvent(priority = EventPriority.LOW)
+    public static void onAddReloadListeners(AddReloadListenerEvent event) {
+        event.addListener((ResourceManagerReloadListener) rm -> {
+            if (com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()) {
+                com.poseidon.sem_classsystem.compat.sbw.SbwCompat.patchVehicleData();
+            }
+        });
     }
 
     @SubscribeEvent(priority = EventPriority.HIGH)

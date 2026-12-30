@@ -173,40 +173,56 @@ public final class PlaneTerrainScanner {
         return hit.getType() != HitResult.Type.MISS;
     }
 
-    // Plans an approach corridor onto a RunwayBlock or flat landing spot (IAF 60m upwind of touchdown).
+    // Plans a realistic shallow final-approach corridor onto a RunwayBlock or flat landing spot:
+    // IAF sits 135m upwind at +24m (~10 deg glideslope) so fixed-wing aircraft fly a proper
+    // final approach -> nose-up flare -> forward touchdown -> ground braking rollout.
     public static ApproachPlan planLandingApproach(Level level, BlockPos targetPos, @Nullable BlockState targetState) {
+        boolean isDepotPad = targetState != null
+                && targetState.getBlock() instanceof com.poseidon.sem_classsystem.block.VehicleDepotBlock;
         double touchY;
-        if (targetState != null && targetState.getBlock() instanceof com.poseidon.sem_classsystem.block.VehicleDepotBlock) {
+        if (isDepotPad) {
             // VehicleDepotBlock and RunwayBlock (which extends it) have empty collision shapes -> real wheel deck is targetPos.getY()
             touchY = targetPos.getY();
         } else {
             int surf = surfaceAtLoaded(level, targetPos.getX(), targetPos.getZ());
             touchY = surf != Integer.MIN_VALUE ? surf : (targetPos.getY() + 1.0D);
         }
-        Vec3 touchPos = new Vec3(targetPos.getX() + 0.5D, touchY, targetPos.getZ() + 0.5D);
+        Vec3 padPos = new Vec3(targetPos.getX() + 0.5D, touchY, targetPos.getZ() + 0.5D);
         float bestYaw;
         if (targetState != null && targetState.getBlock() instanceof RunwayBlock) {
             bestYaw = RunwayBlock.runwayYawDegrees(targetState);
         } else {
-            // Find clearest inbound approach direction (lowest obstacle profile 20..70m upwind)
+            // Find clearest inbound approach + rollout corridor (lowest obstacles 30..135m upwind & flat rollout 12..38m downwind)
             bestYaw = 0.0F;
-            double lowestObstacle = Double.MAX_VALUE;
+            double bestPenalty = Double.MAX_VALUE;
             for (int i = 0; i < 8; i++) {
                 float flyYaw = i * 45.0F;
                 double rad = Math.toRadians(flyYaw);
                 double fx = -Math.sin(rad);
                 double fz = Math.cos(rad);
-                double worst = 0.0D;
-                for (double d : new double[]{20.0D, 38.0D, 58.0D}) {
-                    int bx = Mth.floor(touchPos.x - fx * d);
-                    int bz = Mth.floor(touchPos.z - fz * d);
+                double penalty = 0.0D;
+                for (double d : new double[]{30.0D, 65.0D, 100.0D, 135.0D}) {
+                    int bx = Mth.floor(padPos.x - fx * d);
+                    int bz = Mth.floor(padPos.z - fz * d);
                     int sh = surfaceAtLoaded(level, bx, bz);
                     if (sh != Integer.MIN_VALUE) {
-                        worst = Math.max(worst, sh - touchPos.y);
+                        double clearanceNeeded = d * 0.16D;
+                        penalty = Math.max(penalty, (sh - padPos.y) - clearanceNeeded * 0.5D);
                     }
                 }
-                if (worst < lowestObstacle) {
-                    lowestObstacle = worst;
+                for (double d : new double[]{12.0D, 24.0D, 36.0D}) {
+                    int bx = Mth.floor(padPos.x + fx * d);
+                    int bz = Mth.floor(padPos.z + fz * d);
+                    int sh = surfaceAtLoaded(level, bx, bz);
+                    if (sh != Integer.MIN_VALUE) {
+                        double diff = Math.abs(sh - padPos.y);
+                        if (diff > 2.0D) {
+                            penalty += diff * 1.4D;
+                        }
+                    }
+                }
+                if (penalty < bestPenalty) {
+                    bestPenalty = penalty;
                     bestYaw = flyYaw;
                 }
             }
@@ -214,7 +230,27 @@ public final class PlaneTerrainScanner {
         double rad = Math.toRadians(bestYaw);
         double fx = -Math.sin(rad);
         double fz = Math.cos(rad);
-        Vec3 iaf = new Vec3(touchPos.x - fx * 62.0D, touchPos.y + 24.0D, touchPos.z - fz * 62.0D);
+
+        // If approaching a Runway/Depot pad and 18m upwind is flat tarmac, set touchdown 16m before the pad
+        // so forward rollout decelerates cleanly right across the Runway block.
+        Vec3 touchPos = padPos;
+        if (isDepotPad) {
+            boolean flatUpwind = true;
+            for (double d : new double[]{6.0D, 12.0D, 18.0D}) {
+                int bx = Mth.floor(padPos.x - fx * d);
+                int bz = Mth.floor(padPos.z - fz * d);
+                int sh = surfaceAtLoaded(level, bx, bz);
+                if (sh == Integer.MIN_VALUE || Math.abs(sh - touchY) > 1.5D) {
+                    flatUpwind = false;
+                    break;
+                }
+            }
+            if (flatUpwind) {
+                touchPos = new Vec3(padPos.x - fx * 16.0D, touchY, padPos.z - fz * 16.0D);
+            }
+        }
+
+        Vec3 iaf = new Vec3(touchPos.x - fx * 135.0D, touchPos.y + 24.0D, touchPos.z - fz * 135.0D);
         return new ApproachPlan(bestYaw, iaf, touchPos);
     }
 

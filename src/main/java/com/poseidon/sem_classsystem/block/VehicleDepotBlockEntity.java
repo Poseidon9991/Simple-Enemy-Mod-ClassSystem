@@ -160,7 +160,7 @@ public class VehicleDepotBlockEntity extends BlockEntity implements Container, M
         AABB padBox = isPier
                 ? new AABB(pos).inflate(14.0D, 8.0D, 14.0D)
                 : (isRunway
-                        ? new AABB(pos).inflate(8.5D, 4.0D, 8.5D)
+                        ? new AABB(pos).inflate(12.0D, 4.5D, 12.0D)
                         : new AABB(pos).inflate(4.5D, 2.5D, 4.5D));
         List<Entity> nearby = sl.getEntities((Entity) null, padBox,
                 e -> e.isAlive() && SbwCompat.isVehicle(e)

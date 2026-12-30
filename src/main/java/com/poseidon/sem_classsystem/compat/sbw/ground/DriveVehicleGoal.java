@@ -76,6 +76,29 @@ public class DriveVehicleGoal extends Goal {
     private Vec3 lastArtyMissionPos = null;
     private boolean hadArtyMission = false;
     private int artyScootCount = 0;
+    private boolean m270CabPivotActive = false;
+    @Nullable
+    private Vec3 lastMoveOrderDest = null;
+    private boolean moveOrderArrived = false;
+
+    public static boolean shouldDriveToMoveDest(double distSq, double arriveRadius,
+                                                double resumeRadius, boolean alreadyArrived) {
+        double threshold = alreadyArrived ? resumeRadius : arriveRadius;
+        return distSq > threshold * threshold;
+    }
+
+    // Pure single-seat M270 cab-clearance pivot state machine:
+    // - Only pivots when the ballistic solution elevation is below the 30-deg cab roof (< 32 deg)
+    //   and target bearing sits inside the +-50 deg cab block (<= 54 deg).
+    // - Once committed to pivoting, stays committed until |relYaw| >= 68 deg (hysteresis) so
+    //   single-seat M270 never twitches between stop/aim/pivot on alternating ticks.
+    public static boolean updateM270CabPivotState(boolean wasPivoting, double relYawAbsDeg,
+                                                  double launchElevDeg) {
+        if (launchElevDeg >= 32.0D) {
+            return false;
+        }
+        return wasPivoting ? (relYawAbsDeg < 68.0D) : (relYawAbsDeg <= 54.0D);
+    }
 
     public DriveVehicleGoal(Mob unit) {
         this.unit = unit;
@@ -146,6 +169,9 @@ public class DriveVehicleGoal extends Goal {
         this.artyScootDest = null;
         this.lastArtyMissionPos = null;
         this.hadArtyMission = false;
+        this.m270CabPivotActive = false;
+        this.lastMoveOrderDest = null;
+        this.moveOrderArrived = false;
         this.dismountedForFight = false;
         this.dismountedAssaulters.clear();
         resetDepotProgress();
@@ -172,6 +198,9 @@ public class DriveVehicleGoal extends Goal {
         this.artyScootDest = null;
         this.lastArtyMissionPos = null;
         this.hadArtyMission = false;
+        this.m270CabPivotActive = false;
+        this.lastMoveOrderDest = null;
+        this.moveOrderArrived = false;
         this.dismountedForFight = false;
         this.dismountedAssaulters.clear();
         resetDepotProgress();
@@ -299,10 +328,15 @@ public class DriveVehicleGoal extends Goal {
         } else if (moveOrder && this.unit instanceof PmcUnitEntity pmc) {
             Vec3 dest = pmc.getMoveToTarget();
             if (dest != null && dest.lengthSqr() > 1.0E-4D) {
+                if (this.lastMoveOrderDest == null || this.lastMoveOrderDest.distanceToSqr(dest) > 2.25D) {
+                    this.lastMoveOrderDest = dest;
+                    this.moveOrderArrived = false;
+                }
                 Vec3 spaced = applyConvoyOffset(vehicle, dest);
                 double dx = vehicle.getX() - spaced.x;
                 double dz = vehicle.getZ() - spaced.z;
-                if (dx * dx + dz * dz > 7.5D * 7.5D) {
+                if (shouldDriveToMoveDest(dx * dx + dz * dz, 7.5D, 15.0D, this.moveOrderArrived)) {
+                    this.moveOrderArrived = false;
                     this.combatMoveState = 0;
                     VehicleCrewCoordinator.setVehicleStatus(vehicle, "CONVOY");
                     if (prepareVlsMove(vehicle)) {
@@ -310,6 +344,7 @@ public class DriveVehicleGoal extends Goal {
                     }
                 } else {
                     // Arrived at commanded spot: hold there and engage without chasing enemies away
+                    this.moveOrderArrived = true;
                     this.combatMoveState = 0;
                     VehicleCrewCoordinator.setVehicleStatus(vehicle, "COMBAT");
                     GroundVehicleNavigator.stop(vehicle);
@@ -628,6 +663,7 @@ public class DriveVehicleGoal extends Goal {
 
         if (missionPos == null) {
             this.hadArtyMission = false;
+            this.m270CabPivotActive = false;
             if (vehicle instanceof SodayoPickUpRocketEntity sodayo && !sodayo.getLockTurret()) {
                 sodayo.setLockTurret(true);
             }
@@ -671,9 +707,11 @@ public class DriveVehicleGoal extends Goal {
             }
         }
         if (this.artyMoveState == 1) {
+            this.m270CabPivotActive = false;
             this.navigator.driveToward(vehicle, this.unit, missionPos);
             return;
         } else if (this.artyMoveState == -1 || (holdPos && distSq < minArtyRange * minArtyRange)) {
+            this.m270CabPivotActive = false;
             // Hard minimum artillery deadzone: never shoot direct/close-range like a tank
             if (!holdPos) {
                 Vec3 away = vehicle.position().subtract(missionPos);
@@ -686,12 +724,30 @@ public class DriveVehicleGoal extends Goal {
             }
             return;
         } else if (holdPos && distSq > maxArtyRange * maxArtyRange) {
+            this.m270CabPivotActive = false;
             GroundVehicleNavigator.stop(vehicle);
             return;
         } else {
             if (VehicleWeapons.needsHullFacingForArtillery(vehicle, missionPos)) {
                 this.navigator.faceBearing(vehicle, missionPos);
                 return;
+            }
+            // Single-seat M270 cab-clearance phase: commit to neutral-pivoting the tracked hull sideways
+            // ONLY when the ballistic solution sits below the 30-deg cab roof AND within +-54 deg of the nose.
+            // Never fights GroundVehicleNavigator.stop() or turret slew on alternating ticks.
+            if (DragonRiseCompat.isM270(vehicle)) {
+                Vec3 toT = missionPos.subtract(vehicle.position());
+                double relYawAbs = toT.horizontalDistanceSqr() > 1.0D
+                        ? Math.abs(Mth.wrapDegrees(Math.toDegrees(Math.atan2(-toT.x, toT.z)) - vehicle.getYRot()))
+                        : 90.0D;
+                double launchElev = VehicleWeapons.estimateArtilleryLaunchElevDeg(vehicle, this.unit, missionPos);
+                this.m270CabPivotActive = updateM270CabPivotState(this.m270CabPivotActive, relYawAbs, launchElev);
+                if (this.m270CabPivotActive) {
+                    this.navigator.faceBearing(vehicle, angledPoint(vehicle, missionPos, 78.0D));
+                    return;
+                }
+            } else {
+                this.m270CabPivotActive = false;
             }
             GroundVehicleNavigator.stop(vehicle);
             if (UltimaRatioCompat.isCaesar(vehicle) && vehicle.getDeltaMovement().horizontalDistanceSqr() < 0.01D) {
@@ -711,12 +767,6 @@ public class DriveVehicleGoal extends Goal {
                 this.artyShotsSinceScoot = 0;
                 this.artyScootTicks = 120;
             }
-        } else if (!holdPos && DragonRiseCompat.isM270AngleRestricted(vehicle)
-                && Math.abs(vehicle.getTurretXRot() - vehicle.getTurretXRotO()) < 0.15F
-                && Math.abs(Mth.degreesDifference(vehicle.getTurretYRotO(), vehicle.getTurretYRot())) < 0.15F) {
-            // Launcher finished slewing and final solution is still blocked by the M270 cab (<30 deg over nose):
-            // pivot hull 70 deg sideways so the launcher clears the cab and fires.
-            this.navigator.faceBearing(vehicle, angledPoint(vehicle, missionPos, 70.0D));
         }
     }
 
@@ -1147,18 +1197,28 @@ public class DriveVehicleGoal extends Goal {
         if (order == OrderType.MOVE_TO_POSITION) {
             Vec3 dest = pmc.getMoveToTarget();
             if (dest != null && dest.lengthSqr() > 1.0E-4D) {
+                if (this.lastMoveOrderDest == null || this.lastMoveOrderDest.distanceToSqr(dest) > 2.25D) {
+                    this.lastMoveOrderDest = dest;
+                    this.moveOrderArrived = false;
+                }
                 Vec3 spaced = applyConvoyOffset(vehicle, dest);
                 double dx = vehicle.getX() - spaced.x;
                 double dz = vehicle.getZ() - spaced.z;
-                if (dx * dx + dz * dz > 6.5D * 6.5D) {
+                if (shouldDriveToMoveDest(dx * dx + dz * dz, 6.5D, 14.0D, this.moveOrderArrived)) {
+                    this.moveOrderArrived = false;
                     VehicleCrewCoordinator.setVehicleStatus(vehicle, "CONVOY");
                     if (prepareVlsMove(vehicle)) {
                         this.navigator.driveToward(vehicle, this.unit, spaced);
                     }
                     return;
                 }
+                this.moveOrderArrived = true;
             }
-        } else if (order == OrderType.FOLLOW_COMMANDER
+        } else {
+            this.lastMoveOrderDest = null;
+            this.moveOrderArrived = false;
+        }
+        if (order == OrderType.FOLLOW_COMMANDER
                 || order == OrderType.FORM_WEDGE
                 || order == OrderType.FORM_COLUMN) {
             UUID ownerId = pmc.getOwnerUUID();

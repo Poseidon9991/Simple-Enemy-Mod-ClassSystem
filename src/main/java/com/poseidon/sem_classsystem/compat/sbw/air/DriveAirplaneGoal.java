@@ -88,6 +88,38 @@ public class DriveAirplaneGoal extends Goal {
         return 36.0D;
     }
 
+    public static final int ORDER_GATE_HOLD = 0;
+    public static final int ORDER_GATE_MOVE = 1;
+    public static final int ORDER_GATE_FOLLOW = 2;
+
+    // Pure combat-engagement gate for ordered fixed-wing aircraft (unit-testable):
+    // ensures fighters & CAS planes auto-engage hostile aircraft & vehicles on HOLD, MOVE, and FOLLOW/ESCORT
+    // instead of silently suppressing combat whenever orbit radius (>175m) exceeds a tight leash.
+    public static boolean shouldEngageDuringOrder(int orderGate, boolean targetIsAir,
+                                                  double distPlaneToTarget, double distAnchorToPlane,
+                                                  double distAnchorToTarget, double roleOrbitRadius,
+                                                  boolean underThreat) {
+        if (underThreat) return true;
+        double selfRange = targetIsAir ? 260.0D : 190.0D;
+        if (distPlaneToTarget <= selfRange) return true;
+        return switch (orderGate) {
+            case ORDER_GATE_HOLD -> {
+                double holdZone = Math.max(targetIsAir ? 360.0D : 260.0D, roleOrbitRadius + (targetIsAir ? 185.0D : 110.0D));
+                yield distAnchorToTarget <= holdZone;
+            }
+            case ORDER_GATE_MOVE -> {
+                double destZone = Math.max(targetIsAir ? 380.0D : 280.0D, roleOrbitRadius + (targetIsAir ? 200.0D : 130.0D));
+                yield distAnchorToTarget <= destZone;
+            }
+            case ORDER_GATE_FOLLOW -> {
+                double leashRadius = roleOrbitRadius + 145.0D;
+                yield distAnchorToPlane <= leashRadius
+                        || distAnchorToTarget <= Math.max(targetIsAir ? 360.0D : 260.0D, leashRadius);
+            }
+            default -> true;
+        };
+    }
+
     private final Mob unit;
     @Nullable
     private VehicleEntity activeVehicle;
@@ -123,6 +155,8 @@ public class DriveAirplaneGoal extends Goal {
     private BlockPos approachTargetPos = null;
     private boolean approachPlanLoaded = false;
     private boolean passedIaf = false;
+    private boolean landingRollout = false;
+    private int rolloutTicks = 0;
 
     private double orbitAngleRad = Double.NaN;
     private Vec3 orbitCenter = null;
@@ -253,6 +287,8 @@ public class DriveAirplaneGoal extends Goal {
         this.approachPlan = null;
         this.approachTargetPos = null;
         this.passedIaf = false;
+        this.landingRollout = false;
+        this.rolloutTicks = 0;
         this.orbitAngleRad = Double.NaN;
         this.orbitCenter = null;
         this.rtbAlertSent = false;
@@ -314,6 +350,8 @@ public class DriveAirplaneGoal extends Goal {
             this.approachPlan = null;
             this.approachTargetPos = null;
             this.passedIaf = false;
+            this.landingRollout = false;
+            this.rolloutTicks = 0;
             this.orbitCenter = null;
         }
 
@@ -553,45 +591,64 @@ public class DriveAirplaneGoal extends Goal {
             this.cargoDroppedOnPass = false;
         }
 
-        // 6A2. Explicit player movement / hold orders override autonomous combat chasing (NOT explicit attack orders!)
+        // 6A2. Player movement / hold / escort orders with automatic vehicle-vs-vehicle self-defense & engagement!
+        //      Unlike CEASE_FIRE, HOLD / MOVE / FOLLOW aircraft still engage hostile aircraft & ground vehicles
+        //      in their patrol/defense envelope instead of requiring a manual map "Attack That" mark.
         String patrolStatus = getAirMode(this.unit) == AIR_MODE_CAP ? "CAP" : "PATROL";
         if (casMission == null && designatedEmptyVeh == null) {
+            double roleOrbit = orbitRadiusForRole(planeRole);
+            boolean targetIsAir = target != null && VehicleWeapons.isAirEntity(target);
+            double distPlaneToTarget = target != null
+                    ? Math.hypot(target.getX() - plane.getX(), target.getZ() - plane.getZ())
+                    : Double.MAX_VALUE;
+            boolean underThreat = VehicleCrewCoordinator.wasDamagedRecently(plane, 60L)
+                    || VehicleCrewCoordinator.hasActiveLockWarning(plane);
+
             if (holdPos) {
-                closeStealthBayIfF35(plane);
-                UltimaRatioCompat.setA400mRampOpen(plane, false);
-                UnitCrewAdapter.setInCombat(this.unit, false);
-                resetAttackState();
-                VehicleCrewCoordinator.setVehicleStatus(plane, "HOLD");
                 if (this.orbitCenter == null) {
                     this.orbitCenter = plane.position();
                 }
-                double holdAgl = cruiseAgl + roleAltBonus(planeRole);
-                flyOrbit(plane, this.orbitCenter, orbitRadiusForRole(planeRole), holdAgl, 0.78D,
-                        planeRole == HullClassifier.Role.PLANE_GUNSHIP ? -1.0D : 1.0D);
-                return;
+                double distAnchorToTarget = target != null
+                        ? Math.hypot(target.getX() - this.orbitCenter.x, target.getZ() - this.orbitCenter.z)
+                        : Double.MAX_VALUE;
+                double distAnchorToPlane = Math.hypot(this.orbitCenter.x - plane.getX(), this.orbitCenter.z - plane.getZ());
+                boolean engageHold = target != null && !ceaseFire
+                        && shouldEngageDuringOrder(ORDER_GATE_HOLD, targetIsAir, distPlaneToTarget,
+                                distAnchorToPlane, distAnchorToTarget, roleOrbit, underThreat);
+                if (!engageHold) {
+                    closeStealthBayIfF35(plane);
+                    UltimaRatioCompat.setA400mRampOpen(plane, false);
+                    UnitCrewAdapter.setInCombat(this.unit, false);
+                    resetAttackState();
+                    VehicleCrewCoordinator.setVehicleStatus(plane, "HOLD");
+                    double holdAgl = cruiseAgl + roleAltBonus(planeRole);
+                    flyOrbit(plane, this.orbitCenter, roleOrbit, holdAgl, 0.78D,
+                            planeRole == HullClassifier.Role.PLANE_GUNSHIP ? -1.0D : 1.0D);
+                    return;
+                }
             }
             if (moveOrder && this.unit instanceof PmcUnitEntity pmc) {
                 Vec3 dest = pmc.getMoveToTarget();
                 if (dest != null && dest.lengthSqr() > 1.0E-4D) {
                     double distDest = Math.hypot(dest.x - plane.getX(), dest.z - plane.getZ());
-                    if (distDest > 108.0D) {
+                    double distDestToTarget = target != null
+                            ? Math.hypot(target.getX() - dest.x, target.getZ() - dest.z)
+                            : Double.MAX_VALUE;
+                    boolean engageMove = target != null && !ceaseFire
+                            && shouldEngageDuringOrder(ORDER_GATE_MOVE, targetIsAir, distPlaneToTarget,
+                                    distDest, distDestToTarget, roleOrbit, underThreat);
+                    if (!engageMove) {
                         closeStealthBayIfF35(plane);
                         UnitCrewAdapter.setInCombat(this.unit, false);
                         resetAttackState();
                         VehicleCrewCoordinator.setVehicleStatus(plane, patrolStatus);
                         this.orbitCenter = dest;
-                        flyDynamicTransit(plane, planeRole, dest, distDest, cruiseAgl, formationAltOffset(plane));
-                        return;
-                    }
-                    // Arrived at destination: only engage enemies near destination, never chase enemies back!
-                    if (target == null || target.position().distanceToSqr(dest) > 140.0D * 140.0D) {
-                        closeStealthBayIfF35(plane);
-                        UnitCrewAdapter.setInCombat(this.unit, false);
-                        resetAttackState();
-                        VehicleCrewCoordinator.setVehicleStatus(plane, patrolStatus);
-                        this.orbitCenter = dest;
-                        flyOrbit(plane, dest, orbitRadiusForRole(planeRole), cruiseAgl + roleAltBonus(planeRole), 0.78D,
-                                planeRole == HullClassifier.Role.PLANE_GUNSHIP ? -1.0D : 1.0D);
+                        if (distDest > roleOrbit + 40.0D) {
+                            flyDynamicTransit(plane, planeRole, dest, distDest, cruiseAgl, formationAltOffset(plane));
+                        } else {
+                            flyOrbit(plane, dest, roleOrbit, cruiseAgl + roleAltBonus(planeRole), 0.78D,
+                                    planeRole == HullClassifier.Role.PLANE_GUNSHIP ? -1.0D : 1.0D);
+                        }
                         return;
                     }
                 }
@@ -601,7 +658,13 @@ public class DriveAirplaneGoal extends Goal {
                 Player owner = ownerId != null ? plane.level().getPlayerByUUID(ownerId) : null;
                 if (owner != null && owner.isAlive()) {
                     double distOwner = Math.hypot(owner.getX() - plane.getX(), owner.getZ() - plane.getZ());
-                    if (distOwner > 165.0D) {
+                    double distOwnerToTarget = target != null
+                            ? Math.hypot(target.getX() - owner.getX(), target.getZ() - owner.getZ())
+                            : Double.MAX_VALUE;
+                    boolean engageFollow = target != null && !ceaseFire
+                            && shouldEngageDuringOrder(ORDER_GATE_FOLLOW, targetIsAir, distPlaneToTarget,
+                                    distOwner, distOwnerToTarget, roleOrbit, underThreat);
+                    if (!engageFollow && distOwner > roleOrbit + 90.0D) {
                         closeStealthBayIfF35(plane);
                         UnitCrewAdapter.setInCombat(this.unit, false);
                         resetAttackState();
@@ -637,9 +700,12 @@ public class DriveAirplaneGoal extends Goal {
             Entity combatEntity = lockedMissionEnt != null ? lockedMissionEnt
                     : (designatedEmptyVeh != null ? designatedEmptyVeh : target);
             // Parked/grounded aircraft (e.g. empty jet/heli on tarmac) must be struck via CAS attack run, not A2A dogfight!
+            // Check the ROOT vehicle's onGround() because a seated pilot's own onGround() stays true after boarding!
+            Entity combatRoot = combatEntity != null && combatEntity.getVehicle() != null
+                    ? combatEntity.getVehicle() : combatEntity;
             boolean airTarget = combatEntity != null
                     && VehicleWeapons.isAirEntity(combatEntity)
-                    && !combatEntity.onGround();
+                    && !combatRoot.onGround();
             if (airTarget && (planeRole == HullClassifier.Role.PLANE_FIGHTER
                     || VehicleWeapons.hasAirToAirCapability(plane))) {
                 VehicleCrewCoordinator.setVehicleStatus(plane, "DOGFIGHT");
@@ -1658,9 +1724,14 @@ public class DriveAirplaneGoal extends Goal {
         // RunwayBlock extends VehicleDepotBlock (empty collision shape) -> real wheel deck is runwayPos.getY()!
         Vec3 padCenter = Vec3.atBottomCenterOf(runwayPos);
         double dHorizSq = horizDistSq(plane.position(), padCenter);
-        boolean landed = isSafelyGroundedAt(plane, padCenter.y, 1.0D) && dHorizSq <= 8.5D * 8.5D;
+        double hSpeedSq = plane.getDeltaMovement().horizontalDistanceSqr();
+        boolean stoppedOnPad = isSafelyGroundedAt(plane, padCenter.y, 1.2D)
+                && hSpeedSq <= 0.11D * 0.11D
+                && (dHorizSq <= 11.5D * 11.5D || (this.landingRollout && this.rolloutTicks >= 180));
 
-        if (landed) {
+        if (stoppedOnPad) {
+            this.landingRollout = false;
+            this.rolloutTicks = 0;
             AircraftCountermeasures.refillCountermeasures(plane);
             VehicleCrewCoordinator.setVehicleStatus(plane, "PARKED");
             submit(plane, PlaneFlightController.FlightMode.PARKED, padCenter,
@@ -1719,12 +1790,14 @@ public class DriveAirplaneGoal extends Goal {
         }
         resetDepotProgress();
         VehicleCrewCoordinator.setVehicleStatus(plane, BoardVehicleGoal.isDepotRtb(this.unit) ? "RTB" : "LANDING");
-        flyLandingApproach(plane, runwayPos, sl.isLoaded(runwayPos) ? sl.getBlockState(runwayPos) : null, cruiseAgl);
+        flyLandingApproach(plane, runwayPos, sl.isLoaded(runwayPos) ? sl.getBlockState(runwayPos) : null, cruiseAgl, padCenter);
     }
 
     private void parkAndDismountCrew(VehicleEntity plane) {
         BoardVehicleGoal.clearParkDepot(this.unit);
         resetDepotProgress();
+        this.landingRollout = false;
+        this.rolloutTicks = 0;
         this.rtbAlertSent = false;
         UnitCrewAdapter.data(this.unit).putBoolean(NBT_PLANE_PARKED, true);
         UnitCrewAdapter.data(this.unit).remove(NBT_PLANE_TAKEOFF);
@@ -1750,22 +1823,37 @@ public class DriveAirplaneGoal extends Goal {
         double groundY = surfY != Integer.MIN_VALUE ? surfY : (landPos.getY() + 1.0D);
         Vec3 touch = new Vec3(landPos.getX() + 0.5D, groundY, landPos.getZ() + 0.5D);
         double dHorizSq = horizDistSq(plane.position(), touch);
-        if (isSafelyGroundedAt(plane, touch.y, 0.85D) && dHorizSq <= 7.0D * 7.0D) {
+        double hSpeedSq = plane.getDeltaMovement().horizontalDistanceSqr();
+        boolean stoppedRollout = this.landingRollout
+                && hSpeedSq <= 0.085D * 0.085D
+                && (plane.onGround() || PlaneTerrainScanner.aglAt(plane) <= 1.1D || this.rolloutTicks >= 95);
+        boolean parkedAtSpot = isSafelyGroundedAt(plane, touch.y, 1.0D)
+                && dHorizSq <= 10.0D * 10.0D && hSpeedSq <= 0.085D * 0.085D;
+        if (stoppedRollout || parkedAtSpot) {
+            this.landingRollout = false;
+            this.rolloutTicks = 0;
             CompoundTag tag = UnitCrewAdapter.data(this.unit);
             tag.remove(NBT_PLANE_LAND_POS);
             tag.putBoolean(NBT_PLANE_PARKED, true);
             this.rtbAlertSent = false;
             VehicleCrewCoordinator.setVehicleStatus(plane, "PARKED");
-            submit(plane, PlaneFlightController.FlightMode.PARKED, touch,
+            submit(plane, PlaneFlightController.FlightMode.PARKED, plane.position(),
                     plane.getYRot(), false, 0.0F, 0.0D, 0.0F, true, true);
             return;
         }
         VehicleCrewCoordinator.setVehicleStatus(plane, "LANDING");
         BlockState st = plane.level().isLoaded(landPos) ? plane.level().getBlockState(landPos) : null;
-        flyLandingApproach(plane, landPos, st, cruiseAgl);
+        flyLandingApproach(plane, landPos, st, cruiseAgl, null);
     }
 
-    private void flyLandingApproach(VehicleEntity plane, BlockPos targetPos, @Nullable BlockState state, double cruiseAgl) {
+    // Realistic fixed-wing landing state machine:
+    //   1. Inbound to IAF (135m upwind @ +24m)
+    //   2. Final Approach Glideslope (LANDING_GLIDE, nose-forward airspeed, aligned centerline)
+    //   3. Nose-Up Flare & Forward Touchdown (LANDING_FLARE, flying speed maintained until wheels touch!)
+    //   4. Ground Braking Rollout & optional Taxi to Runway Pad (LANDING_ROLLOUT -> PARKED)
+    //   + Clean Go-Around if overshooting high instead of stalling/hovering mid-air!
+    private void flyLandingApproach(VehicleEntity plane, BlockPos targetPos, @Nullable BlockState state,
+                                    double cruiseAgl, @Nullable Vec3 taxiToPadCenter) {
         boolean loadedNow = plane.level().isLoaded(targetPos);
         if (this.approachPlan == null || !targetPos.equals(this.approachTargetPos)
                 || (loadedNow && !this.approachPlanLoaded)) {
@@ -1773,40 +1861,107 @@ public class DriveAirplaneGoal extends Goal {
             this.approachPlanLoaded = loadedNow;
             this.approachPlan = PlaneTerrainScanner.planLandingApproach(plane.level(), targetPos, state);
             this.passedIaf = false;
+            this.landingRollout = false;
+            this.rolloutTicks = 0;
         }
         Vec3 hp = plane.position();
         Vec3 touch = this.approachPlan.touchPos();
-        double distTouchSq = horizDistSq(hp, touch);
-        boolean gearDown = distTouchSq <= 95.0D * 95.0D;
+        float approachYaw = this.approachPlan.approachYaw();
 
+        // Phase 4: Already touched down -> smooth wheel/airbrake rollout (and optional taxi onto Runway pad)
+        if (this.landingRollout) {
+            this.rolloutTicks++;
+            double hSpeed = plane.getDeltaMovement().horizontalDistance();
+            if (taxiToPadCenter != null) {
+                double padDist = Math.hypot(taxiToPadCenter.x - hp.x, taxiToPadCenter.z - hp.z);
+                if (hSpeed <= 0.24D && padDist > 7.5D && this.rolloutTicks < 180) {
+                    // Gently taxi along the ground to center on the Runway block for repair/rearm
+                    submit(plane, PlaneFlightController.FlightMode.LANDING_ROLLOUT,
+                            taxiToPadCenter, yawTowards(hp, taxiToPadCenter),
+                            false, 0.0F, 0.12D, 0.0F, true, false);
+                    return;
+                }
+            }
+            submit(plane, PlaneFlightController.FlightMode.LANDING_ROLLOUT,
+                    taxiToPadCenter != null ? taxiToPadCenter : touch, approachYaw,
+                    false, 0.0F, 0.0D, 0.0F, true, true);
+            return;
+        }
+
+        double rad = Math.toRadians(approachYaw);
+        double fwdX = -Math.sin(rad);
+        double fwdZ = Math.cos(rad);
+        double rightX = Math.cos(rad);
+        double rightZ = Math.sin(rad);
+
+        double alongDist = (touch.x - hp.x) * fwdX + (touch.z - hp.z) * fwdZ;
+        double crossErr = (hp.x - touch.x) * rightX + (hp.z - touch.z) * rightZ;
+        double distTouchSq = horizDistSq(hp, touch);
+        double agl = PlaneTerrainScanner.aglAt(plane);
+        boolean gearDown = distTouchSq <= 155.0D * 155.0D;
+
+        // Phase 1: Fly to Initial Approach Fix (135m upwind) to align cleanly with runway axis
         if (!this.passedIaf) {
             Vec3 iaf = this.approachPlan.iafPos();
             double distIafSq = horizDistSq(hp, iaf);
-            if (distIafSq <= 24.0D * 24.0D || (distTouchSq <= 55.0D * 55.0D
-                    && Math.abs(Mth.wrapDegrees(this.approachPlan.approachYaw() - plane.getYRot())) < 35.0F)) {
+            boolean alreadyAlignedOnFinal = alongDist >= 42.0D && alongDist <= 155.0D
+                    && Math.abs(crossErr) <= 24.0D
+                    && Math.abs(Mth.wrapDegrees(approachYaw - plane.getYRot())) < 38.0F;
+            if (distIafSq <= 32.0D * 32.0D || alreadyAlignedOnFinal) {
                 this.passedIaf = true;
             } else {
                 double cruiseY = Math.max(iaf.y,
-                        PlaneTerrainScanner.safeCruiseAltitude(plane, iaf.x, iaf.z, Math.min(cruiseAgl * 0.75D, 34.0D)));
+                        PlaneTerrainScanner.safeCruiseAltitude(plane, iaf.x, iaf.z, Math.min(cruiseAgl * 0.60D, 34.0D)));
                 submit(plane, PlaneFlightController.FlightMode.CRUISE,
                         new Vec3(iaf.x, cruiseY, iaf.z),
-                        yawTowards(hp, iaf), false, 0.0F, 0.78D, 45.0F, gearDown, false);
+                        yawTowards(hp, iaf), false, 0.0F, 0.72D, 42.0F, gearDown, false);
                 return;
             }
         }
 
-        double distTouch = Math.sqrt(distTouchSq);
-        if (distTouch <= 18.0D) {
-            // Final STOL flare onto Runway pad
-            submit(plane, PlaneFlightController.FlightMode.LANDING_FLARE,
-                    touch, this.approachPlan.approachYaw(), false, 0.0F, 0.25D, 8.0F, true, true);
-        } else {
-            double glideY = touch.y + Math.min(26.0D, distTouch * 0.34D);
-            submit(plane, PlaneFlightController.FlightMode.LANDING_GLIDE,
-                    new Vec3(touch.x, glideY, touch.z),
-                    yawTowards(hp, touch), false, 0.0F, Mth.clamp(distTouch / 65.0D, 0.36D, 0.68D),
-                    24.0F, true, true);
+        // Touchdown detection: transition into ground braking rollout as soon as wheels contact runway/ground
+        if (plane.onGround() || (agl <= 0.85D && alongDist <= 34.0D && alongDist >= -44.0D)) {
+            this.landingRollout = true;
+            this.rolloutTicks = 0;
+            submit(plane, PlaneFlightController.FlightMode.LANDING_ROLLOUT,
+                    taxiToPadCenter != null ? taxiToPadCenter : touch, approachYaw,
+                    false, 0.0F, 0.0D, 0.0F, true, true);
+            return;
         }
+
+        // Missed-approach Go-Around: if aircraft passed >18m past touchdown while still high (or way off centerline),
+        // climb smoothly back to IAF instead of stalling/hovering backwards like a helicopter!
+        if ((alongDist < -18.0D && agl > 6.5D) || (Math.abs(crossErr) > 28.0D && alongDist < 34.0D && agl > 8.0D)) {
+            this.passedIaf = false;
+            Vec3 iaf = this.approachPlan.iafPos();
+            double goAroundY = Math.max(iaf.y + 8.0D, hp.y + 12.0D);
+            submit(plane, PlaneFlightController.FlightMode.CRUISE,
+                    new Vec3(iaf.x, goAroundY, iaf.z),
+                    yawTowards(hp, iaf), false, 0.0F, 0.86D, 44.0F, false, false);
+            return;
+        }
+
+        // Phase 3: Nose-up Flare onto the runway (maintain forward flying speed -> smooth main-wheel touchdown!)
+        if ((alongDist <= 26.0D && agl <= 9.0D) || (alongDist <= 14.0D && agl <= 11.5D)) {
+            float crossCorr = Mth.clamp((float) (-crossErr * 0.65D), -12.0F, 12.0F);
+            float flareYaw = Mth.wrapDegrees(approachYaw + crossCorr);
+            submit(plane, PlaneFlightController.FlightMode.LANDING_FLARE,
+                    touch, flareYaw, false, 0.0F, 0.34D, 6.0F, true, true);
+            return;
+        }
+
+        // Phase 2: Steady shallow Final Approach glideslope (~10 deg) tracking runway centerline
+        double clampedAlong = Math.max(0.0D, alongDist);
+        double glideY = touch.y + Mth.clamp(clampedAlong * 0.175D, 0.6D, 26.0D);
+        double aimAheadAlong = Math.max(0.0D, clampedAlong - 32.0D);
+        Vec3 centerlineAim = new Vec3(
+                touch.x - fwdX * aimAheadAlong,
+                glideY,
+                touch.z - fwdZ * aimAheadAlong);
+        double approachSpeedFrac = Mth.clamp(0.32D + (clampedAlong / 135.0D) * 0.14D, 0.32D, 0.46D);
+        submit(plane, PlaneFlightController.FlightMode.LANDING_GLIDE,
+                centerlineAim, yawTowards(hp, centerlineAim), false, 0.0F,
+                approachSpeedFrac, 22.0F, true, true);
     }
 
     private boolean tickRunwayQueueOrbit(VehicleEntity plane, BlockPos queuePos, double cruiseAgl) {
@@ -2055,13 +2210,18 @@ public class DriveAirplaneGoal extends Goal {
             }
         }
         LivingEntity primary = VehicleCrewCoordinator.resolvePrimaryTarget(plane, this.unit, range, preferAir, airMode);
-        if (primary != null) {
-            return primary;
+        // Never let a ground mob mask an unmanned enemy UCAV / Drone in A2A or Multirole mode!
+        if (airMode != AIR_MODE_CAS && (primary == null || !VehicleWeapons.isAirEntity(primary))) {
+            Entity unmannedAir = VehicleWeapons.resolveAirDefenseTarget(plane, this.unit, Math.min(range, 320.0D), null);
+            if (unmannedAir != null && VehicleWeapons.isAirEntity(unmannedAir)) {
+                Entity airRoot = unmannedAir.getVehicle() != null ? unmannedAir.getVehicle() : unmannedAir;
+                if (!airRoot.onGround() && (primary == null || preferAir
+                        || plane.distanceToSqr(unmannedAir) <= 240.0D * 240.0D)) {
+                    return unmannedAir;
+                }
+            }
         }
-        if (airMode != AIR_MODE_CAS) {
-            return VehicleWeapons.resolveAirDefenseTarget(plane, this.unit, Math.min(range, 260.0D), null);
-        }
-        return null;
+        return primary;
     }
 
     private static boolean isSafelyGroundedAt(VehicleEntity plane, double targetY, double margin) {

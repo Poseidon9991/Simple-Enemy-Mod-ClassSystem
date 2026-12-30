@@ -418,4 +418,169 @@ class AirRadarAndRoleTest {
         assertEquals(400.0F, com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures
                 .computeCappedAircraftDamage(400.0F, 200.0F, 1.0D, false), 0.01F);
     }
+
+    @Test
+    void m270WeaponPatchUpgradesProjectileAndEveryAmmoOverrideFromSmallRocket() {
+        com.google.gson.JsonObject rocket = new com.google.gson.JsonObject();
+        rocket.addProperty("AmmoType", "superbwarfare:small_rocket");
+        rocket.addProperty("Projectile", "superbwarfare:small_rocket");
+        rocket.addProperty("Damage", 85.0D);
+        rocket.addProperty("ExplosionDamage", 42.0D);
+        rocket.addProperty("ExplosionRadius", 6.0D);
+
+        SbwVehicleDataPatcher.applyM270WeaponPatch(rocket, "ultimaratio:thundart_rocket", true);
+
+        assertEquals("ultimaratio:thundart_rocket", rocket.get("Projectile").getAsString());
+        assertEquals(380.0D, rocket.get("Damage").getAsDouble(), 0.01D);
+        assertEquals(320.0D, rocket.get("ExplosionDamage").getAsDouble(), 0.01D);
+        assertEquals(16.0D, rocket.get("ExplosionRadius").getAsDouble(), 0.01D);
+
+        com.google.gson.JsonArray ammoArr = rocket.getAsJsonArray("AmmoType");
+        assertTrue(ammoArr.size() >= 8);
+        assertEquals("superbwarfare:medium_rocket_he", ammoArr.get(0).getAsJsonObject().get("Ammo").getAsString(),
+                "Default M270 ammo slot 0 must be medium_rocket_he");
+        for (com.google.gson.JsonElement el : ammoArr) {
+            com.google.gson.JsonObject ov = el.getAsJsonObject().getAsJsonObject("Override");
+            assertTrue(ov != null, "M270 ammo entry must have Override object");
+            assertEquals("ultimaratio:thundart_rocket", ov.get("Projectile").getAsString(),
+                    "Every M270 ammo consumer (including small_rocket fallback) must spawn the upgraded GMLRS rocket");
+        }
+    }
+
+    @Test
+    void m270WeaponPatchFallbackWithoutUltimaRatioUsesMediumRocketAndShortCharge() {
+        com.google.gson.JsonObject rocket = new com.google.gson.JsonObject();
+        rocket.addProperty("AmmoType", "superbwarfare:small_rocket");
+        rocket.addProperty("Projectile", "superbwarfare:small_rocket");
+
+        SbwVehicleDataPatcher.applyM270WeaponPatch(rocket, "superbwarfare:medium_rocket", false);
+
+        assertEquals("superbwarfare:medium_rocket", rocket.get("Projectile").getAsString());
+        assertEquals("superbwarfare:textures/overlay/vehicle/weapon/icons/medium_rocket.png",
+                rocket.get("Icon").getAsString());
+        boolean sawShort = false;
+        for (com.google.gson.JsonElement el : rocket.getAsJsonArray("AmmoType")) {
+            com.google.gson.JsonObject ov = el.getAsJsonObject().getAsJsonObject("Override");
+            assertEquals("superbwarfare:medium_rocket", ov.get("Projectile").getAsString());
+            if (ov.has("_semcsShortCharge") && ov.get("_semcsShortCharge").getAsBoolean()) {
+                sawShort = true;
+                assertTrue(ov.get("Velocity").getAsDouble() < 10.0D,
+                        "Short-range high-arc charge must use reduced velocity so M270 clears cab roof");
+            }
+        }
+        assertTrue(sawShort, "M270 patch must include short-range high-arc charges");
+    }
+
+    @Test
+    void artilleryMoveHereHysteresisAndStuckGuardPreventBackAndForthOscillation() {
+        // Arrival hysteresis: drives when > 6.5m, stops at <= 6.5m, stays parked even if coasting to 10m
+        assertTrue(com.poseidon.sem_classsystem.compat.sbw.ground.DriveVehicleGoal
+                .shouldDriveToMoveDest(10.0D * 10.0D, 6.5D, 14.0D, false));
+        assertFalse(com.poseidon.sem_classsystem.compat.sbw.ground.DriveVehicleGoal
+                .shouldDriveToMoveDest(6.0D * 6.0D, 6.5D, 14.0D, false));
+        assertFalse(com.poseidon.sem_classsystem.compat.sbw.ground.DriveVehicleGoal
+                .shouldDriveToMoveDest(10.5D * 10.5D, 6.5D, 14.0D, true),
+                "Coasting slightly past waypoint must not re-trigger reverse/forward loop");
+        assertTrue(com.poseidon.sem_classsystem.compat.sbw.ground.DriveVehicleGoal
+                .shouldDriveToMoveDest(15.0D * 15.0D, 6.5D, 14.0D, true));
+
+        // Stuck guard: never count stuck ticks while cranking engine, out of energy, or braking negative power
+        assertFalse(com.poseidon.sem_classsystem.compat.sbw.ground.GroundVehicleNavigator
+                .shouldCountStuckTick(true, false, true, false, 0.2F));
+        assertFalse(com.poseidon.sem_classsystem.compat.sbw.ground.GroundVehicleNavigator
+                .shouldCountStuckTick(false, true, true, false, 0.2F));
+        assertFalse(com.poseidon.sem_classsystem.compat.sbw.ground.GroundVehicleNavigator
+                .shouldCountStuckTick(false, false, true, false, -0.15F),
+                "Post-reverse braking through negative power must not trip stuck-reverse loop");
+        assertFalse(com.poseidon.sem_classsystem.compat.sbw.ground.GroundVehicleNavigator
+                .shouldCountStuckTick(false, false, false, true, 0.15F));
+        assertTrue(com.poseidon.sem_classsystem.compat.sbw.ground.GroundVehicleNavigator
+                .shouldCountStuckTick(false, false, true, false, 0.20F));
+    }
+
+    @Test
+    void singleSeatM270CabPivotCommitsCleanlyWithoutDriveVsAimTwitch() {
+        // High-arc shots (>= 32 deg) clear the cab roof directly: never pivot hull
+        assertFalse(com.poseidon.sem_classsystem.compat.sbw.ground.DriveVehicleGoal
+                .updateM270CabPivotState(false, 10.0D, 55.0D));
+        assertFalse(com.poseidon.sem_classsystem.compat.sbw.ground.DriveVehicleGoal
+                .updateM270CabPivotState(true, 10.0D, 55.0D));
+
+        // Flat-arc shot inside +-54 deg cab block: enters committed pivot and holds until >= 68 deg
+        assertTrue(com.poseidon.sem_classsystem.compat.sbw.ground.DriveVehicleGoal
+                .updateM270CabPivotState(false, 25.0D, 15.0D));
+        assertTrue(com.poseidon.sem_classsystem.compat.sbw.ground.DriveVehicleGoal
+                .updateM270CabPivotState(true, 60.0D, 15.0D),
+                "Must stay committed to pivot until hull clears cab hysteresis (68 deg)");
+        assertFalse(com.poseidon.sem_classsystem.compat.sbw.ground.DriveVehicleGoal
+                .updateM270CabPivotState(true, 70.0D, 15.0D),
+                "Must exit pivot and fire once hull cleared >= 68 deg");
+    }
+
+    @Test
+    void fixedWingAutoEngagesVehiclesOnFollowMoveAndHoldOrders() {
+        double fighterOrbit = 175.0D;
+        double casOrbit = 132.0D;
+
+        // Default PMC FOLLOW_COMMANDER order: fighter orbits owner at 185-217m (> old 165m bug!) and MUST auto-engage!
+        assertTrue(DriveAirplaneGoal.shouldEngageDuringOrder(
+                DriveAirplaneGoal.ORDER_GATE_FOLLOW, true, 160.0D, 195.0D, 220.0D, fighterOrbit, false),
+                "Fighter escort orbiting at 195m must auto-engage enemy aircraft without manual map mark");
+        assertTrue(DriveAirplaneGoal.shouldEngageDuringOrder(
+                DriveAirplaneGoal.ORDER_GATE_FOLLOW, false, 140.0D, 180.0D, 160.0D, casOrbit, false),
+                "CAS aircraft escorting at 180m must auto-engage enemy ground vehicles");
+        // Distant enemy far from both plane and owner while catching up (> leash) stays ignored
+        assertFalse(DriveAirplaneGoal.shouldEngageDuringOrder(
+                DriveAirplaneGoal.ORDER_GATE_FOLLOW, false, 310.0D, 450.0D, 420.0D, casOrbit, false));
+
+        // MOVE_TO_POSITION: nearby enemy jet en route or within combat zone around dest MUST auto-engage
+        assertTrue(DriveAirplaneGoal.shouldEngageDuringOrder(
+                DriveAirplaneGoal.ORDER_GATE_MOVE, true, 190.0D, 400.0D, 390.0D, fighterOrbit, false),
+                "Transiting fighter must self-defend & dogfight nearby enemy aircraft (<260m)");
+        assertTrue(DriveAirplaneGoal.shouldEngageDuringOrder(
+                DriveAirplaneGoal.ORDER_GATE_MOVE, true, 300.0D, 185.0D, 210.0D, fighterOrbit, false),
+                "Orbiting fighter at Move destination must engage enemy jet 210m from dest");
+        assertFalse(DriveAirplaneGoal.shouldEngageDuringOrder(
+                DriveAirplaneGoal.ORDER_GATE_MOVE, false, 320.0D, 500.0D, 480.0D, casOrbit, false),
+                "Far unrelated ground target outside Move zone should not derail long transit");
+
+        // HOLD_POSITION: station hold still engages air & ground threats in defense envelope
+        assertTrue(DriveAirplaneGoal.shouldEngageDuringOrder(
+                DriveAirplaneGoal.ORDER_GATE_HOLD, true, 240.0D, 175.0D, 260.0D, fighterOrbit, false));
+        assertTrue(DriveAirplaneGoal.shouldEngageDuringOrder(
+                DriveAirplaneGoal.ORDER_GATE_HOLD, false, 160.0D, 132.0D, 180.0D, casOrbit, false));
+        assertFalse(DriveAirplaneGoal.shouldEngageDuringOrder(
+                DriveAirplaneGoal.ORDER_GATE_HOLD, false, 340.0D, 132.0D, 380.0D, casOrbit, false));
+        assertTrue(DriveAirplaneGoal.shouldEngageDuringOrder(
+                DriveAirplaneGoal.ORDER_GATE_HOLD, false, 340.0D, 132.0D, 380.0D, casOrbit, true),
+                "Under active fire/lock must always allow engagement");
+    }
+
+    @Test
+    void fixedWingLandingProfileMaintainsForwardFlyingSpeedIntoFlareAndSmoothRollout() {
+        var prop = PlaneFlightController.computeLandingProfile(1.4D, false, true);
+        var heavy = PlaneFlightController.computeLandingProfile(2.2D, true, false);
+        var jet = PlaneFlightController.computeLandingProfile(3.2D, false, false);
+
+        for (var p : List.of(prop, heavy, jet)) {
+            assertTrue(p.approachSpeed() > p.touchdownSpeed(), "Approach speed must exceed touchdown speed");
+            assertTrue(p.touchdownSpeed() >= 0.38D, "Touchdown must keep real forward flying speed (never hover at 0)");
+            assertTrue(p.flarePitchDeg() <= -5.0F && p.flarePitchDeg() >= -9.0F,
+                    "Flare must pitch nose UP (-5..-9 deg), was " + p.flarePitchDeg());
+            assertTrue(p.rolloutDecel() >= 0.020D && p.rolloutDecel() <= 0.045D,
+                    "Rollout braking deceleration must stop smoothly over ~15-35 blocks");
+        }
+        assertTrue(jet.touchdownSpeed() > prop.touchdownSpeed(),
+                "Jet fighter must touch down faster than a Tom-6 biplane");
+
+        // Verify rollout distance from jet touchdown speed to full stop is realistic (~15-32 blocks)
+        double speed = jet.touchdownSpeed();
+        double rolloutDist = 0.0D;
+        while (speed > 0.025D) {
+            speed = Math.max(0.0D, speed - jet.rolloutDecel());
+            rolloutDist += speed;
+        }
+        assertTrue(rolloutDist >= 10.0D && rolloutDist <= 34.0D,
+                "Jet ground rollout braking distance should be ~10-34 blocks, was " + rolloutDist);
+    }
 }

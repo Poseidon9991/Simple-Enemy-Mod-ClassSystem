@@ -284,13 +284,15 @@ public final class VehicleCrewCoordinator {
             }
 
             double score = UnitCrewAdapter.rankTargetScore(requester, cand, dSq, recentAttacker);
+            boolean candInVehicle = cand.getVehicle() instanceof VehicleEntity;
             if (preferAir && candIsAir) {
-                score *= 0.12D;
-            } else if (isAirVeh && candIsAir && dSq <= 220.0D * 220.0D) {
-                score *= 0.42D;
+                score *= 0.10D;
+            } else if (isAirVeh && candIsAir && dSq <= 320.0D * 320.0D) {
+                score *= 0.28D;
             }
             // SEAD priority: aircraft prioritize enemy SAMs / SPAAs / emitting radars over ordinary ground troops
-            if (isAirVeh && airMode != 1 && cand.getVehicle() instanceof VehicleEntity candVeh) {
+            if (isAirVeh && airMode != 1 && candInVehicle) {
+                VehicleEntity candVeh = (VehicleEntity) cand.getVehicle();
                 boolean isSamOrAa = HullClassifier.isAirDefense(candVeh);
                 boolean isRadar = sl != null && UltimaRatioCompat.isEmittingRadar(sl, candVeh);
                 if (isSamOrAa || isRadar) {
@@ -298,9 +300,10 @@ public final class VehicleCrewCoordinator {
                 }
             }
             if (VehicleWeapons.isArmoredTarget(cand)) {
-                score *= 0.55D;
+                score *= isAirVeh ? 0.35D : 0.55D;
             }
-            if (!requester.getSensing().hasLineOfSight(cand)) {
+            // Don't penalize enclosed vehicle crew (cockpit/turret interiors frequently clip vanilla Mob LOS rays)
+            if (!(isAirVeh && candInVehicle) && !requester.getSensing().hasLineOfSight(cand)) {
                 score *= 1.65D;
             }
             if (cand == cached) {

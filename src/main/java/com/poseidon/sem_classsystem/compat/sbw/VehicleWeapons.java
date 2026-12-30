@@ -757,9 +757,11 @@ public final class VehicleWeapons {
     }
 
     public static double heightAboveGround(Entity entity) {
-        if (entity == null || entity.onGround()) return 0.0D;
-        BlockPos base = entity.blockPosition();
-        net.minecraft.world.level.Level lvl = entity.level();
+        if (entity == null) return 0.0D;
+        Entity root = entity.getVehicle() != null ? entity.getVehicle() : entity;
+        if (root.onGround()) return 0.0D;
+        BlockPos base = root.blockPosition();
+        net.minecraft.world.level.Level lvl = root.level();
         int minY = lvl.getMinBuildHeight();
         for (int dy = 1; dy <= 64; dy++) {
             int y = base.getY() - dy;
@@ -1181,6 +1183,61 @@ public final class VehicleWeapons {
         syncTurretToTrackingClients(vehicle, true);
         vehicle.vehicleShoot(crew, targetId, targetPos);
         return true;
+    }
+
+    // Estimates the best ballistic launch elevation (degrees) for an artillery mission without
+    // mutating GunData, checking all stocked ammo consumers (e.g. standard + short-range charges).
+    // Returns 90.0D if no ballistic solution is available (e.g. coord-guided or out of range).
+    public static double estimateArtilleryLaunchElevDeg(VehicleEntity vehicle, Mob crew, Vec3 missionPos) {
+        int seat = vehicle.getSeatIndex(crew);
+        if (seat < 0) return 90.0D;
+        int weaponIdx = Math.max(0, vehicle.getSelectedWeapon(seat));
+        GunData gun = gunData(vehicle, seat, weaponIdx);
+        if (gun == null || findCoordGuidedAmmoIndex(gun) >= 0 || hasSetCoordTargetMethod(vehicle)) {
+            return 90.0D;
+        }
+        boolean preferHighArc = MortarSupport.getMissionArcMode(crew) != ArtilleryRadioItem.ARC_FLAT;
+        Vec3 snapped = MortarSupport.snapMissionAutoYIfLoaded(crew);
+        Vec3 shotPos = snapped != null ? snapped : missionPos;
+        Vec3 shootPos = vehicle.getShootPos(crew, 1.0F);
+        boolean isM270 = DragonRiseCompat.isM270(vehicle);
+        double bestElev = Double.NaN;
+        try {
+            List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
+            int count = (consumers != null && !consumers.isEmpty()) ? consumers.size() : 1;
+            int orig = gun.selectedAmmoType.get();
+            GunData probe = count > 1 ? probeCopy(gun) : gun;
+            for (int i = 0; i < count; i++) {
+                GunData view = (i == orig) ? gun : probe;
+                if (count > 1 && i != orig) {
+                    probe.selectedAmmoType.set(i);
+                }
+                boolean stocked = (i == orig && (gun.ammo.get() > 0 || gun.virtualAmmo.get() > 0))
+                        || view.hasInfiniteBackupAmmo(vehicle)
+                        || view.countBackupAmmo(vehicle) > 0;
+                if (!stocked) continue;
+                Double vObj = view.get(GunProp.VELOCITY);
+                Double gObj = view.get(GunProp.GRAVITY);
+                double vel = (vObj != null && vObj > 0.0D) ? vObj : vehicle.getProjectileVelocity(view);
+                double grav = (gObj != null && gObj > 0.0D) ? gObj : vehicle.getProjectileGravity(view);
+                if (grav <= 0.0D) grav = 0.05D;
+                if (vel <= 0.0D) continue;
+                Vec3 sol = VehicleMissileAim.computeArtilleryAimVector(vehicle, shootPos, shotPos, vel, grav, preferHighArc);
+                if (sol == null) continue;
+                double elev = Math.toDegrees(Math.atan2(sol.y, Math.hypot(sol.x, sol.z)));
+                if (isM270 && elev < 32.0D && !preferHighArc) {
+                    Vec3 high = VehicleMissileAim.computeArtilleryAimVector(vehicle, shootPos, shotPos, vel, grav, true);
+                    if (high != null) {
+                        elev = Math.toDegrees(Math.atan2(high.y, Math.hypot(high.x, high.z)));
+                    }
+                }
+                if (Double.isNaN(bestElev) || (preferHighArc ? elev > bestElev : elev < bestElev)) {
+                    bestElev = elev;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return Double.isNaN(bestElev) ? 90.0D : bestElev;
     }
 
     // Shared radio-commanded indirect aim & fire routine for all artillery seats (driver, gunner, emplacement).

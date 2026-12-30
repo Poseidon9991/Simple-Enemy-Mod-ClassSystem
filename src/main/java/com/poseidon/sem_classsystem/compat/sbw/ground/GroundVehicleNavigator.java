@@ -1,7 +1,9 @@
 package com.poseidon.sem_classsystem.compat.sbw.ground;
 
+import com.atsuishio.superbwarfare.data.vehicle.subdata.EngineType;
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
 import com.poseidon.sem_classsystem.compat.sbw.EnhancedFallingTreesCompat;
+import com.poseidon.sem_classsystem.compat.sbw.FcpCompat;
 import com.poseidon.sem_classsystem.compat.sbw.HullClassifier;
 import com.poseidon.sem_classsystem.compat.sbw.UnitCrewAdapter;
 import com.poseidon.sem_classsystem.registry.SemcsRegistries;
@@ -32,8 +34,9 @@ public final class GroundVehicleNavigator {
     private static final int PATH_VERT = 14;
     private static final int ASTAR_MAX_NODES = 1024;
     private static final int REPATH_INTERVAL_TICKS = 36;
-    private static final int STUCK_WINDOW_TICKS = 18;
-    private static final int TURNING_STUCK_GRACE_TICKS = 24;
+    private static final int STUCK_WINDOW_TICKS = 36;
+    private static final int KTURN_STUCK_WINDOW_TICKS = 46;
+    private static final int TURNING_STUCK_GRACE_TICKS = 72;
     private static final int REVERSE_RECOVERY_TICKS = 16;
     private static final int TRAIL_SIZE = 16;
     private static final int MAX_SEARCHES_PER_TICK = 2;
@@ -113,6 +116,29 @@ public final class GroundVehicleNavigator {
         vehicle.setBackInputDown(false);
         vehicle.setLeftInputDown(false);
         vehicle.setRightInputDown(false);
+        // Apply SBW handbrake (upInputDown -> power *= 0.6f) on rolling wheeled/tracked hulls so heavy
+        // trucks like Ural Grad stop on the pin instead of coasting 18+ blocks past Move-Here waypoints.
+        boolean rolling = Math.abs(vehicle.getPower()) > 0.04F
+                || vehicle.getDeltaMovement().horizontalDistanceSqr() > 0.0025D;
+        boolean canBrake = false;
+        if (rolling && HullClassifier.isDrivableGroundHull(vehicle)) {
+            try {
+                canBrake = vehicle.computed().getEngineType() != EngineType.WHEELCHAIR;
+            } catch (Throwable ignored) {
+                canBrake = true;
+            }
+        }
+        vehicle.setUpInputDown(canBrake);
+    }
+
+    // Pure guard so slow heavy artillery (low Increment/MaxBackwardSpeedRate) and post-reverse braking
+    // never trip false stuck-reverse loops on open ground.
+    public static boolean shouldCountStuckTick(boolean engineBlocked, boolean outOfEnergy,
+                                               boolean wantForward, boolean wantBack, float power) {
+        if (engineBlocked || outOfEnergy) return false;
+        if (wantForward && power < 0.05F) return false;
+        if (wantBack && power > -0.05F) return false;
+        return true;
     }
 
     public boolean driveToward(VehicleEntity vehicle, Mob driver, Vec3 goalPos) {
@@ -151,8 +177,16 @@ public final class GroundVehicleNavigator {
             if (!isRearSafeToReverse(vehicle)) {
                 this.reverseTicks = 0;
                 this.reverseSteerSign = 0;
+                this.stuckAnchor = null;
+                this.stuckTicks = 0;
+                this.turningStuckTicks = 0;
                 stop(vehicle);
             } else {
+                if (this.reverseTicks == 0) {
+                    this.stuckAnchor = null;
+                    this.stuckTicks = 0;
+                    this.turningStuckTicks = 0;
+                }
                 steerReverseRecovery(vehicle);
                 return true;
             }
@@ -169,17 +203,20 @@ public final class GroundVehicleNavigator {
                 double absDeg = Math.abs(Math.toDegrees(err));
                 boolean needTurn = absDeg > 7.0D;
                 if (HullClassifier.isTracked(vehicle) && absDeg > 35.0D) {
+                    vehicle.setUpInputDown(false);
                     vehicle.setLeftInputDown(needTurn && err < 0.0D);
                     vehicle.setRightInputDown(needTurn && err > 0.0D);
                     vehicle.setForwardInputDown(false);
                     vehicle.setBackInputDown(false);
                 } else if (HullClassifier.isWheeled(vehicle) && absDeg > 120.0D && isRearSafeToReverse(vehicle)) {
                     // Wheeled hulls cannot pivot in place: use crisp K-turn reverse when facing away from pad
+                    vehicle.setUpInputDown(false);
                     vehicle.setForwardInputDown(false);
                     vehicle.setBackInputDown(true);
                     vehicle.setLeftInputDown(err > 0.0D);
                     vehicle.setRightInputDown(err < 0.0D);
                 } else {
+                    vehicle.setUpInputDown(false);
                     vehicle.setLeftInputDown(needTurn && err < 0.0D);
                     vehicle.setRightInputDown(needTurn && err > 0.0D);
                     // Gentle pulsed throttle on final 7m (always keep turning throttle for wheeled hulls so they never freeze!)
@@ -326,17 +363,24 @@ public final class GroundVehicleNavigator {
 
         // Fast stuck detection -> stamp 3x3 badCells around obstacle, reverse along safe trail, force reroute.
         boolean turningInPlace = Math.abs(Mth.wrapDegrees(vehicle.getYRot() - vehicle.yRotO)) > 0.45F;
+        boolean engineBlocked = FcpCompat.engineBlocked(vehicle);
+        boolean outOfEnergy = vehicle.hasEnergyStorage() && vehicle.getEnergy() <= 0;
+        boolean countStuck = shouldCountStuckTick(
+                engineBlocked, outOfEnergy, vehicle.forwardInputDown(), vehicle.backInputDown(), vehicle.getPower());
+        int stuckLimit = this.kTurnActive ? KTURN_STUCK_WINDOW_TICKS : STUCK_WINDOW_TICKS;
         if (this.stuckAnchor == null) {
             this.stuckAnchor = vehicle.position();
             this.stuckTicks = 0;
             this.turningStuckTicks = 0;
         } else if (vehicle.position().distanceToSqr(this.stuckAnchor) < 0.25D) {
-            if (!turningInPlace) {
-                this.stuckTicks++;
-            } else if (++this.turningStuckTicks >= TURNING_STUCK_GRACE_TICKS) {
-                this.stuckTicks++;
+            if (countStuck) {
+                if (!turningInPlace) {
+                    this.stuckTicks++;
+                } else if (++this.turningStuckTicks >= TURNING_STUCK_GRACE_TICKS) {
+                    this.stuckTicks++;
+                }
             }
-            if (this.stuckTicks >= STUCK_WINDOW_TICKS) {
+            if (this.stuckTicks >= stuckLimit) {
                 markBadCellArea(vehicle.blockPosition(), now + 300L);
                 markBadCellArea(BlockPos.containing(steerTarget), now + 300L);
                 this.reverseTicks = REVERSE_RECOVERY_TICKS;
@@ -373,7 +417,12 @@ public final class GroundVehicleNavigator {
         if ((vehicle.tickCount & 3) == 0) {
             EnhancedFallingTreesCompat.tryFellAhead(vehicle);
         }
-        steerToPoint(vehicle, steerTarget);
+        double gdx = goalPos.x - vehicle.getX();
+        double gdz = goalPos.z - vehicle.getZ();
+        boolean easeApproach = !parkingApproach
+                && (gdx * gdx + gdz * gdz) <= 16.0D * 16.0D
+                && Math.abs(vehicle.getPower()) > 0.35F;
+        steerToPoint(vehicle, steerTarget, easeApproach);
         return true;
     }
 
@@ -619,12 +668,14 @@ public final class GroundVehicleNavigator {
 
         if (HullClassifier.isWheeled(vehicle)) {
             boolean revPhase = (vehicle.tickCount % 64) >= 32;
+            vehicle.setUpInputDown(false);
             vehicle.setForwardInputDown(!revPhase);
             vehicle.setBackInputDown(revPhase);
             vehicle.setLeftInputDown(revPhase ? (bearingErr > 0.0D) : (bearingErr < 0.0D));
             vehicle.setRightInputDown(revPhase ? (bearingErr < 0.0D) : (bearingErr > 0.0D));
             return;
         }
+        vehicle.setUpInputDown(false);
         vehicle.setForwardInputDown(false);
         vehicle.setBackInputDown(false);
         vehicle.setLeftInputDown(bearingErr < 0.0D);
@@ -639,6 +690,7 @@ public final class GroundVehicleNavigator {
         }
         double err = bearingErrorRad(vehicle, threatPos);
         double absDeg = Math.abs(Math.toDegrees(err));
+        vehicle.setUpInputDown(false);
         vehicle.setForwardInputDown(false);
         vehicle.setBackInputDown(true);
         if (absDeg > 14.0D && absDeg < 120.0D) {
@@ -687,8 +739,9 @@ public final class GroundVehicleNavigator {
         return false;
     }
 
-    private void steerToPoint(VehicleEntity vehicle, Vec3 target) {
+    private void steerToPoint(VehicleEntity vehicle, Vec3 target, boolean easeApproach) {
         this.facingPivotActive = false;
+        vehicle.setUpInputDown(false);
         double err = bearingErrorRad(vehicle, target);
         double absDeg = Math.abs(Math.toDegrees(err));
 
@@ -724,6 +777,9 @@ public final class GroundVehicleNavigator {
             boolean throttlePulse = (vehicle.tickCount % 3) != 0;
             vehicle.setForwardInputDown(throttlePulse);
             vehicle.setBackInputDown(false);
+        } else if (easeApproach) {
+            vehicle.setForwardInputDown((vehicle.tickCount % 2) == 0);
+            vehicle.setBackInputDown(false);
         } else {
             vehicle.setForwardInputDown(true);
             vehicle.setBackInputDown(false);
@@ -731,6 +787,7 @@ public final class GroundVehicleNavigator {
     }
 
     private void steerReverseRecovery(VehicleEntity vehicle) {
+        vehicle.setUpInputDown(false);
         vehicle.setForwardInputDown(false);
         vehicle.setBackInputDown(true);
         if (this.reverseSteerSign != 0) {
