@@ -208,7 +208,9 @@ public final class SbwAiHooks {
         mob.goalSelector.addGoal(1, new ManEmplacementGoal(mob));
         mob.goalSelector.addGoal(1, new EvadeArmorGoal(mob));
         mob.goalSelector.addGoal(2, new LayMineGoal(mob));
-        mob.goalSelector.addGoal(2, new SeekAbandonedVehicleGoal(mob));
+        if (UnitCrewAdapter.canAutoScavengeVehicles(mob)) {
+            mob.goalSelector.addGoal(2, new SeekAbandonedVehicleGoal(mob));
+        }
         mob.goalSelector.addGoal(2, new ManMortarGoal(mob));
         mob.goalSelector.addGoal(2, new ManType63Goal(mob));
         mob.goalSelector.addGoal(2, new OperateDroneGoal(mob));

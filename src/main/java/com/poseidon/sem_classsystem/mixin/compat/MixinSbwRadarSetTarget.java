@@ -33,7 +33,7 @@ public abstract class MixinSbwRadarSetTarget {
         UUID targetUuid = getTarget();
         if (sender == null || targetUuid == null || !(sender.level() instanceof ServerLevel sl)) return;
         Entity target = EntityFindUtil.findEntity(sl, targetUuid.toString());
-        if (target != null && target.isAlive()) {
+        if (RadarDatalink.isAirRadarContact(target)) {
             RadarDatalink.recordLockedTarget(sl, sender.getUUID(), target);
         }
     }

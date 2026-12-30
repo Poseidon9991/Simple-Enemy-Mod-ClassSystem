@@ -67,6 +67,12 @@ public final class UnitCrewAdapter {
         return isCrewCapable(entity) && !(entity instanceof PmcUnitEntity);
     }
 
+    // Only non-PMC/BHQ NPC factions (RU, US, Terrorist, VDF) may opportunistically steal/scavenge
+    // unmanned vehicles. PMC and BHQ units (owned OR unowned) must ONLY board when ordered by the player.
+    public static boolean canAutoScavengeVehicles(@Nullable Entity entity) {
+        return isNonPmcFactionUnit(entity);
+    }
+
     // True when a vehicle is crewed (or UCAV-operated) by a non-PMC/BHQ faction unit,
     // granting infinite vehicle energy and infinite vehicle ammo without manual resupply.
     public static boolean hasInfiniteVehicleSupply(@Nullable Entity vehicle) {

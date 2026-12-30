@@ -20,8 +20,9 @@ import net.minecraft.world.phys.AABB;
 import javax.annotation.Nullable;
 import java.util.List;
 
-// Allows all autonomous faction units (RU, US, Terrorist, unowned PMC/BHQ, VDF)
+// Allows non-PMC/BHQ NPC faction units (RU, US, Terrorist, VDF)
 // to opportunistically claim and operate nearby unmanned ground vehicles, AA, helicopters, emplacements, or mortars.
+// PMC and BHQ units NEVER steal vehicles on their own; they board only when explicitly commanded.
 public class SeekAbandonedVehicleGoal extends Goal {
 
     private static final double SEARCH_RANGE = 32.0D;
@@ -37,7 +38,7 @@ public class SeekAbandonedVehicleGoal extends Goal {
 
     @Override
     public boolean canUse() {
-        if (!UnitCrewAdapter.isAutonomousFactionUnit(this.unit)) return false;
+        if (!UnitCrewAdapter.canAutoScavengeVehicles(this.unit)) return false;
         if (this.unit.isPassenger()) return false;
         if (BoardVehicleGoal.hasAssignedVehicle(this.unit) || MortarSupport.hasClaim(this.unit)) {
             return false;

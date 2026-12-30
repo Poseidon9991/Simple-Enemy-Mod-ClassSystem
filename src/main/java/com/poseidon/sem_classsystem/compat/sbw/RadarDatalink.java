@@ -95,28 +95,34 @@ public final class RadarDatalink {
         return Math.max(baseAaRange, candidate);
     }
 
+    // Pure air-only radar lock eligibility helper (unit-testable).
+    public static boolean isEligibleAirRadarLock(boolean alive, boolean isAirOrMissile, boolean onGround) {
+        return alive && isAirOrMissile && !onGround;
+    }
+
     // Air-only contact predicate for vehicle radars:
     // True ONLY for airborne entities (flying planes/helis, drones, missiles, elytra/flying mobs).
     // Ground tanks, trucks, parked grounded aircraft, and walking infantry return false.
     public static boolean isAirRadarContact(@Nullable Entity entity) {
         if (entity == null || !entity.isAlive() || entity.isRemoved()) return false;
         if (entity instanceof MissileProjectile || entity instanceof SwarmDroneEntity) {
-            return true;
+            return isEligibleAirRadarLock(true, true, false);
         }
         if (entity instanceof DroneEntity d) {
-            return !d.isWreck() && !d.onGround();
+            return isEligibleAirRadarLock(!d.isWreck(), true, d.onGround());
         }
         if (entity instanceof VehicleEntity veh) {
-            return !veh.isWreck() && HullClassifier.isAirHull(veh) && !veh.onGround();
+            return isEligibleAirRadarLock(!veh.isWreck(), HullClassifier.isAirHull(veh), veh.onGround());
         }
         if (entity instanceof LivingEntity le) {
             if (le.getVehicle() instanceof VehicleEntity veh) {
-                return !veh.isWreck() && HullClassifier.isAirHull(veh) && !veh.onGround();
+                return isEligibleAirRadarLock(!veh.isWreck(), HullClassifier.isAirHull(veh), veh.onGround());
             }
             if (le.onGround()) return false;
-            if (le.isFallFlying()) return true;
-            if (le instanceof Player p && p.getAbilities().flying) return true;
-            return VehicleWeapons.isAirEntity(le);
+            boolean airborne = le.isFallFlying()
+                    || (le instanceof Player p && p.getAbilities().flying)
+                    || VehicleWeapons.isAirEntity(le);
+            return isEligibleAirRadarLock(true, airborne, false);
         }
         return false;
     }
@@ -165,13 +171,14 @@ public final class RadarDatalink {
         }
     }
 
-    // Records an active radar or missile lock so the target immediately appears on Xaero World Map & Minimap.
+    // Records an active air radar or AA missile lock so airborne locked targets appear on Xaero Map.
+    // Strictly air-only: infantry and ground vehicles NEVER receive radar lock-on reticles.
     public static void recordLockedTarget(ServerLevel level, @Nullable UUID lockerOwnerUuid, @Nullable Entity target) {
-        if (target == null || !target.isAlive() || target.isRemoved()) return;
+        if (!isAirRadarContact(target)) return;
         long expires = level.getGameTime() + LOCK_TTL_TICKS;
         Map<Integer, LockedTrack> map = LOCKS_BY_DIM.computeIfAbsent(level.dimension(), k -> new ConcurrentHashMap<>());
         map.put(target.getId(), new LockedTrack(target.getId(), lockerOwnerUuid, expires));
-        if (target.getVehicle() instanceof VehicleEntity veh && !veh.isWreck()) {
+        if (target.getVehicle() instanceof VehicleEntity veh && isAirRadarContact(veh)) {
             map.put(veh.getId(), new LockedTrack(veh.getId(), lockerOwnerUuid, expires));
         }
         if (target instanceof VehicleEntity veh) {
@@ -183,7 +190,8 @@ public final class RadarDatalink {
         }
     }
 
-    // Collects all entity IDs actively locked by the viewer, their teammates, or their allied AI/radars/missiles.
+    // Collects AIRBORNE entity IDs actively radar/missile-locked by the viewer, teammates, or allied AA/aircraft.
+    // Never includes ground infantry, land vehicles, or ordinary tank/MG turret aim targets.
     public static Set<Integer> collectLockedEntityIdsFor(ServerLevel level, ServerPlayer viewer) {
         Set<Integer> out = new HashSet<>();
         UUID viewerId = viewer.getUUID();
@@ -199,24 +207,28 @@ public final class RadarDatalink {
                     continue;
                 }
                 if (canShareWithPlayer(level, track.ownerUuid, viewerId)) {
-                    out.add(track.entityId);
+                    Entity ent = level.getEntity(track.entityId);
+                    if (isAirRadarContact(ent)) {
+                        out.add(track.entityId);
+                    }
                 }
             }
         }
 
-        // Also include live turret/radar/missile locks held by allied vehicles & missiles in this level
+        // Only include true air-radar locks (Ultima Ratio radar vehicles) and live AA missiles tracking airborne targets.
+        // Never treat ground turret/MG aim (aiTurretTargetUUID / aiPassengerWeaponTargetUUID) as a radar lock!
         SbwAiHooks.LevelEntitySnapshot snap = SbwAiHooks.snapshotOf(level);
         for (VehicleEntity v : snap.vehicles) {
             if (!v.isAlive() || v.isWreck()) continue;
             if (!isVehicleAlliedToViewer(level, v, viewerId)) continue;
-            addUuidEntityAndMount(level, v.getAiTurretTargetUUID(), out);
-            addUuidEntityAndMount(level, v.getAiPassengerWeaponTargetUUID(), out);
             int urLock = UltimaRatioCompat.getRadarLockTargetId(v);
             if (urLock >= 0) {
                 Entity locked = level.getEntity(urLock);
-                if (locked != null && locked.isAlive()) {
+                if (isAirRadarContact(locked)) {
                     out.add(locked.getId());
-                    if (locked.getVehicle() != null) out.add(locked.getVehicle().getId());
+                    if (locked.getVehicle() != null && isAirRadarContact(locked.getVehicle())) {
+                        out.add(locked.getVehicle().getId());
+                    }
                 }
             }
         }
@@ -224,7 +236,7 @@ public final class RadarDatalink {
             if (!m.isAlive() || m.isRemoved()) continue;
             Entity owner = m.getOwner();
             if (owner != null && isEntityAlliedToViewer(level, owner, viewerId)) {
-                addUuidEntityAndMount(level, m.getTargetUUID(), out);
+                addAirUuidEntityAndMount(level, m.getTargetUUID(), out);
             }
         }
         return out;
@@ -252,13 +264,15 @@ public final class RadarDatalink {
         return out;
     }
 
-    private static void addUuidEntityAndMount(ServerLevel level, @Nullable String uuidStr, Set<Integer> out) {
+    private static void addAirUuidEntityAndMount(ServerLevel level, @Nullable String uuidStr, Set<Integer> out) {
         if (uuidStr == null || uuidStr.isEmpty() || "none".equalsIgnoreCase(uuidStr)) return;
         try {
             Entity e = level.getEntity(UUID.fromString(uuidStr));
-            if (e != null && e.isAlive()) {
+            if (isAirRadarContact(e)) {
                 out.add(e.getId());
-                if (e.getVehicle() != null) out.add(e.getVehicle().getId());
+                if (e.getVehicle() != null && isAirRadarContact(e.getVehicle())) {
+                    out.add(e.getVehicle().getId());
+                }
             }
         } catch (IllegalArgumentException ignored) {
         }

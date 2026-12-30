@@ -341,4 +341,19 @@ class AirRadarAndRoleTest {
         assertTrue(VehicleWeapons.isWithinBombReleaseWindow(100.0D, 200.0D, 108.0D, 206.0D, 13.5D));
         assertFalse(VehicleWeapons.isWithinBombReleaseWindow(100.0D, 200.0D, 120.0D, 200.0D, 13.5D));
     }
+
+    @Test
+    void radarLockStrictlyRejectsGroundInfantryLandVehiclesAndParkedAircraft() {
+        assertFalse(RadarDatalink.isEligibleAirRadarLock(true, false, true),
+                "Walking infantry must never receive radar lock-on");
+        assertFalse(RadarDatalink.isEligibleAirRadarLock(true, false, false),
+                "Jumping infantry / airborne ground vehicle must never receive radar lock-on");
+        assertFalse(RadarDatalink.isEligibleAirRadarLock(true, true, true),
+                "Grounded / parked aircraft must not receive air-radar lock-on");
+        assertFalse(RadarDatalink.isEligibleAirRadarLock(false, true, false),
+                "Wrecked/dead aircraft must not receive radar lock-on");
+        assertTrue(RadarDatalink.isEligibleAirRadarLock(true, true, false),
+                "Airborne aircraft/heli/drone/missile should be eligible for radar lock-on");
+        assertFalse(UnitCrewAdapter.canAutoScavengeVehicles(null));
+    }
 }
