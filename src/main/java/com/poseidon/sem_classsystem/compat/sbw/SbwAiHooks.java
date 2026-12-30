@@ -1805,6 +1805,8 @@ public final class SbwAiHooks {
                             "[LOGI] Low fuel (" + fuelPct + "%): " + label);
                 }
             }
+            boolean vRadarLinked = (crewAlleg == 1 || crewAlleg == 3)
+                    && RadarDatalink.isLinkedToAlliedRadar(level, v, leadCrew);
             out.add(new com.poseidon.sem_classsystem.map.VehicleMarker(
                     v.getId(),
                     v.getX(), v.getY(), v.getZ(),
@@ -1822,7 +1824,8 @@ public final class SbwAiHooks {
                     airMode,
                     targetX,
                     targetZ,
-                    vLocked));
+                    vLocked,
+                    vRadarLinked));
         }
         return out;
     }
@@ -1862,6 +1865,9 @@ public final class SbwAiHooks {
         long now = level.getGameTime();
         if (now % 10L == 5L) {
             LevelEntitySnapshot snap = snapshotOf(level);
+            if (now % 20L == 5L) {
+                UltimaRatioCompat.tickUnmannedDeployedRadars(level, snap.vehicles);
+            }
             for (Entity s : snap.smokeEntities) {
                 if (s instanceof M18SmokeGrenadeEntity m18 && m18.tickCount >= 35) {
                     com.poseidon.sem_classsystem.world.SmokeVision.registerCloud(

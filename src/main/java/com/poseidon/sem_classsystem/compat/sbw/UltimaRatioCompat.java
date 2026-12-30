@@ -505,27 +505,20 @@ public final class UltimaRatioCompat {
         }
 
         if (mRadarLock == null) return;
-        double range = 256.0D;
-        if (mRadarRange != null) {
-            try {
-                Object r = mRadarRange.invoke(vehicle);
-                if (r instanceof Number n && n.doubleValue() > 0.0D) {
-                    range = Math.min(640.0D, n.doubleValue());
-                }
-            } catch (Throwable ignored) {
-            }
-        }
+        double range = readRadarRange(vehicle);
         List<Entity> airContacts = findSortedHostileAirForRadar(vehicle, crew, range);
         // Honor explicit commander radar lock-on (even against an ally aircraft!)
         Entity explicitLock = VehicleCrewCoordinator.resolveDesignatedTargetEntity(vehicle, crew);
+        int explicitLockId = -1;
         if (explicitLock != null && RadarDatalink.isAirRadarContact(explicitLock)
                 && vehicle.distanceToSqr(explicitLock) <= range * range) {
             airContacts = new java.util.ArrayList<>(airContacts);
             airContacts.remove(explicitLock);
             airContacts.add(0, explicitLock);
+            explicitLockId = explicitLock.getId();
         }
         if (vehicle.level() instanceof ServerLevel sl) {
-            RadarDatalink.publish(sl, vehicle, crew, range, airContacts);
+            RadarDatalink.publish(sl, vehicle, crew, range, airContacts, explicitLockId);
         }
         Entity bestAir = airContacts.isEmpty() ? null : airContacts.get(0);
         if (bestAir != null && vehicle.level() instanceof ServerLevel sl) {
@@ -559,10 +552,86 @@ public final class UltimaRatioCompat {
         return true;
     }
 
+    private static double readRadarRange(VehicleEntity vehicle) {
+        double range = 256.0D;
+        if (mRadarRange != null) {
+            try {
+                Object r = mRadarRange.invoke(vehicle);
+                if (r instanceof Number n && n.doubleValue() > 0.0D) {
+                    range = Math.min(640.0D, n.doubleValue());
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return range;
+    }
+
+    @Nullable
+    public static UUID getRadarActivatorUuid(VehicleEntity vehicle) {
+        if (!isRadarVehicle(vehicle)) return null;
+        if (vehicle.getFirstPassenger() instanceof Player p) {
+            return p.getUUID();
+        }
+        if (fRadarActivator != null) {
+            try {
+                Object v = fRadarActivator.get(vehicle);
+                if (v instanceof UUID u) return u;
+            } catch (Throwable ignored) {
+            }
+        }
+        String last = vehicle.getLastDriverUUID();
+        if (last != null && !last.isEmpty()) {
+            try {
+                return UUID.fromString(last);
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        return null;
+    }
+
+    // Feeds RadarDatalink from player-deployed / unmanned UR radar trucks (no AI crew seated in seat 0),
+    // so allied SBW/FCP/DragonRise AA batteries & allied fighters still get full datalink cueing.
+    public static void tickUnmannedDeployedRadars(ServerLevel level, List<VehicleEntity> vehicles) {
+        resolve();
+        if (clsRadarVehicle == null) return;
+        for (VehicleEntity v : vehicles) {
+            if (!v.isAlive() || v.isWreck() || !isRadarVehicle(v)) continue;
+            if (v.getFirstPassenger() instanceof Mob) continue; // AI-crewed radar handled by tickRadarVehicleAi
+            if (!isRadarDeployed(v)) {
+                RadarDatalink.withdraw(level, v.getId());
+                continue;
+            }
+            UUID ownerUuid = getRadarActivatorUuid(v);
+            Player ownerPlayer = ownerUuid != null ? level.getPlayerByUUID(ownerUuid) : null;
+            double range = readRadarRange(v);
+            AABB box = v.getBoundingBox().inflate(range, Math.max(320.0D, range), range);
+            List<Entity> airContacts = level.getEntities((Entity) null, box,
+                    e -> e != v && RadarDatalink.isAirRadarContact(e)
+                            && !SbwAllyCompat.shouldUrAutoAaIgnore(v, ownerPlayer, e));
+            if (airContacts.size() > 1) {
+                airContacts.sort(java.util.Comparator.comparingDouble(v::distanceToSqr));
+            }
+            int lockId = getRadarLockTargetId(v);
+            int explicitLockId = -1;
+            if (lockId >= 0) {
+                Entity locked = level.getEntity(lockId);
+                if (locked != null && RadarDatalink.isAirRadarContact(locked)
+                        && v.distanceToSqr(locked) <= range * range) {
+                    airContacts = new java.util.ArrayList<>(airContacts);
+                    airContacts.remove(locked);
+                    airContacts.add(0, locked);
+                    explicitLockId = locked.getId();
+                    RadarDatalink.recordLockedTarget(level, ownerUuid, locked);
+                }
+            }
+            RadarDatalink.publishFromVehicleRadar(level, v, ownerUuid, range, airContacts, explicitLockId);
+        }
+    }
+
     private static List<Entity> findSortedHostileAirForRadar(VehicleEntity vehicle, Mob crew, double range) {
         AABB box = vehicle.getBoundingBox().inflate(range, Math.max(320.0D, range), range);
         List<Entity> candidates = vehicle.level().getEntities((Entity) null, box,
-                e -> e != vehicle && VehicleWeapons.isAirEntity(e)
+                e -> e != vehicle && RadarDatalink.isAirRadarContact(e)
                         && VehicleWeapons.isValidAirDefenseTarget(crew, e));
         if (candidates.size() > 1) {
             candidates.sort(java.util.Comparator.comparingDouble(vehicle::distanceToSqr));

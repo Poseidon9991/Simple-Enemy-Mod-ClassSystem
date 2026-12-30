@@ -626,4 +626,29 @@ class AirRadarAndRoleTest {
         assertFalse(VehicleCrewCoordinator.shouldDetectCandidateAtDistSq(
                 true, true, true, 190.0D * 190.0D, baseSq, alertSq, retSq));
     }
+
+    @Test
+    void radarDatalinkDistributesFirePrioritizesGciAndRoundTripsLinkedBadge() {
+        double base = 1000.0D;
+        double freshTarget = RadarDatalink.computeDeconflictedScore(base, 0, false, false);
+        double alreadyEngaged = RadarDatalink.computeDeconflictedScore(base, 1, false, false);
+        double gciThreat = RadarDatalink.computeDeconflictedScore(base, 0, true, false);
+        double explicitCmd = RadarDatalink.computeDeconflictedScore(base * 4.0D, 2, false, true);
+
+        assertTrue(freshTarget < alreadyEngaged, "Second AA/fighter should pick unengaged bandit over overkill");
+        assertTrue(gciThreat < freshTarget, "Bandit threatening allied transport/CAS should get GCI priority");
+        assertTrue(explicitCmd < gciThreat, "Explicit commander radar lock should override automatic priority");
+
+        VehicleMarker linkedAa = new VehicleMarker(
+                77, 10.0D, 64.0D, 20.0D, "minecraft:overworld",
+                "SPAA", "Mamba", 1, 2, false, 1.0F, 1, new int[]{5},
+                0.0F, 90, false, "HOLD", 0, Double.NaN, Double.NaN, false, true);
+        FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+        PacketSyncVehicleMarkers.encode(new PacketSyncVehicleMarkers(List.of(linkedAa), "minecraft:overworld", List.of()), buf);
+        PacketSyncVehicleMarkers dec = PacketSyncVehicleMarkers.decode(buf);
+        assertEquals(1, dec.markers().size());
+        assertTrue(dec.markers().get(0).radarLinked());
+        assertFalse(dec.markers().get(0).radarLocked());
+        assertEquals(0, buf.readableBytes());
+    }
 }

@@ -23,7 +23,8 @@ public record VehicleMarker(
         int airMode,        // 0 = MULTIROLE, 1 = CAP (air only), 2 = CAS (ground only)
         double targetX,     // Double.NaN when no active attack target
         double targetZ,
-        boolean radarLocked // true when actively locked by player/allied radar or seeking missile
+        boolean radarLocked, // true when actively locked by player/allied radar or seeking missile
+        boolean radarLinked  // true when AA/aircraft is linked to an active allied ground radar node
 ) {
     public VehicleMarker(int entityId, double x, double y, double z, String dimension,
                          String roleTag, String label, int crewCount, int maxCrew,
@@ -32,7 +33,17 @@ public record VehicleMarker(
                          int airMode, double targetX, double targetZ) {
         this(entityId, x, y, z, dimension, roleTag, label, crewCount, maxCrew, isMortar, hpFrac,
                 crewAllegiance, ownedCrewIds, maxFireRange, fuelPct, lowAmmo, statusTag,
-                airMode, targetX, targetZ, false);
+                airMode, targetX, targetZ, false, false);
+    }
+
+    public VehicleMarker(int entityId, double x, double y, double z, String dimension,
+                         String roleTag, String label, int crewCount, int maxCrew,
+                         boolean isMortar, float hpFrac, int crewAllegiance, int[] ownedCrewIds,
+                         float maxFireRange, int fuelPct, boolean lowAmmo, String statusTag,
+                         int airMode, double targetX, double targetZ, boolean radarLocked) {
+        this(entityId, x, y, z, dimension, roleTag, label, crewCount, maxCrew, isMortar, hpFrac,
+                crewAllegiance, ownedCrewIds, maxFireRange, fuelPct, lowAmmo, statusTag,
+                airMode, targetX, targetZ, radarLocked, false);
     }
 
     @Override
@@ -55,6 +66,7 @@ public record VehicleMarker(
                 && Double.compare(this.targetX, that.targetX) == 0
                 && Double.compare(this.targetZ, that.targetZ) == 0
                 && this.radarLocked == that.radarLocked
+                && this.radarLinked == that.radarLinked
                 && Objects.equals(this.dimension, that.dimension)
                 && Objects.equals(this.roleTag, that.roleTag)
                 && Objects.equals(this.label, that.label)
@@ -68,7 +80,7 @@ public record VehicleMarker(
                 this.roleTag, this.label, this.crewCount, this.maxCrew,
                 this.isMortar, this.hpFrac, this.crewAllegiance, this.maxFireRange,
                 this.fuelPct, this.lowAmmo, this.statusTag, this.airMode,
-                this.targetX, this.targetZ, this.radarLocked);
+                this.targetX, this.targetZ, this.radarLocked, this.radarLinked);
         return 31 * res + Arrays.hashCode(this.ownedCrewIds);
     }
 }

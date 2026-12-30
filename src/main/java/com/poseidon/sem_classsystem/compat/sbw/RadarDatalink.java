@@ -40,6 +40,7 @@ public final class RadarDatalink {
     private static final double AIRCRAFT_DATALINK_RADIUS_SQ = AIRCRAFT_DATALINK_RADIUS * AIRCRAFT_DATALINK_RADIUS;
     private static final long TRACK_TTL_TICKS = 55L;
     private static final long LOCK_TTL_TICKS = 70L;
+    private static final long ENGAGEMENT_TTL_TICKS = 35L;
     private static final int MAX_TRACKS_PER_RADAR = 8;
 
     private static final class RadarNode {
@@ -50,12 +51,23 @@ public final class RadarDatalink {
         Vec3 pos;
         double radarRange;
         long updatedTick;
+        int explicitPriorityEntityId = -1;
         final List<UUID> airTrackUuids = new ArrayList<>(MAX_TRACKS_PER_RADAR);
         final List<Integer> airTrackIds = new ArrayList<>(MAX_TRACKS_PER_RADAR);
 
         RadarNode(int radarEntityId, Vec3 pos) {
             this.radarEntityId = radarEntityId;
             this.pos = pos;
+        }
+    }
+
+    private static final class ActiveEngagement {
+        final int targetEntityId;
+        final long expiresAt;
+
+        ActiveEngagement(int targetEntityId, long expiresAt) {
+            this.targetEntityId = targetEntityId;
+            this.expiresAt = expiresAt;
         }
     }
 
@@ -73,6 +85,7 @@ public final class RadarDatalink {
 
     private static final Map<ResourceKey<Level>, Map<Integer, RadarNode>> BY_DIM = new ConcurrentHashMap<>();
     private static final Map<ResourceKey<Level>, Map<Integer, LockedTrack>> LOCKS_BY_DIM = new ConcurrentHashMap<>();
+    private static final Map<ResourceKey<Level>, Map<Integer, ActiveEngagement>> ENGAGEMENTS_BY_DIM = new ConcurrentHashMap<>();
 
     // Cached reflective accessors for SBW 0.8.9.2 RadarScanner$RadarConfig & ScanResult
     private static volatile boolean radarReflectInit = false;
@@ -92,6 +105,26 @@ public final class RadarDatalink {
         double cap = isVls ? 640.0D : Math.min(512.0D, Math.max(baseAaRange, radarRange));
         double candidate = Math.min(cap, Math.max(baseAaRange * 1.45D, radarRange * 0.90D));
         return Math.max(baseAaRange, candidate);
+    }
+
+    // Pure multi-target fire-distribution & GCI priority scorer (unit-testable):
+    // - Explicit commander radar lock gets top priority (0.05x) so all units focus designated target.
+    // - Bandits threatening vulnerable allied support aircraft (A400M/AC-130/A-10/helis) get GCI priority (0.45x).
+    // - Tracks already engaged by other linked AA batteries/fighters incur a +2.4x penalty per engager,
+    //   automatically distributing fire across multiple incoming aircraft instead of overkilling target #1.
+    public static double computeDeconflictedScore(double baseScore, int otherEngagersCount,
+                                                  boolean threateningAlliedSupport, boolean isExplicitPriority) {
+        double score = Math.max(1.0D, baseScore);
+        if (isExplicitPriority) {
+            return score * 0.05D;
+        }
+        if (threateningAlliedSupport) {
+            score *= 0.45D;
+        }
+        if (otherEngagersCount > 0) {
+            score *= (1.0D + otherEngagersCount * 2.4D);
+        }
+        return score;
     }
 
     // Pure air-only radar lock eligibility helper (unit-testable).
@@ -128,14 +161,25 @@ public final class RadarDatalink {
 
     public static void publish(ServerLevel level, VehicleEntity radarVehicle, Mob crew,
                                double radarRange, List<Entity> sortedHostileAir) {
+        publish(level, radarVehicle, crew, radarRange, sortedHostileAir, -1);
+    }
+
+    public static void publish(ServerLevel level, VehicleEntity radarVehicle, Mob crew,
+                               double radarRange, List<Entity> sortedHostileAir, int explicitPriorityEntityId) {
         publishInternal(level, radarVehicle, UnitCrewAdapter.getOwnerUuid(crew),
                 UnitCrewAdapter.isFriendlyNpcFaction(crew), UnitCrewAdapter.isHostileFaction(crew),
-                radarRange, sortedHostileAir);
+                radarRange, sortedHostileAir, explicitPriorityEntityId);
     }
 
     public static void publishFromVehicleRadar(ServerLevel level, VehicleEntity radarVehicle,
                                                @Nullable UUID ownerUuid, double radarRange,
                                                List<Entity> hostileAir) {
+        publishFromVehicleRadar(level, radarVehicle, ownerUuid, radarRange, hostileAir, -1);
+    }
+
+    public static void publishFromVehicleRadar(ServerLevel level, VehicleEntity radarVehicle,
+                                               @Nullable UUID ownerUuid, double radarRange,
+                                               List<Entity> hostileAir, int explicitPriorityEntityId) {
         // Preserve faction flags if an AI crew is operating this radar vehicle
         boolean friendlyNpc = false;
         boolean hostileFaction = false;
@@ -143,25 +187,26 @@ public final class RadarDatalink {
             friendlyNpc = UnitCrewAdapter.isFriendlyNpcFaction(m);
             hostileFaction = UnitCrewAdapter.isHostileFaction(m);
         }
-        publishInternal(level, radarVehicle, ownerUuid, friendlyNpc, hostileFaction, radarRange, hostileAir);
+        publishInternal(level, radarVehicle, ownerUuid, friendlyNpc, hostileFaction,
+                radarRange, hostileAir, explicitPriorityEntityId);
     }
 
     public static void publishFromRadarBlock(ServerLevel level, int blockNodeKey, Vec3 pos,
                                              @Nullable UUID ownerUuid, double radarRange,
                                              List<Entity> hostileAir) {
-        publishInternalAt(level, blockNodeKey, pos, ownerUuid, false, false, radarRange, hostileAir);
+        publishInternalAt(level, blockNodeKey, pos, ownerUuid, false, false, radarRange, hostileAir, -1);
     }
 
     private static void publishInternal(ServerLevel level, VehicleEntity radarVehicle,
                                         @Nullable UUID ownerUuid, boolean friendlyNpc, boolean hostileFaction,
-                                        double radarRange, List<Entity> sortedHostileAir) {
+                                        double radarRange, List<Entity> sortedHostileAir, int explicitPriorityEntityId) {
         publishInternalAt(level, radarVehicle.getId(), radarVehicle.position(),
-                ownerUuid, friendlyNpc, hostileFaction, radarRange, sortedHostileAir);
+                ownerUuid, friendlyNpc, hostileFaction, radarRange, sortedHostileAir, explicitPriorityEntityId);
     }
 
     private static void publishInternalAt(ServerLevel level, int nodeKey, Vec3 pos,
                                           @Nullable UUID ownerUuid, boolean friendlyNpc, boolean hostileFaction,
-                                          double radarRange, List<Entity> sortedHostileAir) {
+                                          double radarRange, List<Entity> sortedHostileAir, int explicitPriorityEntityId) {
         Map<Integer, RadarNode> nodes = BY_DIM.computeIfAbsent(level.dimension(), k -> new ConcurrentHashMap<>());
         RadarNode node = nodes.computeIfAbsent(nodeKey,
                 id -> new RadarNode(id, pos));
@@ -171,6 +216,7 @@ public final class RadarDatalink {
         node.friendlyNpc = friendlyNpc;
         node.hostileFaction = hostileFaction;
         node.updatedTick = level.getGameTime();
+        node.explicitPriorityEntityId = explicitPriorityEntityId;
         node.airTrackUuids.clear();
         node.airTrackIds.clear();
         int limit = Math.min(MAX_TRACKS_PER_RADAR, sortedHostileAir.size());
@@ -197,14 +243,16 @@ public final class RadarDatalink {
             airContacts.sort(java.util.Comparator.comparingDouble(vehicle::distanceToSqr));
         }
         Entity explicitLock = VehicleCrewCoordinator.resolveDesignatedTargetEntity(vehicle, crew);
+        int explicitId = -1;
         if (explicitLock != null && isAirRadarContact(explicitLock)
                 && vehicle.distanceToSqr(explicitLock) <= range * range) {
             airContacts = new ArrayList<>(airContacts);
             airContacts.remove(explicitLock);
             airContacts.add(0, explicitLock);
+            explicitId = explicitLock.getId();
             recordLockedTarget(level, UnitCrewAdapter.getOwnerUuid(crew), explicitLock);
         }
-        publish(level, vehicle, crew, range, airContacts);
+        publish(level, vehicle, crew, range, airContacts, explicitId);
     }
 
     private static volatile boolean vehicleRadarGetterInit = false;
@@ -385,12 +433,83 @@ public final class RadarDatalink {
     public static void clearAll() {
         BY_DIM.clear();
         LOCKS_BY_DIM.clear();
+        ENGAGEMENTS_BY_DIM.clear();
+    }
+
+    private static int countOtherEngagers(ServerLevel level, int shooterVehicleId, int targetEntityId, long now) {
+        Map<Integer, ActiveEngagement> eng = ENGAGEMENTS_BY_DIM.get(level.dimension());
+        if (eng == null || eng.isEmpty()) return 0;
+        int count = 0;
+        Iterator<Map.Entry<Integer, ActiveEngagement>> it = eng.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<Integer, ActiveEngagement> e = it.next();
+            if (now > e.getValue().expiresAt) {
+                it.remove();
+                continue;
+            }
+            if (e.getKey() != shooterVehicleId && e.getValue().targetEntityId == targetEntityId) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static void recordEngagement(ServerLevel level, int shooterVehicleId, int targetEntityId, long now) {
+        ENGAGEMENTS_BY_DIM
+                .computeIfAbsent(level.dimension(), k -> new ConcurrentHashMap<>())
+                .put(shooterVehicleId, new ActiveEngagement(targetEntityId, now + ENGAGEMENT_TTL_TICKS));
+    }
+
+    // Returns true when an allied AA vehicle or aircraft is inside active coverage of another allied radar node.
+    public static boolean isLinkedToAlliedRadar(ServerLevel level, VehicleEntity veh, @Nullable Mob leadCrew) {
+        if (leadCrew == null) return false;
+        boolean isAir = HullClassifier.isAirHull(veh);
+        boolean isAa = HullClassifier.isAirDefense(veh) && !UltimaRatioCompat.isRadarVehicle(veh);
+        if (!isAir && !isAa) return false;
+        Map<Integer, RadarNode> nodes = BY_DIM.get(level.dimension());
+        if (nodes == null || nodes.isEmpty()) return false;
+        long now = level.getGameTime();
+        double maxDistSq = isAir ? AIRCRAFT_DATALINK_RADIUS_SQ : DATALINK_RADIUS_SQ;
+        Vec3 pos = veh.position();
+        for (RadarNode node : nodes.values()) {
+            if (now - node.updatedTick > TRACK_TTL_TICKS) continue;
+            if (node.radarEntityId == veh.getId()) continue;
+            if (!isAlliedNode(level, node, leadCrew)) continue;
+            if (node.pos.distanceToSqr(pos) <= maxDistSq) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isThreateningAlliedSupportAircraft(ServerLevel level, VehicleEntity fighter,
+                                                              Mob pilot, Entity bandit) {
+        if (bandit == null) return false;
+        double threatSq = 220.0D * 220.0D;
+        for (VehicleEntity allyVeh : SbwAiHooks.snapshotOf(level).vehicles) {
+            if (allyVeh == fighter || allyVeh == bandit || !allyVeh.isAlive() || allyVeh.isWreck() || allyVeh.onGround()) {
+                continue;
+            }
+            if (!HullClassifier.isAirHull(allyVeh)) continue;
+            HullClassifier.Role r = HullClassifier.roleOf(allyVeh);
+            boolean vulnerableSupport = r == HullClassifier.Role.PLANE_TRANSPORT
+                    || r == HullClassifier.Role.PLANE_GUNSHIP
+                    || r == HullClassifier.Role.PLANE_ATTACK
+                    || HullClassifier.isHelicopterHull(allyVeh);
+            if (!vulnerableSupport) continue;
+            if (!SbwAllyCompat.isFriendlyForSbw(pilot, allyVeh)) continue;
+            if (allyVeh.distanceToSqr(bandit) <= threatSq) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public record CuedResult(@Nullable Entity target, boolean linkedToRadar, double boostedRange,
                              boolean coversFullEnvelope) {}
 
-    // Queries nearby deployed allied ground radars for cued air targets for SPAA / SAM vehicles.
+    // Queries nearby deployed allied ground radars for cued air targets for SPAA / SAM vehicles,
+    // automatically spreading fire across distinct targets when multiple AA batteries share a radar.
     public static CuedResult queryForAa(ServerLevel level, VehicleEntity aaVehicle, Mob gunner,
                                         double baseAaRange, boolean isVls) {
         Map<Integer, RadarNode> nodes = BY_DIM.get(level.dimension());
@@ -438,18 +557,24 @@ public final class RadarDatalink {
                 }
                 double mult = (cand instanceof VehicleEntity || cand.getVehicle() instanceof VehicleEntity)
                         ? 0.02D : 0.05D;
-                double score = dSq * mult;
+                int otherEngagers = countOtherEngagers(level, aaVehicle.getId(), cand.getId(), now);
+                boolean isExplicit = node.explicitPriorityEntityId >= 0 && cand.getId() == node.explicitPriorityEntityId;
+                double score = computeDeconflictedScore(dSq * mult, otherEngagers, false, isExplicit);
                 if (score < bestScore) {
                     bestScore = score;
                     best = cand;
                 }
             }
         }
+        if (best != null) {
+            recordEngagement(level, aaVehicle.getId(), best.getId(), now);
+        }
         return new CuedResult(best, linked, maxBoosted, coversAll && best == null);
     }
 
     // Queries allied / teammate ground radars to feed long-range hostile air tracks to allied aircraft
-    // (fighters & attack helicopters), extending intercept acquisition across the ground radar envelope.
+    // (fighters & attack helicopters), distributing bandits across fighters and giving GCI priority
+    // to enemies threatening allied transports/gunships/CAS aircraft.
     @Nullable
     public static Entity queryForAircraft(ServerLevel level, VehicleEntity aircraft, Mob pilot, double baseRange) {
         Map<Integer, RadarNode> nodes = BY_DIM.get(level.dimension());
@@ -482,12 +607,18 @@ public final class RadarDatalink {
                 if (dSq > maxEngageSq) continue;
                 double mult = (cand instanceof VehicleEntity || cand.getVehicle() instanceof VehicleEntity)
                         ? 0.35D : 1.0D;
-                double score = dSq * mult;
+                int otherEngagers = countOtherEngagers(level, aircraft.getId(), cand.getId(), now);
+                boolean threatensSupport = isThreateningAlliedSupportAircraft(level, aircraft, pilot, cand);
+                boolean isExplicit = node.explicitPriorityEntityId >= 0 && cand.getId() == node.explicitPriorityEntityId;
+                double score = computeDeconflictedScore(dSq * mult, otherEngagers, threatensSupport, isExplicit);
                 if (score < bestScore) {
                     bestScore = score;
                     best = cand;
                 }
             }
+        }
+        if (best != null) {
+            recordEngagement(level, aircraft.getId(), best.getId(), now);
         }
         return best;
     }

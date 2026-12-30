@@ -81,7 +81,7 @@ public final class VehicleMarkerElements {
 
             // Compact live status pip + mini tag below HP bar for notable own vehicle states
             String status = vm.statusTag() != null ? vm.statusTag() : "";
-            if (vm.crewAllegiance() == 1 && !status.isEmpty()) {
+            if (vm.crewAllegiance() == 1 && (!status.isEmpty() || vm.radarLinked())) {
                 int dotCol = switch (status) {
                     case "EVADING", "DOGFIGHT", "NO FUEL" -> 0xFFFF4444;
                     case "COBRA" -> 0xFFFF66CC;
@@ -89,16 +89,21 @@ public final class VehicleMarkerElements {
                     case "PARKED" -> 0xFF9CA3AF;
                     default -> 0;
                 };
+                String pillText = status;
+                if (dotCol == 0 && vm.radarLinked()) {
+                    dotCol = 0xFF38BDF8;
+                    pillText = "LINKED";
+                }
                 if (dotCol != 0) {
                     int tagY = barY + 4;
                     float s = 0.62F;
-                    int tw = Math.round(mc.font.width(status) * s);
+                    int tw = Math.round(mc.font.width(pillText) * s);
                     int pillHalf = Math.max(HALF, (tw + 7) / 2);
                     guiGraphics.fill(-pillHalf - 1, tagY - 1, pillHalf + 1, tagY + 6, 0xC80D1117);
                     guiGraphics.fill(-pillHalf + 1, tagY + 1, -pillHalf + 4, tagY + 4, dotCol);
                     pose.pushPose();
                     pose.scale(s, s, 1.0F);
-                    guiGraphics.drawString(mc.font, status,
+                    guiGraphics.drawString(mc.font, pillText,
                             Math.round((-pillHalf + 6) / s),
                             Math.round(tagY / s),
                             dotCol, false);
@@ -114,6 +119,10 @@ public final class VehicleMarkerElements {
                 if (vm.radarLocked()) {
                     lines.add(Component.literal("\u2605 RADAR / MISSILE LOCKED")
                             .withStyle(ChatFormatting.RED, ChatFormatting.BOLD));
+                }
+                if (vm.radarLinked()) {
+                    lines.add(Component.literal("\u26A1 RADAR DATALINK ACTIVE")
+                            .withStyle(ChatFormatting.AQUA));
                 }
                 if (!vm.isMortar()) {
                     lines.add(Component.literal("Crew: " + vm.crewCount() + "/" + vm.maxCrew())
