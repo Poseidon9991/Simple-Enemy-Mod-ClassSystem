@@ -288,6 +288,9 @@ public final class HeliFlightController {
         if (order.mode == FlightMode.FLYING || order.mode == FlightMode.HOVER) {
             double floorY = HeliTerrainScanner.minSafeFloorY(heli, vCmdH);
             rawTargetY = Math.max(rawTargetY, floorY) + rawAvoid.y * 8.0D;
+        } else if (order.mode == FlightMode.LANDING && distH > 4.0D) {
+            // Stay clear of ground until horizontally aligned over the landing pad
+            rawTargetY = Math.max(rawTargetY + 4.5D, rawTargetY + distH * 0.35D);
         }
         if (Double.isNaN(order.smoothedTargetY) || order.mode == FlightMode.LANDING) {
             order.smoothedTargetY = rawTargetY;
@@ -299,14 +302,16 @@ public final class HeliFlightController {
 
         double maxClimb = order.mode == FlightMode.LANDING ? 0.22D : 0.44D;
         double maxDescent = switch (order.mode) {
-            case LANDING -> (pos.y - targetY) > 6.0D ? 0.22D : ((pos.y - targetY) > 2.0D ? 0.11D : 0.05D);
+            case LANDING -> (pos.y - targetY) > 6.0D ? 0.24D : ((pos.y - targetY) > 2.0D ? 0.14D : 0.10D);
             case RAPPEL -> 0.15D;
             default -> 0.30D;
         };
+        boolean finalTouchdown = order.mode == FlightMode.LANDING && distH <= 4.5D && (pos.y - targetY) <= 1.8D;
         double vyErr = targetY - pos.y;
-        double vyCmd = Math.abs(vyErr) < 0.25D && fineHover
+        double vyCmd = finalTouchdown ? -0.14D
+                : (Math.abs(vyErr) < 0.25D && fineHover
                 ? 0.0D
-                : Mth.clamp(vyErr * 0.13D, -maxDescent, maxClimb);
+                : Mth.clamp(vyErr * 0.15D, -maxDescent, maxClimb));
 
         // Velocity-tracking cyclic acceleration (reaches 100% of vCmdH cleanly with flare braking)
         double dvx = vCmdH.x - vel.x;
@@ -363,9 +368,12 @@ public final class HeliFlightController {
         heli.setZRot(nextRoll);
         heli.setDeltaRot(nextRoll);
 
-        // Vertical thrust cancels baseTick gravity (-g) + tracks vyCmd cleanly with brisk climb authority
+        // Vertical thrust cancels baseTick gravity (-g) + tracks vyCmd cleanly; during final touchdown
+        // over the pad gently reduce collective so skids settle firmly onto the block instead of floating.
         double vyDamped = vel.y * 0.84D;
-        double aVertNeed = g + Mth.clamp((vyCmd - vyDamped) * 0.46D, -g * 0.90D, g * 2.25D);
+        double aVertNeed = finalTouchdown
+                ? g * 0.62D
+                : g + Mth.clamp((vyCmd - vyDamped) * 0.46D, -g * 0.90D, g * 2.25D);
         double vyNext = vyDamped + aVertNeed;
         heli.setDeltaMovement(vxNext, vyNext, vzNext);
 

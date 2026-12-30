@@ -53,8 +53,15 @@ public class DriveHelicopterGoal extends Goal {
     private static final byte AIRLIFT_NONE = 0;
     private static final byte AIRLIFT_PICKUP = 1;
     private static final byte AIRLIFT_INSERT = 2;
+    private static final byte AIRLIFT_EXFIL = 3;
 
-    private static final double MIN_LAND_HEIGHT_MARGIN = 0.45D;
+    private static final double MIN_LAND_HEIGHT_MARGIN = 0.65D;
+
+    // Hull-scaled touchdown radius so wide transport helicopters (Blackhawk, Mi-8, Chinook)
+    // settle cleanly onto pads/LZs instead of pogo-bouncing when touching down 4-5m off center.
+    public static double computeLandingTouchdownRadius(float heliBbWidth, boolean isDepotPad) {
+        return Math.max(isDepotPad ? 5.2D : 5.8D, heliBbWidth * 0.70D + 2.4D);
+    }
 
     private final Mob unit;
     private final List<HeliTransportSupport.RopeSlide> activeRopes = new ArrayList<>();
@@ -152,6 +159,26 @@ public class DriveHelicopterGoal extends Goal {
         } else {
             tag.putByte(NBT_HELI_AIRLIFT_STAGE, AIRLIFT_INSERT);
             tag.remove(NBT_HELI_LAND_POS);
+        }
+        bumpOrderSeq(tag);
+    }
+
+    public static void orderExfil(Mob pilot, BlockPos lzPos, @Nullable List<UUID> expectedPassengers) {
+        CompoundTag tag = UnitCrewAdapter.data(pilot);
+        BoardVehicleGoal.clearParkDepot(pilot);
+        BoardVehicleGoal.clearParkFieldSpot(pilot);
+        clearAirliftTags(tag);
+        tag.putByte(NBT_HELI_AIRLIFT_STAGE, AIRLIFT_EXFIL);
+        tag.putLong(NBT_HELI_LAND_POS, lzPos.asLong());
+        tag.putBoolean(NBT_HELI_PARKED, false);
+        tag.remove(NBT_HELI_TAKEOFF);
+        tag.remove(NBT_HELI_UNLOAD);
+        if (expectedPassengers != null && !expectedPassengers.isEmpty()) {
+            ListTag roster = new ListTag();
+            for (UUID id : expectedPassengers) {
+                roster.add(NbtUtils.createUUID(id));
+            }
+            tag.put(NBT_HELI_AIRLIFT_ROSTER, roster);
         }
         bumpOrderSeq(tag);
     }
@@ -396,10 +423,14 @@ public class DriveHelicopterGoal extends Goal {
             return;
         }
 
-        // 3B. Two-stage Troop Airlift (Pickup -> Insert & Auto-Deploy)
+        // 3B. Two-stage Troop Airlift (Pickup -> Insert & Auto-Deploy) + Exfil Pickup Hold
         byte airliftStage = tag.getByte(NBT_HELI_AIRLIFT_STAGE);
         if (airliftStage == AIRLIFT_PICKUP) {
             tickAirliftPickupHold(heli, tag);
+            return;
+        }
+        if (airliftStage == AIRLIFT_EXFIL) {
+            tickExfilPickupHold(heli, tag);
             return;
         }
         if (airliftStage == AIRLIFT_INSERT) {
@@ -1192,6 +1223,112 @@ public class DriveHelicopterGoal extends Goal {
         }
     }
 
+    // Holds Exfil helicopter safely landed on the LZ until all recalled free troops board
+    // (rescuing/teleporting stuck units so nobody is left behind), then stays PARKED for next orders.
+    private void tickExfilPickupHold(VehicleEntity heli, CompoundTag tag) {
+        UnitCrewAdapter.setInCombat(this.unit, false);
+        setDriverTurretTarget(heli, "");
+        VehicleCrewCoordinator.setVehicleStatus(heli, "EXFIL");
+        submit(heli, HeliFlightController.FlightMode.PARKED, heli.position(),
+                heli.getYRot(), false, 0.0F, 0.0D, 0.0F);
+
+        long now = heli.level().getGameTime();
+        long landedAt = tag.getLong(NBT_HELI_AIRLIFT_LANDED_AT);
+        if (landedAt <= 0L) {
+            landedAt = now;
+            tag.putLong(NBT_HELI_AIRLIFT_LANDED_AT, landedAt);
+        }
+        long waited = now - landedAt;
+        boolean full = heli.getPassengers().size() >= heli.getMaxPassengers();
+        boolean hardTimeout = waited >= 320L;
+        if (!full && !hardTimeout && (heli.tickCount % 10 != 0)) {
+            return;
+        }
+
+        UUID heliUuid = heli.getUUID();
+        List<Mob> waiting = new ArrayList<>();
+        java.util.Set<Integer> seenIds = new java.util.HashSet<>();
+        int unloadedCount = 0;
+
+        if (heli.level() instanceof ServerLevel sl && tag.contains(NBT_HELI_AIRLIFT_ROSTER, Tag.TAG_LIST)) {
+            ListTag roster = tag.getList(NBT_HELI_AIRLIFT_ROSTER, Tag.TAG_INT_ARRAY);
+            ListTag remainingRoster = new ListTag();
+            for (int i = 0; i < roster.size(); i++) {
+                UUID uid = NbtUtils.loadUUID(roster.get(i));
+                Entity e = sl.getEntity(uid);
+                if (e == null) {
+                    remainingRoster.add(NbtUtils.createUUID(uid));
+                    unloadedCount++;
+                    continue;
+                }
+                if (e instanceof Mob m && m.isAlive() && UnitCrewAdapter.isCrewCapable(m)) {
+                    if (m.getVehicle() == heli) continue;
+                    if (!m.isPassenger()) {
+                        remainingRoster.add(NbtUtils.createUUID(uid));
+                        if (seenIds.add(m.getId())) {
+                            waiting.add(m);
+                        }
+                    }
+                }
+            }
+            if (remainingRoster.isEmpty()) {
+                tag.remove(NBT_HELI_AIRLIFT_ROSTER);
+            } else {
+                tag.put(NBT_HELI_AIRLIFT_ROSTER, remainingRoster);
+            }
+        }
+
+        for (Mob m : heli.level().getEntitiesOfClass(Mob.class,
+                heli.getBoundingBox().inflate(64.0D, 24.0D, 64.0D),
+                cand -> cand.isAlive() && !cand.isPassenger()
+                        && UnitCrewAdapter.isCrewCapable(cand)
+                        && BoardVehicleGoal.isAssignedToVehicle(cand, heliUuid))) {
+            if (seenIds.add(m.getId())) {
+                waiting.add(m);
+            }
+        }
+
+        if (!full && !waiting.isEmpty()) {
+            int slotIdx = 0;
+            for (Mob u : waiting) {
+                if (heli.getPassengers().size() >= heli.getMaxPassengers()) {
+                    full = true;
+                    break;
+                }
+                if (!BoardVehicleGoal.isAssignedToVehicle(u, heliUuid)) {
+                    BoardVehicleGoal.assignVehicle(u, heli, -1);
+                }
+                double distSq = u.distanceToSqr(heli);
+                boolean stuckOrFar = waited >= 80L
+                        && (distSq > 28.0D * 28.0D || u.getNavigation().isDone() || u.getNavigation().isStuck());
+                boolean overdue = waited >= 110L && distSq > 5.5D * 5.5D;
+                if (stuckOrFar || overdue) {
+                    teleportNearHeliForBoarding(u, heli, slotIdx);
+                    distSq = u.distanceToSqr(heli);
+                }
+                if (waited >= 130L && distSq <= 9.0D * 9.0D) {
+                    BoardVehicleGoal.seatUnitNow(u, heli);
+                }
+                slotIdx++;
+            }
+            waiting.removeIf(u -> !u.isAlive() || u.isPassenger());
+            full = heli.getPassengers().size() >= heli.getMaxPassengers();
+        }
+
+        if (!full && !hardTimeout && (!waiting.isEmpty() || unloadedCount > 0)) {
+            return;
+        }
+
+        for (Mob leftover : waiting) {
+            BoardVehicleGoal.clearVehicle(leftover);
+        }
+        clearAirliftTags(tag);
+        tag.putBoolean(NBT_HELI_PARKED, true);
+        int aboard = Math.max(0, heli.getPassengers().size() - 1);
+        notifyOwner(heli, String.format("Exfil complete: %d passenger(s) aboard — ready for orders", aboard),
+                net.minecraft.ChatFormatting.GREEN);
+    }
+
     private static void teleportNearHeliForBoarding(Mob unit, VehicleEntity heli, int slotIdx) {
         var level = heli.level();
         double baseYawRad = Math.toRadians(heli.getYRot());
@@ -1267,9 +1404,10 @@ public class DriveHelicopterGoal extends Goal {
         Vec3 pad = findCachedLandingSpot(heli, rawTarget, 14);
         Vec3 touchTarget = pad != null ? pad : new Vec3(rawTarget.getX() + 0.5D, rawTarget.getY() + 1.0D, rawTarget.getZ() + 0.5D);
         double dHorizSq = horizDistSq(heli.position(), touchTarget);
+        double acceptR = computeLandingTouchdownRadius(heli.getBbWidth(), false);
 
         boolean grounded = isSafelyGroundedAt(heli, touchTarget.y, MIN_LAND_HEIGHT_MARGIN);
-        if (grounded && dHorizSq <= 4.5D * 4.5D) {
+        if (grounded && dHorizSq <= acceptR * acceptR) {
             VehicleCrewCoordinator.setVehicleStatus(heli, "PARKED");
             if (unloadCargo && HeliTransportSupport.hasDeployableCargo(heli, this.unit)) {
                 HeliTransportSupport.dismountCargoOnGround(heli, this.unit, false);
@@ -1301,7 +1439,8 @@ public class DriveHelicopterGoal extends Goal {
                 return;
             }
             CompoundTag tag = UnitCrewAdapter.data(this.unit);
-            boolean wasAirlift = unloadCargo && tag.getByte(NBT_HELI_AIRLIFT_STAGE) == AIRLIFT_INSERT;
+            byte stage = tag.getByte(NBT_HELI_AIRLIFT_STAGE);
+            boolean wasAirlift = unloadCargo && stage == AIRLIFT_INSERT;
             tag.remove(NBT_HELI_LAND_POS);
             tag.remove(NBT_HELI_UNLOAD);
             this.unloadAfterLand = false;
@@ -1309,6 +1448,9 @@ public class DriveHelicopterGoal extends Goal {
                 clearAirliftTags(tag);
                 tag.putBoolean(NBT_HELI_PARKED, false);
                 tag.putBoolean(NBT_HELI_TAKEOFF, true);
+            } else if (stage == AIRLIFT_PICKUP || stage == AIRLIFT_EXFIL) {
+                // Keep stage active so tickAirliftPickupHold / tickExfilPickupHold takes over on next tick
+                tag.putBoolean(NBT_HELI_PARKED, false);
             } else {
                 tag.putBoolean(NBT_HELI_PARKED, true);
             }
@@ -1318,18 +1460,23 @@ public class DriveHelicopterGoal extends Goal {
         }
 
         VehicleCrewCoordinator.setVehicleStatus(heli, "LANDING");
-        if (dHorizSq > 16.0D * 16.0D || (heli.onGround() && dHorizSq > 4.5D * 4.5D)) {
-            // Transit at safe terrain-clearing altitude (or hop up if stuck on ground away from pad)
-            double hopY = heli.onGround() ? Math.max(touchTarget.y + 8.0D, heli.getY() + 8.0D) : touchTarget.y + 20.0D;
-            double transitY = Math.max(hopY,
+        if (dHorizSq > 18.0D * 18.0D) {
+            double transitY = Math.max(touchTarget.y + 18.0D,
                     HeliTerrainScanner.safeCruiseAltitude(heli, touchTarget.x, touchTarget.z, cruiseAgl * 0.85D));
             float flyYaw = yawTowards(heli.position(), touchTarget);
             submit(heli, HeliFlightController.FlightMode.FLYING,
                     new Vec3(touchTarget.x, transitY, touchTarget.z),
-                    flyYaw, false, 0.0F, 0.72D, 18.0F);
+                    flyYaw, false, 0.0F, 0.78D, 20.0F);
+        } else if (dHorizSq > 3.5D * 3.5D) {
+            // Smooth low hover-align directly over LZ before descending (no 20-block pogo hops!)
+            double alignY = Mth.clamp(Math.max(touchTarget.y + 7.0D, heli.getY()),
+                    touchTarget.y + 6.0D, touchTarget.y + 12.0D);
+            submit(heli, HeliFlightController.FlightMode.FLYING,
+                    new Vec3(touchTarget.x, alignY, touchTarget.z),
+                    yawTowards(heli.position(), touchTarget), false, 0.0F, 0.42D, 12.0F);
         } else {
             submit(heli, HeliFlightController.FlightMode.LANDING,
-                    touchTarget, heli.getYRot(), false, 0.0F, 0.26D, 9.0F);
+                    touchTarget, heli.getYRot(), false, 0.0F, 0.22D, 7.0F);
         }
     }
 
@@ -1345,9 +1492,10 @@ public class DriveHelicopterGoal extends Goal {
 
         Vec3 padCenter = Vec3.atBottomCenterOf(depotPos).add(0.0D, 1.0D, 0.0D);
         double dHorizSq = horizDistSq(heli.position(), padCenter);
-        boolean grounded = isSafelyGroundedAt(heli, padCenter.y, 0.55D);
+        double acceptR = computeLandingTouchdownRadius(heli.getBbWidth(), true);
+        boolean grounded = isSafelyGroundedAt(heli, padCenter.y, 0.75D);
 
-        if (grounded && dHorizSq <= 3.8D * 3.8D) {
+        if (grounded && dHorizSq <= acceptR * acceptR) {
             VehicleCrewCoordinator.setVehicleStatus(heli, "PARKED");
             submit(heli, HeliFlightController.FlightMode.PARKED, padCenter,
                     heli.getYRot(), false, 0.0F, 0.0D, 0.0F);
@@ -1391,17 +1539,23 @@ public class DriveHelicopterGoal extends Goal {
         resetDepotProgress();
         VehicleCrewCoordinator.setVehicleStatus(heli, BoardVehicleGoal.isDepotRtb(this.unit) ? "RTB" : "LANDING");
 
-        if (dHorizSq > 16.0D * 16.0D || heli.onGround()) {
-            double hopY = heli.onGround() ? Math.max(padCenter.y + 8.0D, heli.getY() + 8.0D) : padCenter.y + 20.0D;
-            double transitY = Math.max(hopY,
+        if (dHorizSq > 18.0D * 18.0D) {
+            double transitY = Math.max(padCenter.y + 18.0D,
                     HeliTerrainScanner.safeCruiseAltitude(heli, padCenter.x, padCenter.z, cruiseAgl * 0.85D));
             float flyYaw = yawTowards(heli.position(), padCenter);
             submit(heli, HeliFlightController.FlightMode.FLYING,
                     new Vec3(padCenter.x, transitY, padCenter.z),
-                    flyYaw, false, 0.0F, 0.72D, 18.0F);
+                    flyYaw, false, 0.0F, 0.78D, 20.0F);
+        } else if (dHorizSq > 3.2D * 3.2D) {
+            // Smooth low hover-align directly over Depot pad before vertical descent
+            double alignY = Mth.clamp(Math.max(padCenter.y + 7.0D, heli.getY()),
+                    padCenter.y + 6.0D, padCenter.y + 11.0D);
+            submit(heli, HeliFlightController.FlightMode.FLYING,
+                    new Vec3(padCenter.x, alignY, padCenter.z),
+                    yawTowards(heli.position(), padCenter), false, 0.0F, 0.40D, 11.0F);
         } else {
             submit(heli, HeliFlightController.FlightMode.LANDING,
-                    padCenter, heli.getYRot(), false, 0.0F, 0.24D, 8.0F);
+                    padCenter, heli.getYRot(), false, 0.0F, 0.20D, 7.0F);
         }
     }
 

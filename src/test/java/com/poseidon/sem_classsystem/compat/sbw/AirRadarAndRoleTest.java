@@ -300,4 +300,45 @@ class AirRadarAndRoleTest {
         assertTrue(dec.snap());
         assertEquals(0, buf.readableBytes());
     }
+
+    @Test
+    void m270SmallRocketMatchesHeForBackwardAmmoCompatibility() {
+        assertTrue(VehicleWeapons.matchesShellMode("superbwarfare:small_rocket",
+                com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_HE));
+        assertTrue(VehicleWeapons.matchesShellMode("superbwarfare:medium_rocket_he",
+                com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_HE));
+        assertTrue(VehicleWeapons.matchesShellMode("superbwarfare:medium_rocket_ap",
+                com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_AP));
+        assertTrue(VehicleWeapons.matchesShellMode("superbwarfare:medium_rocket_cm",
+                com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_CM));
+    }
+
+    @Test
+    void heliLandingRadiusScalesForWideTransportsWithoutPogoBounce() {
+        double lightDepot = com.poseidon.sem_classsystem.compat.sbw.air.DriveHelicopterGoal
+                .computeLandingTouchdownRadius(3.5F, true);
+        double wideTransportDepot = com.poseidon.sem_classsystem.compat.sbw.air.DriveHelicopterGoal
+                .computeLandingTouchdownRadius(7.0F, true);
+        double lzRadius = com.poseidon.sem_classsystem.compat.sbw.air.DriveHelicopterGoal
+                .computeLandingTouchdownRadius(4.0F, false);
+
+        assertTrue(lightDepot >= 5.2D, "Light heli depot touchdown radius must be >= 5.2m");
+        assertTrue(wideTransportDepot >= 7.0D, "Wide transport heli (Blackhawk/Mi-8) must accept >= 7.0m on pad");
+        assertTrue(lzRadius >= 5.8D, "Field/Exfil LZ touchdown radius must be >= 5.8m");
+    }
+
+    @Test
+    void aircraftBombPassCrossesCcipReleasePointAndChecksBlastWindow() {
+        double levelBombPull = DriveAirplaneGoal.computeAttackRunMinPullDist(true, false, false);
+        double stukaBombPull = DriveAirplaneGoal.computeAttackRunMinPullDist(true, false, true);
+        double strafePull = DriveAirplaneGoal.computeAttackRunMinPullDist(false, false, false);
+
+        assertTrue(levelBombPull <= 10.0D,
+                "Level bomb run must not pull up before crossing CCIP release point (~20-45m), was " + levelBombPull);
+        assertTrue(stukaBombPull <= 26.0D && stukaBombPull > levelBombPull);
+        assertTrue(strafePull >= 32.0D && strafePull <= 42.0D);
+
+        assertTrue(VehicleWeapons.isWithinBombReleaseWindow(100.0D, 200.0D, 108.0D, 206.0D, 13.5D));
+        assertFalse(VehicleWeapons.isWithinBombReleaseWindow(100.0D, 200.0D, 120.0D, 200.0D, 13.5D));
+    }
 }

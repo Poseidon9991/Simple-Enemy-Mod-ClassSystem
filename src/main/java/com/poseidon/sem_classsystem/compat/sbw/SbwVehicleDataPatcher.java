@@ -213,8 +213,10 @@ public final class SbwVehicleDataPatcher {
         rocket.add("SoundInfo", soundInfo);
 
         JsonArray ammoArr = new JsonArray();
-        // Standard-range 227mm GMLRS barrage
+        // Standard-range 227mm GMLRS barrage (accepts both medium rockets AND original small_rocket so existing/default M270s always fire!)
         ammoArr.add(makeGradAmmo("superbwarfare:medium_rocket_he", "HE", "weapon.sem_classsystem.m270_he",
+                GRAD_STD_VEL, 380.0D, 320.0D, 16.0D, 0, 0, false));
+        ammoArr.add(makeGradAmmo("superbwarfare:small_rocket", "HE", "weapon.sem_classsystem.m270_he",
                 GRAD_STD_VEL, 380.0D, 320.0D, 16.0D, 0, 0, false));
         ammoArr.add(makeGradAmmo("superbwarfare:medium_rocket_ap", "AP", "weapon.sem_classsystem.m270_ap",
                 GRAD_STD_VEL, 620.0D, 180.0D, 8.0D, 0, 120, false));
@@ -223,6 +225,8 @@ public final class SbwVehicleDataPatcher {
 
         // Short-range high-arc 227mm GMLRS barrage (~200m..580m)
         ammoArr.add(makeGradAmmo("superbwarfare:medium_rocket_he", "HE", "weapon.sem_classsystem.m270_he_short",
+                GRAD_SHORT_VEL, 380.0D, 320.0D, 16.0D, 0, 0, true));
+        ammoArr.add(makeGradAmmo("superbwarfare:small_rocket", "HE", "weapon.sem_classsystem.m270_he_short",
                 GRAD_SHORT_VEL, 380.0D, 320.0D, 16.0D, 0, 0, true));
         ammoArr.add(makeGradAmmo("superbwarfare:medium_rocket_ap", "AP", "weapon.sem_classsystem.m270_ap_short",
                 GRAD_SHORT_VEL, 620.0D, 180.0D, 8.0D, 0, 120, true));

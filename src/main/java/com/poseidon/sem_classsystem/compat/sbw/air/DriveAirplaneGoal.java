@@ -80,6 +80,14 @@ public class DriveAirplaneGoal extends Goal {
         return 3;
     }
 
+    // Level bomb runs must fly over the target to cross the CCIP release point (~20-45m ahead)
+    // instead of pulling up early at 54m before releasing a single bomb.
+    public static double computeAttackRunMinPullDist(boolean isBomb, boolean tom6, boolean stuka) {
+        if (tom6) return 10.0D;
+        if (isBomb) return stuka ? 24.0D : 8.0D;
+        return 36.0D;
+    }
+
     private final Mob unit;
     @Nullable
     private VehicleEntity activeVehicle;
@@ -714,13 +722,15 @@ public class DriveAirplaneGoal extends Goal {
         this.phaseTicks++;
 
         // Hard GPWS pull-up safety envelope + defensive breakoff if taking AA fire/lock during long dive
+        boolean committedBomb = this.committedAttackSlot >= 0
+                && VehicleWeapons.isBombSlot(plane, 0, this.committedAttackSlot);
         double minPullAgl = Math.max(stuka ? 30.0D : 26.0D, 18.0D + Math.max(0.0D, -plane.getDeltaMovement().y) * 26.0D);
-        double minPullDist = tom6 ? 12.0D : (stuka ? 42.0D : 54.0D);
-        boolean underAaPressure = this.phaseTicks > 40
+        double minPullDist = computeAttackRunMinPullDist(committedBomb, tom6, stuka);
+        boolean underAaPressure = this.phaseTicks > 48
                 && (VehicleCrewCoordinator.wasDamagedRecently(plane, 25L)
                 && VehicleCrewCoordinator.hasActiveLockWarning(plane));
         if (this.attackPhase == AttackPhase.ATTACK_RUN
-                && (agl <= minPullAgl || distH <= minPullDist || this.phaseTicks > 92 || underAaPressure)) {
+                && (agl <= minPullAgl || distH <= minPullDist || this.phaseTicks > 135 || underAaPressure)) {
             this.attackPhase = AttackPhase.PULL_UP;
             this.phaseTicks = 0;
             this.rocketBurstCount = 0;
@@ -782,9 +792,9 @@ public class DriveAirplaneGoal extends Goal {
                 }
                 float toTargetYaw = yawTowards(hp, tp);
                 float yawErr = Math.abs(Mth.wrapDegrees(toTargetYaw - plane.getYRot()));
-                double enterDistMin = stuka ? 92.0D : 112.0D;
-                double enterDistMax = 380.0D;
-                if (distH >= enterDistMin && distH <= enterDistMax && yawErr <= 36.0F && agl >= 38.0D) {
+                double enterDistMin = stuka ? 105.0D : 135.0D;
+                double enterDistMax = 340.0D;
+                if (distH >= enterDistMin && distH <= enterDistMax && yawErr <= 34.0F && agl >= 38.0D) {
                     this.attackPhase = AttackPhase.ATTACK_RUN;
                     this.phaseTicks = 0;
                     this.ingressAnchor = null;
@@ -794,13 +804,15 @@ public class DriveAirplaneGoal extends Goal {
                     this.ingressAnchor = computeIngressPoint(plane, tp);
                 }
                 double ingressDist = Math.hypot(this.ingressAnchor.x - hp.x, this.ingressAnchor.z - hp.z);
-                double altY = Math.max(tp.y + (stuka ? 78.0D : 68.0D),
+                // Descend to a realistic CAS attack-entry altitude (~56-68m AGL) instead of staying at
+                // 120m BVR altitude where steep dive angles exceed gun/rocket depression limits.
+                double altY = Math.max(tp.y + (stuka ? 66.0D : 58.0D),
                         PlaneTerrainScanner.safeCruiseAltitude(plane, this.ingressAnchor.x, this.ingressAnchor.z,
-                                dynamicTransitAgl(role, ingressDist, cruiseAgl)));
+                                Math.min(72.0D, Math.max(54.0D, cruiseAgl * 0.72D))));
                 float flyYaw = yawTowards(hp, this.ingressAnchor);
                 submit(plane, PlaneFlightController.FlightMode.CRUISE,
                         new Vec3(this.ingressAnchor.x, altY, this.ingressAnchor.z),
-                        flyYaw, false, 0.0F, dynamicTransitSpeed(role, ingressDist), 62.0F, false, false);
+                        flyYaw, false, 0.0F, Math.min(1.18D, dynamicTransitSpeed(role, ingressDist)), 62.0F, false, false);
                 if (horizDistSq(hp, this.ingressAnchor) <= 38.0D * 38.0D || this.phaseTicks >= 88) {
                     this.attackPhase = AttackPhase.ATTACK_RUN;
                     this.phaseTicks = 0;
@@ -849,7 +861,7 @@ public class DriveAirplaneGoal extends Goal {
                         : com.poseidon.sem_classsystem.item.ArtilleryRadioItem.AIR_AUTO;
                 int slot = this.committedAttackSlot;
                 if (slot < 0 || !VehicleWeapons.hasAmmoForSlot(plane, 0, slot)) {
-                    boolean preferBomb = this.bombCooldown <= 0 && agl >= (stuka ? 34.0D : 40.0D) && distH <= 210.0D;
+                    boolean preferBomb = this.bombCooldown <= 0 && agl >= (stuka ? 32.0D : 36.0D);
                     if (fromRadioMission && airWpnMode != com.poseidon.sem_classsystem.item.ArtilleryRadioItem.AIR_AUTO) {
                         slot = selectCasMissionSlot(plane, distH, agl, preferBomb, airWpnMode);
                     } else if (primaryEnt != null) {
@@ -940,13 +952,14 @@ public class DriveAirplaneGoal extends Goal {
                     desiredPitch = Mth.clamp((float) Math.max(36.0D, dive), 36.0F, 46.0F);
                 } else if (isBomb || isScalp) {
                     // Level wings & steady altitude for accurate CCIP bomb release or SCALP-EG standoff launch
-                    double passOffset = isBomb ? Math.max(54.0D, VehicleWeapons.safeBombDropAgl(plane, 0, slot) + 14.0D) : 64.0D;
-                    desiredPitch = Mth.clamp((float) ((flightAimPos.y + passOffset - hp.y) * -0.40D), -7.0F, 7.0F);
+                    double passOffset = isBomb ? Math.max(50.0D, VehicleWeapons.safeBombDropAgl(plane, 0, slot) + 10.0D) : 64.0D;
+                    desiredPitch = Mth.clamp((float) ((flightAimPos.y + passOffset - hp.y) * -0.45D), -12.0F, 12.0F);
                 } else {
                     double dy = hp.y - flightAimPos.y;
                     double rawDive = Math.toDegrees(Math.atan2(dy, Math.max(12.0D, distH)));
                     double boreOffset = isRocket ? 1.5D : (isMissile ? 0.4D : 0.95D);
-                    desiredPitch = Mth.clamp((float) (rawDive - boreOffset), 2.0F, 28.0F);
+                    float maxDive = agl >= 42.0D ? 38.0F : 28.0F;
+                    desiredPitch = Mth.clamp((float) (rawDive - boreOffset), 2.0F, maxDive);
                 }
 
                 // Smooth airspeed & gentle bank during bomb/missile release so wings stay level across CCIP
@@ -1056,7 +1069,7 @@ public class DriveAirplaneGoal extends Goal {
                             else if (heat <= 52.0F) this.cannonCooling = false;
                             if (this.cannonCooling) return;
                         }
-                        double cone = isRocket ? 9.0D : 8.5D;
+                        double cone = isRocket ? 11.5D : 10.5D;
                         if (VehicleWeapons.tryAiFirePlaneForward(plane, this.unit, lockOrStrafeEnt, cone)) {
                             if (isRocket) this.rocketBurstCount++;
                             if (fromRadioMission) {
@@ -1064,7 +1077,7 @@ public class DriveAirplaneGoal extends Goal {
                             }
                         }
                     }
-                } else if (casPos != null && distH <= 190.0D) {
+                } else if (casPos != null && distH <= 210.0D) {
                     if (isRocket && this.rocketBurstCount >= 8) {
                         this.attackPhase = AttackPhase.PULL_UP;
                         this.phaseTicks = 0;
@@ -1081,7 +1094,7 @@ public class DriveAirplaneGoal extends Goal {
                     }
                     Vec3 barrel = plane.getShootVec(this.unit, 1.0F);
                     Vec3 toTarget = aimPoint.subtract(plane.getShootPos(this.unit, 1.0F));
-                    double cone = isRocket ? 9.0D : 8.0D;
+                    double cone = isRocket ? 11.5D : 10.0D;
                     if (barrel != null && toTarget.lengthSqr() > 1.0D
                             && barrel.normalize().dot(toTarget.normalize()) >= Math.cos(Math.toRadians(cone))
                             && plane.canShoot(this.unit)) {
@@ -1602,7 +1615,7 @@ public class DriveAirplaneGoal extends Goal {
         double len = Math.hypot(dx, dz);
         double ux = len > 1.0D ? (dx / len) : -Math.sin(Math.toRadians(plane.getYRot()));
         double uz = len > 1.0D ? (dz / len) : Math.cos(Math.toRadians(plane.getYRot()));
-        return new Vec3(tp.x + ux * 150.0D, tp.y + 56.0D, tp.z + uz * 150.0D);
+        return new Vec3(tp.x + ux * 185.0D, tp.y + 56.0D, tp.z + uz * 185.0D);
     }
 
     private Vec3 computeEgressPoint(VehicleEntity plane, Vec3 tp, double dx, double dz, double distH) {

@@ -88,16 +88,21 @@ final class SbwAirliftOrders {
             }
         }
         if (heli == null) {
-            AABB box = new AABB(sender.blockPosition()).inflate(160.0D, 64.0D, 160.0D);
-            double bestDistSq = Double.MAX_VALUE;
+            BlockPos searchCenter = targetPos != null ? targetPos : sender.blockPosition();
+            AABB box = new AABB(searchCenter).inflate(512.0D, 128.0D, 512.0D);
+            double bestScore = Double.MAX_VALUE;
             for (VehicleEntity v : level.getEntitiesOfClass(VehicleEntity.class, box,
                     cand -> cand.isAlive() && !cand.isWreck() && HullClassifier.isHelicopterHull(cand)
                             && cand.getPassengers().size() < cand.getMaxPassengers())) {
                 Entity first = v.getFirstPassenger();
                 if (!(first instanceof Mob m && UnitCrewAdapter.isSameOwnerOrSquad(m, sender))) continue;
-                double dSq = v.distanceToSqr(sender);
-                if (dSq < bestDistSq) {
-                    bestDistSq = dSq;
+                double score = Math.sqrt(v.distanceToSqr(searchCenter.getX() + 0.5D,
+                        searchCenter.getY(), searchCenter.getZ() + 0.5D));
+                if (!HullClassifier.isTransportHelicopter(v)) {
+                    score += 220.0D;
+                }
+                if (score < bestScore) {
+                    bestScore = score;
                     heli = v;
                 }
             }
@@ -159,22 +164,18 @@ final class SbwAirliftOrders {
             }
         }
 
-        if (heli.getFirstPassenger() instanceof Mob pilot && UnitCrewAdapter.isSameOwnerOrSquad(pilot, sender)) {
-            BoardVehicleGoal.clearParkDepot(pilot);
-            BoardVehicleGoal.clearParkFieldSpot(pilot);
-            DriveHelicopterGoal.orderLandAt(pilot, lz);
-        }
-
         int freeSeats = Math.max(0, heli.getMaxPassengers() - heli.getPassengers().size());
         int recalled = 0;
         boolean pilotAssigned = heli.getFirstPassenger() != null;
+        List<UUID> expectedIds = new ArrayList<>();
         for (Mob troop : recallTroops) {
             if (recalled >= freeSeats) break;
             if (troop instanceof PmcUnitEntity pmc) {
                 var ord = pmc.getOrder();
                 if (ord == OrderType.FOLLOW_COMMANDER
                         || ord == OrderType.FORM_WEDGE
-                        || ord == OrderType.FORM_COLUMN) {
+                        || ord == OrderType.FORM_COLUMN
+                        || ord == OrderType.MOVE_TO_POSITION) {
                     pmc.setOrder(OrderType.HOLD_POSITION);
                 }
             }
@@ -187,7 +188,17 @@ final class SbwAirliftOrders {
                 pilotAssigned = true;
             }
             BoardVehicleGoal.assignVehicle(troop, heli, seat);
+            expectedIds.add(troop.getUUID());
             recalled++;
+        }
+
+        if (heli.getFirstPassenger() instanceof Mob pilot && UnitCrewAdapter.isSameOwnerOrSquad(pilot, sender)) {
+            if (pilot instanceof PmcUnitEntity pilotPmc && pilotPmc.getOrder() == OrderType.HOLD_POSITION) {
+                pilotPmc.setOrder(OrderType.FREE_FIRE);
+            }
+            BoardVehicleGoal.clearParkDepot(pilot);
+            BoardVehicleGoal.clearParkFieldSpot(pilot);
+            DriveHelicopterGoal.orderExfil(pilot, lz, expectedIds);
         }
 
         String exfilMsg = recalled > 0

@@ -369,7 +369,8 @@ public final class VehicleWeapons {
         String s = ammoId.toLowerCase(Locale.ROOT);
         return switch (wantMode) {
             case com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_HE ->
-                    s.endsWith("_he") || s.contains("shell_he") || s.contains("_he_") || s.contains("high_explosive");
+                    s.endsWith("_he") || s.contains("shell_he") || s.contains("_he_")
+                            || s.contains("high_explosive") || s.contains("small_rocket");
             case com.poseidon.sem_classsystem.item.ArtilleryRadioItem.SHELL_AP ->
                     s.endsWith("_ap") || s.contains("shell_ap") || s.contains("_ap_")
                             || s.contains("apfsds") || s.contains("sabot") || s.contains("heat");
@@ -592,8 +593,8 @@ public final class VehicleWeapons {
     private static final String NBT_NEXT_MG_SHOT = "semcs_next_mg_shot";
     private static final String NBT_SODAYO_RELOAD_AT = "semcs_sodayo_reload_at";
     private static final String NBT_TURRET_SETTLE_TICKS = "semcs_turret_settle";
-    private static final int ARTILLERY_BARREL_SETTLE_TICKS = 6;
-    private static final double MAX_ARTILLERY_SLEW_DEG = 0.60D;
+    private static final int ARTILLERY_BARREL_SETTLE_TICKS = 5;
+    private static final double MAX_ARTILLERY_SLEW_DEG = 1.15D;
     private static final double AI_MG_FIRE_RATE_SCALE = 0.35D; // 65% fire-rate reduction for AI vehicle/heli MGs
     private static final double MAX_ARTILLERY_RANGE = 5000.0D;
 
@@ -1039,9 +1040,6 @@ public final class VehicleWeapons {
         if (isFixedVerticalLauncher(vehicle)) {
             return false;
         }
-        if (DragonRiseCompat.isM270AngleRestricted(vehicle)) {
-            return true;
-        }
         float minYaw = vehicle.getTurretMinYaw();
         float maxYaw = vehicle.getTurretMaxYaw();
         if (maxYaw - minYaw >= 340.0F || (minYaw <= -175.0F && maxYaw >= 175.0F)) {
@@ -1272,6 +1270,19 @@ public final class VehicleWeapons {
         }
         if (grav <= 0.0D) grav = 0.05D;
         Vec3 launch = VehicleMissileAim.computeArtilleryAimVector(vehicle, shootPos, shotPos, vel, grav, preferHighArc);
+        // M270 cab blocks firing when |turretYRot| <= 50 deg AND elevation < 30 deg:
+        // always force a high-arc (>= 45 deg) trajectory whenever a flat shot would hit the cab restriction.
+        if (launch != null && DragonRiseCompat.isM270(vehicle)) {
+            double elevDeg = Math.toDegrees(Math.atan2(launch.y, Math.hypot(launch.x, launch.z)));
+            double targetYawDeg = Math.toDegrees(Math.atan2(-launch.x, launch.z));
+            double relYaw = Math.abs(net.minecraft.util.Mth.wrapDegrees(targetYawDeg - vehicle.getYRot()));
+            if (elevDeg < 32.0D && relYaw <= 54.0D && !preferHighArc) {
+                Vec3 highArc = VehicleMissileAim.computeArtilleryAimVector(vehicle, shootPos, shotPos, vel, grav, true);
+                if (highArc != null) {
+                    launch = highArc;
+                }
+            }
+        }
         if (launch == null && !shotPos.equals(baseMission)) {
             MortarSupport.clearVehicleCachedShotTargets(crew);
             shotPos = baseMission;
@@ -2824,16 +2835,31 @@ public final class VehicleWeapons {
         SeatInfo seat = vehicle.getSeat(seatIndex);
         if (seat == null || weaponIndex < 0 || weaponIndex >= seat.weapons().size()) return false;
         String key = seat.weapons().get(weaponIndex).toLowerCase(Locale.ROOT);
-        if (key.contains("bomb") || key.equals("bay") || key.contains("gbu")) return true;
+        if (key.contains("bomb") || key.equals("bay") || key.contains("gbu")
+                || key.contains("500kg") || key.contains("250kg") || key.contains("fab")
+                || key.contains("kab") || key.contains("jdam")) {
+            return true;
+        }
         GunData gun = gunData(vehicle, seatIndex, weaponIndex);
         if (gun == null) return false;
         try {
             ProjectileInfo pi = gun.get(GunProp.PROJECTILE);
             if (pi != null && pi.getId() != null) {
                 String pid = pi.getId().toString().toLowerCase(Locale.ROOT);
-                return pid.contains("mk_82") || pid.contains("mk_84")
+                if (pid.contains("mk_82") || pid.contains("mk_84")
                         || pid.contains("sc_250") || pid.contains("sc_50")
-                        || pid.contains("melon_bomb") || pid.contains("bomb");
+                        || pid.contains("melon_bomb") || pid.contains("bomb")) {
+                    return true;
+                }
+            }
+            List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
+            if (consumers != null) {
+                for (AmmoConsumer c : consumers) {
+                    if (c != null && c.getAmmo() != null
+                            && c.getAmmo().toLowerCase(Locale.ROOT).contains("aerial_bomb")) {
+                        return true;
+                    }
+                }
             }
         } catch (Throwable ignored) {
         }
@@ -2844,16 +2870,32 @@ public final class VehicleWeapons {
         SeatInfo seat = vehicle.getSeat(seatIndex);
         if (seat == null || weaponIndex < 0 || weaponIndex >= seat.weapons().size()) return false;
         String key = seat.weapons().get(weaponIndex).toLowerCase(Locale.ROOT);
-        if (key.contains("rocket")) return true;
+        if (key.contains("rocket") || key.contains("hydra") || key.contains("huo_fa")
+                || key.contains("zuni") || key.contains("ffar")) {
+            return true;
+        }
         GunData gun = gunData(vehicle, seatIndex, weaponIndex);
         if (gun == null) return false;
         try {
             ProjectileInfo pi = gun.get(GunProp.PROJECTILE);
-            return pi != null && pi.getId() != null
-                    && pi.getId().toString().toLowerCase(Locale.ROOT).contains("small_rocket");
+            if (pi != null && pi.getId() != null) {
+                String pid = pi.getId().toString().toLowerCase(Locale.ROOT);
+                if (pid.contains("small_rocket") || pid.contains("medium_rocket")) {
+                    return true;
+                }
+            }
+            List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
+            if (consumers != null) {
+                for (AmmoConsumer c : consumers) {
+                    if (c != null && c.getAmmo() != null
+                            && c.getAmmo().toLowerCase(Locale.ROOT).contains("small_rocket")) {
+                        return true;
+                    }
+                }
+            }
         } catch (Throwable ignored) {
-            return false;
         }
+        return false;
     }
 
     public static boolean isScalpSlot(VehicleEntity vehicle, int seatIndex, int weaponIndex) {
@@ -3049,22 +3091,25 @@ public final class VehicleWeapons {
             else if (cannonSlot >= 0) chosen = cannonSlot;
             else if (rocketSlot >= 0 && distH <= 145.0D) chosen = rocketSlot;
         } else {
+            if (agmSlot >= 0) {
+                ensureGroundMissileAmmoSelected(plane, gunData(plane, seat, agmSlot));
+            }
             if (harmSlot >= 0 && targetEmitting && distH >= 100.0D) {
                 chosen = harmSlot;
-            } else if (scalpSlot >= 0 && distH >= 180.0D) {
+            } else if (scalpSlot >= 0 && distH >= 165.0D) {
                 chosen = scalpSlot;
-            } else if (agmSlot >= 0 && armored && distH >= 135.0D) {
+            } else if (agmSlot >= 0 && armored && distH >= 95.0D) {
                 chosen = agmSlot;
-            } else if (bombSlot >= 0 && preferBomb && agl >= safeBombDropAgl(plane, seat, bombSlot)) {
+            } else if (bombSlot >= 0 && preferBomb && agl >= safeBombDropAgl(plane, seat, bombSlot) - 4.0D) {
                 chosen = bombSlot;
-            } else if (rocketSlot >= 0 && distH >= 85.0D && distH <= 165.0D
-                    && (cannonSlot < 0 || plane.getWeaponHeat(seat) >= 65.0F || !armored)) {
+            } else if (rocketSlot >= 0 && distH >= 55.0D && distH <= 210.0D
+                    && (cannonSlot < 0 || plane.getWeaponHeat(seat) >= 60.0F || !armored)) {
                 chosen = rocketSlot;
             } else if (cannonSlot >= 0) {
                 chosen = cannonSlot;
             } else if (rocketSlot >= 0) {
                 chosen = rocketSlot;
-            } else if (bombSlot >= 0 && agl >= safeBombDropAgl(plane, seat, bombSlot)) {
+            } else if (bombSlot >= 0 && agl >= safeBombDropAgl(plane, seat, bombSlot) - 4.0D) {
                 chosen = bombSlot;
             } else if (agmSlot >= 0) {
                 chosen = agmSlot;
@@ -3114,6 +3159,44 @@ public final class VehicleWeapons {
         }
     }
 
+    // Dual-purpose AAM/AGM pylons (e.g. DragonRise F-15E aim120/agm65, J-16) can sit on AAM ammo;
+    // switch to the anti-ground missile consumer before ground strikes.
+    private static void ensureGroundMissileAmmoSelected(VehicleEntity vehicle, @Nullable GunData gun) {
+        if (gun == null) return;
+        try {
+            List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
+            if (consumers == null || consumers.size() <= 1) return;
+            int orig = gun.selectedAmmoType.get();
+            AmmoConsumer cur = orig >= 0 && orig < consumers.size() ? consumers.get(orig) : null;
+            if (isGroundMissileConsumer(cur)) return;
+            for (int i = 0; i < consumers.size(); i++) {
+                AmmoConsumer c = consumers.get(i);
+                if (!isGroundMissileConsumer(c)) continue;
+                if (isConsumerStocked(vehicle, gun, i, orig, null)) {
+                    gun.changeAmmoConsumer(i, vehicle);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean isGroundMissileConsumer(@Nullable AmmoConsumer c) {
+        if (c == null) return false;
+        String s = (c.getAmmo() != null ? c.getAmmo() : String.valueOf(c)).toLowerCase(Locale.ROOT);
+        return s.contains("anti_ground_missile") || s.contains("agm")
+                || s.contains("kh_39") || s.contains("kh25")
+                || s.contains("maverick") || s.contains("hellfire");
+    }
+
+    public static boolean isWithinBombReleaseWindow(double impX, double impZ,
+                                                    double leadX, double leadZ,
+                                                    double toleranceBlocks) {
+        double dx = impX - leadX;
+        double dz = impZ - leadZ;
+        return dx * dx + dz * dz <= toleranceBlocks * toleranceBlocks;
+    }
+
     // Exact discrete-Euler server-side CCIP bomb drop solver (VehicleEntity.bombHitPos returns ZERO on server).
     // SBW sets initial bomb velocity v0 = k * vPlane (zero air drag, gravity g = 0.06..0.07).
     public static boolean tryAiDropBombCcip(VehicleEntity plane, Mob pilot, Vec3 targetPos, Vec3 targetVel) {
@@ -3121,10 +3204,10 @@ public final class VehicleWeapons {
         if (seat < 0 || !plane.canShoot(pilot)) return false;
         int slot = plane.getSelectedWeapon(seat);
         if (!isBombSlot(plane, seat, slot)) return false;
-        if (Math.abs(plane.getRoll()) > 20.0F) return false;
+        if (Math.abs(plane.getRoll()) > 28.0F) return false;
 
         Vec3 vPlane = plane.getDeltaMovement();
-        if (vPlane.horizontalDistanceSqr() < 0.36D) return false; // need >= 0.6 b/t forward airspeed
+        if (vPlane.horizontalDistanceSqr() < 0.30D) return false; // need >= 0.55 b/t forward airspeed
 
         GunData gun = gunData(plane, seat, slot);
         double k = 0.95D;
@@ -3140,21 +3223,21 @@ public final class VehicleWeapons {
         }
         Vec3 p0 = plane.getShootPos(pilot, 1.0F);
         double dy = p0.y - targetPos.y;
-        if (dy < safeBombDropAgl(plane, seat, slot) - 6.0D) return false;
+        if (dy < safeBombDropAgl(plane, seat, slot) - 10.0D) return false;
 
         Vec3 v0 = vPlane.scale(k);
         double b = v0.y + 0.5D * g;
         double disc = b * b + 2.0D * g * dy;
         if (disc <= 0.0D) return false;
         double tFall = (b + Math.sqrt(disc)) / g;
-        if (tFall <= 1.0D || tFall > 240.0D) return false;
+        if (tFall <= 1.0D || tFall > 260.0D) return false;
 
         double impX = p0.x + v0.x * tFall;
         double impZ = p0.z + v0.z * tFall;
         double leadX = targetPos.x + targetVel.x * tFall;
         double leadZ = targetPos.z + targetVel.z * tFall;
-        double missSq = (impX - leadX) * (impX - leadX) + (impZ - leadZ) * (impZ - leadZ);
-        if (missSq <= 8.0D * 8.0D) {
+        // Tolerance matches Mk-82 / 500kg blast radius (12-16m) and single-tick jet travel (~2 blocks/tick)
+        if (isWithinBombReleaseWindow(impX, impZ, leadX, leadZ, 13.5D)) {
             plane.vehicleShoot(pilot, (java.util.UUID) null, targetPos);
             return true;
         }
