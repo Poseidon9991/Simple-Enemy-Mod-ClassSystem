@@ -58,6 +58,7 @@ public class DriveVehicleGoal extends Goal {
     private Entity cachedAirTarget = null;
     private int idleTicks = 0;
     private int parkDwellTicks = 0;
+    private int parkCloseStallTicks = 0;
     private int depotTotalTicks = 0;
     private float lastDepotHp = -1.0F;
     private int lastDepotEnergy = -1;
@@ -89,6 +90,7 @@ public class DriveVehicleGoal extends Goal {
 
     private void resetDepotProgress() {
         this.parkDwellTicks = 0;
+        this.parkCloseStallTicks = 0;
         this.depotTotalTicks = 0;
         this.lastDepotHp = -1.0F;
         this.lastDepotEnergy = -1;
@@ -528,8 +530,18 @@ public class DriveVehicleGoal extends Goal {
         vehicle.getEntityData().set(VehicleEntity.AI_PASSENGER_WEAPON_TARGET_UUID, "");
 
         boolean holdPos = this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() == OrderType.HOLD_POSITION;
-        // 1. Emergency shoot-and-scoot if an enemy rushes within 35m (unless holding position)
-        LivingEntity closeThreat = holdPos ? null : findCloseThreat(vehicle, 35.0D);
+        boolean owned = UnitCrewAdapter.isOwned(this.unit);
+        Vec3 missionPos = MortarSupport.getActiveFireMission(this.unit);
+
+        // 1. Emergency shoot-and-scoot ONLY if genuinely threatened right on top of the battery:
+        //    - While executing an active Radio Fire Mission, NEVER run away from random mobs 30m away!
+        //      Only scoot if actually taking damage recently AND an enemy is within 14m.
+        //    - When idle (no fire mission), enemy AI artillery scoots within 28m; owned artillery only within 16m if damaged.
+        boolean allowEmergencyScoot = !holdPos
+                && (!owned || (missionPos == null && VehicleCrewCoordinator.wasDamagedRecently(vehicle, 60L)));
+        LivingEntity closeThreat = allowEmergencyScoot
+                ? findCloseThreat(vehicle, missionPos != null ? 14.0D : (owned ? 16.0D : 28.0D))
+                : null;
         if (closeThreat != null) {
             this.artyScootTicks = 0;
             this.artyScootDest = null;
@@ -548,12 +560,13 @@ public class DriveVehicleGoal extends Goal {
         }
 
         // 2. Radio-command-only indirect fire: never fire without an active Fire Mission
-        Vec3 missionPos = MortarSupport.getActiveFireMission(this.unit);
         if (missionPos != null) {
             this.lastArtyMissionPos = missionPos;
             this.hadArtyMission = true;
         }
-        if (holdPos) {
+        // Only hostile (non-owned) AI artillery auto-scoots after firing; player-owned PMC/BHQ artillery
+        // stays firmly planted in firing position so it completes full 12-rocket salvos without wandering!
+        if (holdPos || owned) {
             this.artyScootTicks = 0;
             this.artyScootDest = null;
         } else if (this.artyScootTicks <= 0
@@ -672,12 +685,18 @@ public class DriveVehicleGoal extends Goal {
 
         if (VehicleWeapons.aimAndFireArtilleryMission(vehicle, this.unit, missionPos)) {
             this.artyShotsSinceScoot++;
-            if (!holdPos && !VehicleWeapons.isFixedVerticalLauncher(vehicle)
+            if (!holdPos && !owned && !VehicleWeapons.isFixedVerticalLauncher(vehicle)
                     && this.artyShotsSinceScoot >= 4) {
                 this.artyScootDest = pickArtyScootDest(vehicle, missionPos);
                 this.artyShotsSinceScoot = 0;
                 this.artyScootTicks = 120;
             }
+        } else if (!holdPos && DragonRiseCompat.isM270AngleRestricted(vehicle)
+                && Math.abs(vehicle.getTurretXRot() - vehicle.getTurretXRotO()) < 0.15F
+                && Math.abs(Mth.degreesDifference(vehicle.getTurretYRotO(), vehicle.getTurretYRot())) < 0.15F) {
+            // Launcher finished slewing and final solution is still blocked by the M270 cab (<30 deg over nose):
+            // pivot hull 70 deg sideways so the launcher clears the cab and fires.
+            this.navigator.faceBearing(vehicle, angledPoint(vehicle, missionPos, 70.0D));
         }
     }
 
@@ -883,19 +902,38 @@ public class DriveVehicleGoal extends Goal {
         }
 
         Vec3 padCenter = Vec3.atBottomCenterOf(depotPos);
-        if (vehicle.distanceToSqr(padCenter) > 3.8D * 3.8D) {
-            resetDepotProgress();
+        double pdx = vehicle.getX() - padCenter.x;
+        double pdz = vehicle.getZ() - padCenter.z;
+        double horizDistSq = pdx * pdx + pdz * pdz;
+        double parkR = Math.max(4.6D, GroundVehicleNodeEvaluator.computeHullHalfWidth(vehicle) + 2.6D);
+        boolean closeEnough = horizDistSq <= parkR * parkR;
+        if (!closeEnough && horizDistSq <= (parkR + 2.4D) * (parkR + 2.4D)
+                && vehicle.getDeltaMovement().horizontalDistanceSqr() < 0.012D) {
+            this.parkCloseStallTicks++;
+            if (this.parkCloseStallTicks >= 20) {
+                closeEnough = true;
+            }
+        } else {
+            this.parkCloseStallTicks = 0;
+        }
+        if (!closeEnough) {
+            this.parkDwellTicks = 0;
+            this.depotTotalTicks = 0;
             VehicleCrewCoordinator.setVehicleStatus(vehicle,
                     BoardVehicleGoal.isDepotRtb(this.unit) ? "RTB" : "DEPOT");
             if (prepareVlsMove(vehicle)) {
-                this.navigator.driveToward(vehicle, this.unit, padCenter);
+                this.navigator.driveToPark(vehicle, this.unit, padCenter);
             }
             return true;
         }
 
-        // Centered on the depot pad: stop, allow resupply/repair, then either resume Duty or dismount
+        // Centered on the depot pad: stop dead, damp momentum, allow resupply/repair, then dismount (on explicit Park) or resume Duty (on RTB)
         VehicleCrewCoordinator.setVehicleStatus(vehicle, "DEPOT");
         GroundVehicleNavigator.stop(vehicle);
+        Vec3 curVel = vehicle.getDeltaMovement();
+        if (curVel.horizontalDistanceSqr() > 0.001D) {
+            vehicle.setDeltaMovement(curVel.x * 0.35D, curVel.y, curVel.z * 0.35D);
+        }
         float hp = vehicle.getHealth();
         int energy = vehicle.hasEnergyStorage() ? vehicle.getEnergy() : 0;
         boolean isSodayo = HullClassifier.isSodayoRocket(vehicle);
@@ -910,32 +948,35 @@ public class DriveVehicleGoal extends Goal {
 
         this.depotTotalTicks++;
         if (makingProgress) {
-            this.parkDwellTicks = 30;
+            this.parkDwellTicks = 10;
         } else {
             this.parkDwellTicks++;
         }
+        boolean wasRtb = BoardVehicleGoal.isDepotRtb(this.unit);
         boolean fullHp = hp >= vehicle.getMaxHealth() - 0.5F;
         boolean fullPower = !vehicle.hasEnergyStorage() || energy >= vehicle.getMaxEnergy() - 100;
         boolean needAmmo = isSodayo
                 ? (sodayoLoad.loadedRounds() < sodayoLoad.magCapacity())
                 : VehicleWeapons.isVehicleLowAmmo(vehicle);
-        if (this.depotTotalTicks >= 400
-                || this.parkDwellTicks >= 120
-                || (this.parkDwellTicks >= 30 && fullHp && fullPower && !needAmmo)) {
-            boolean wasRtb = BoardVehicleGoal.isDepotRtb(this.unit);
+        int idleFinishTicks = wasRtb ? 90 : 25;
+        if (this.depotTotalTicks >= (wasRtb ? 360 : 200)
+                || this.parkDwellTicks >= idleFinishTicks
+                || (this.parkDwellTicks >= 15 && fullHp && fullPower && !needAmmo)) {
             if (wasRtb) {
                 BoardVehicleGoal.markRtbCooldown(this.unit, sl.getGameTime() + 20L * 45L);
+                BoardVehicleGoal.clearParkDepot(this.unit);
+                resetDepotProgress();
+                if (onDuty) {
+                    return false;
+                }
+                if (this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() != OrderType.CEASE_FIRE) {
+                    pmc.setOrder(OrderType.HOLD_POSITION);
+                }
+                VehicleCrewCoordinator.setVehicleStatus(vehicle, "PARKED");
+                return true;
             }
-            BoardVehicleGoal.clearParkDepot(this.unit);
-            resetDepotProgress();
-            if (wasRtb && onDuty) {
-                return false;
-            }
-            // Keep crew seated & ready inside the parked vehicle so it drives right back out on any new order!
-            if (this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() != OrderType.CEASE_FIRE) {
-                pmc.setOrder(OrderType.HOLD_POSITION);
-            }
-            VehicleCrewCoordinator.setVehicleStatus(vehicle, "PARKED");
+            // Explicit "Park at Depot" order: stop dead and dismount the crew neatly beside their parked vehicle!
+            parkAndDismountCrew(vehicle);
             return true;
         }
         return true;
@@ -958,23 +999,23 @@ public class DriveVehicleGoal extends Goal {
         Vec3 dest = applyConvoyOffset(vehicle, rawCenter);
         double dx = vehicle.getX() - dest.x;
         double dz = vehicle.getZ() - dest.z;
-        if (dx * dx + dz * dz > 4.5D * 4.5D) {
+        double parkR = Math.max(4.6D, GroundVehicleNodeEvaluator.computeHullHalfWidth(vehicle) + 2.4D);
+        if (dx * dx + dz * dz > parkR * parkR) {
             this.parkDwellTicks = 0;
             if (prepareVlsMove(vehicle)) {
-                this.navigator.driveToward(vehicle, this.unit, dest);
+                this.navigator.driveToPark(vehicle, this.unit, dest);
             }
             return true;
         }
 
         GroundVehicleNavigator.stop(vehicle);
+        Vec3 curVel = vehicle.getDeltaMovement();
+        if (curVel.horizontalDistanceSqr() > 0.001D) {
+            vehicle.setDeltaMovement(curVel.x * 0.35D, curVel.y, curVel.z * 0.35D);
+        }
         this.parkDwellTicks++;
-        if (this.parkDwellTicks >= 20) {
-            BoardVehicleGoal.clearParkFieldSpot(this.unit);
-            resetDepotProgress();
-            if (this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() != OrderType.CEASE_FIRE) {
-                pmc.setOrder(OrderType.HOLD_POSITION);
-            }
-            VehicleCrewCoordinator.setVehicleStatus(vehicle, "PARKED");
+        if (this.parkDwellTicks >= 15) {
+            parkAndDismountCrew(vehicle);
         }
         return true;
     }
@@ -983,12 +1024,17 @@ public class DriveVehicleGoal extends Goal {
         BoardVehicleGoal.clearParkDepot(this.unit);
         BoardVehicleGoal.clearParkFieldSpot(this.unit);
         resetDepotProgress();
+        GroundVehicleNavigator.stop(vehicle);
+        VehicleCrewCoordinator.setVehicleStatus(vehicle, "PARKED");
         List<Entity> passengers = new ArrayList<>(vehicle.getPassengers());
         for (Entity p : passengers) {
             if (p instanceof Mob mob && UnitCrewAdapter.isCrewCapable(mob)) {
                 BoardVehicleGoal.clearVehicle(mob);
                 BoardVehicleGoal.rememberParkedVehicle(mob, vehicle);
                 mob.stopRiding();
+                if (mob instanceof PmcUnitEntity pmc && pmc.getOrder() != OrderType.CEASE_FIRE) {
+                    pmc.setOrder(OrderType.HOLD_POSITION);
+                }
             }
         }
     }

@@ -116,6 +116,16 @@ public final class GroundVehicleNavigator {
     }
 
     public boolean driveToward(VehicleEntity vehicle, Mob driver, Vec3 goalPos) {
+        return driveTowardInternal(vehicle, driver, goalPos, false);
+    }
+
+    // Dedicated parking approach: drives straight onto the Depot/park spot cleanly without
+    // snapping the goal off the pad or sidestepping laterally around neighboring parked vehicles.
+    public boolean driveToPark(VehicleEntity vehicle, Mob driver, Vec3 parkSpot) {
+        return driveTowardInternal(vehicle, driver, parkSpot, true);
+    }
+
+    private boolean driveTowardInternal(VehicleEntity vehicle, Mob driver, Vec3 goalPos, boolean parkingApproach) {
         if (com.poseidon.sem_classsystem.compat.sbw.UltimaRatioCompat.isCaesarDrivingBlocked(vehicle)) {
             com.poseidon.sem_classsystem.compat.sbw.UltimaRatioCompat.requestCaesarPackUp(vehicle);
             stop(vehicle);
@@ -148,6 +158,31 @@ public final class GroundVehicleNavigator {
             }
         }
 
+        // Final close-in parking approach (<= 11m): steer gently & directly onto the pad without
+        // lateral sidestepping, K-turn overshoot loops, or goal-snapping pushing off the pad.
+        if (parkingApproach) {
+            double pdx = goalPos.x - vehicle.getX();
+            double pdz = goalPos.z - vehicle.getZ();
+            double pDistSq = pdx * pdx + pdz * pdz;
+            if (pDistSq <= 11.0D * 11.0D && hasClearCorridor(vehicle, goalPos)) {
+                double err = bearingErrorRad(vehicle, goalPos);
+                double absDeg = Math.abs(Math.toDegrees(err));
+                boolean needTurn = absDeg > 7.0D;
+                vehicle.setLeftInputDown(needTurn && err < 0.0D);
+                vehicle.setRightInputDown(needTurn && err > 0.0D);
+                if (HullClassifier.isTracked(vehicle) && absDeg > 35.0D) {
+                    vehicle.setForwardInputDown(false);
+                    vehicle.setBackInputDown(false);
+                } else {
+                    // Gentle pulsed throttle on final 7m so heavy vehicles don't overshoot the pad
+                    boolean slowPulse = pDistSq > 49.0D || (vehicle.tickCount % 2) == 0;
+                    vehicle.setForwardInputDown(slowPulse && absDeg < 60.0D);
+                    vehicle.setBackInputDown(false);
+                }
+                return true;
+            }
+        }
+
         // Convoy spacing: yield briefly if bumper-close, or steer laterally around a friendly vehicle ahead
         if (this.convoyYieldTicks > 0) {
             this.convoyYieldTicks--;
@@ -157,18 +192,20 @@ public final class GroundVehicleNavigator {
         if (this.convoySidestepTicks > 0) {
             this.convoySidestepTicks--;
         }
-        if (this.convoyCheckCooldown > 0) {
-            this.convoyCheckCooldown--;
-        } else {
-            this.convoyCheckCooldown = 3;
-            int ahead = isVehicleDirectlyAhead(vehicle, driver);
-            if (ahead == 1) {
-                this.convoyYieldTicks = 4;
-                stop(vehicle);
-                return true;
-            } else if (ahead == 2 || ahead == -2) {
-                this.convoySidestepTicks = 6;
-                this.convoySidestepSign = ahead > 0 ? 1 : -1;
+        if (!parkingApproach) {
+            if (this.convoyCheckCooldown > 0) {
+                this.convoyCheckCooldown--;
+            } else {
+                this.convoyCheckCooldown = 3;
+                int ahead = isVehicleDirectlyAhead(vehicle, driver);
+                if (ahead == 1) {
+                    this.convoyYieldTicks = 4;
+                    stop(vehicle);
+                    return true;
+                } else if (ahead == 2 || ahead == -2) {
+                    this.convoySidestepTicks = 6;
+                    this.convoySidestepSign = ahead > 0 ? 1 : -1;
+                }
             }
         }
 

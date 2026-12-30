@@ -42,7 +42,7 @@ public final class SbwVehicleDataPatcher {
     private static final double GRAD_STD_VEL = 18.0D;
     private static final double GRAD_SHORT_VEL = 8.4D;
     private static final double GRAD_GRAV = 0.122097D;
-    private static final float GRAD_HIGH_ARC_PITCH = 80.0F;
+    private static final float GRAD_HIGH_ARC_PITCH = 85.0F;
 
     private static final Set<String> CANNON_ARTY_IDS = Set.of(
             "superbwarfare:plz_05",

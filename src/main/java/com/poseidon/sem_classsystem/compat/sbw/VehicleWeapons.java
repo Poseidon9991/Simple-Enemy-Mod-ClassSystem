@@ -277,6 +277,16 @@ public final class VehicleWeapons {
         return bestRole;
     }
 
+    // Returns a private copy of GunData for read-only multi-ammo inspection so we NEVER mutate
+    // a live entity's CompoundTag on the server thread while the client render thread reads it.
+    private static GunData probeCopy(GunData gun) {
+        try {
+            return gun.copy();
+        } catch (Throwable ignored) {
+            return gun;
+        }
+    }
+
     public static boolean hasAmmoForSlot(VehicleEntity vehicle, int seatIndex, int weaponIndex) {
         GunData gun = gunData(vehicle, seatIndex, weaponIndex);
         if (gun == null) return false;
@@ -299,17 +309,14 @@ public final class VehicleWeapons {
             List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
             if (consumers != null && consumers.size() > 1) {
                 int orig = gun.selectedAmmoType.get();
-                try {
-                    for (int i = 0; i < consumers.size(); i++) {
-                        if (i == orig) continue;
-                        gun.selectedAmmoType.set(i);
-                        if (gun.countBackupAmmo(vehicle) > 0
-                                || (fcpHold != null && gun.countBackupAmmo(fcpHold) > 0)) {
-                            return true;
-                        }
+                GunData probe = probeCopy(gun);
+                for (int i = 0; i < consumers.size(); i++) {
+                    if (i == orig) continue;
+                    probe.selectedAmmoType.set(i);
+                    if (probe.countBackupAmmo(vehicle) > 0
+                            || (fcpHold != null && probe.countBackupAmmo(fcpHold) > 0)) {
+                        return true;
                     }
-                } finally {
-                    gun.selectedAmmoType.set(orig);
                 }
             }
             return false;
@@ -525,6 +532,7 @@ public final class VehicleWeapons {
             int bestIdx = -1;
             int bestTier = -1;
             double bestElevScore = -Double.MAX_VALUE;
+            GunData probe = probeCopy(gun);
 
             for (int i = 0; i < consumers.size(); i++) {
                 AmmoConsumer c = consumers.get(i);
@@ -545,28 +553,21 @@ public final class VehicleWeapons {
                 boolean stocked = false;
                 double vel = 0.0D;
                 double grav = 0.05D;
-                boolean switched = false;
-                try {
-                    if (i != orig) {
-                        gun.selectedAmmoType.set(i);
-                        switched = true;
-                    }
-                    if (i == orig && (gun.ammo.get() > 0 || gun.virtualAmmo.get() > 0)) {
-                        stocked = true;
-                    } else {
-                        stocked = gun.hasInfiniteBackupAmmo(vehicle)
-                                || gun.countBackupAmmo(vehicle) > 0
-                                || (fcpHold != null && gun.countBackupAmmo(fcpHold) > 0);
-                    }
-                    Double v = gun.get(GunProp.VELOCITY);
-                    if (v != null && v > 0.0D) vel = v;
-                    Double g = gun.get(GunProp.GRAVITY);
-                    if (g != null && g > 0.0D) grav = g;
-                } finally {
-                    if (switched) {
-                        gun.selectedAmmoType.set(orig);
-                    }
+                GunData view = (i == orig) ? gun : probe;
+                if (i != orig) {
+                    probe.selectedAmmoType.set(i);
                 }
+                if (i == orig && (gun.ammo.get() > 0 || gun.virtualAmmo.get() > 0)) {
+                    stocked = true;
+                } else {
+                    stocked = view.hasInfiniteBackupAmmo(vehicle)
+                            || view.countBackupAmmo(vehicle) > 0
+                            || (fcpHold != null && view.countBackupAmmo(fcpHold) > 0);
+                }
+                Double v = view.get(GunProp.VELOCITY);
+                if (v != null && v > 0.0D) vel = v;
+                Double g = view.get(GunProp.GRAVITY);
+                if (g != null && g > 0.0D) grav = g;
                 if (!stocked) continue;
 
                 // Tier prioritizes: preferred shell match > reachable preferred arc > reachable any arc > stocked
@@ -790,20 +791,13 @@ public final class VehicleWeapons {
         if (idx == orig && (gun.ammo.get() > 0 || gun.virtualAmmo.get() > 0)) {
             return true;
         }
-        boolean switched = false;
-        try {
-            if (idx != orig) {
-                gun.selectedAmmoType.set(idx);
-                switched = true;
-            }
-            return gun.hasInfiniteBackupAmmo(vehicle)
-                    || gun.countBackupAmmo(vehicle) > 0
-                    || (fcpHold != null && gun.countBackupAmmo(fcpHold) > 0);
-        } finally {
-            if (switched) {
-                gun.selectedAmmoType.set(orig);
-            }
+        GunData view = (idx == orig) ? gun : probeCopy(gun);
+        if (idx != orig) {
+            view.selectedAmmoType.set(idx);
         }
+        return view.hasInfiniteBackupAmmo(vehicle)
+                || view.countBackupAmmo(vehicle) > 0
+                || (fcpHold != null && view.countBackupAmmo(fcpHold) > 0);
     }
 
     private static void selectSmartShellForEntity(VehicleEntity vehicle, @Nullable GunData gun,
@@ -983,20 +977,14 @@ public final class VehicleWeapons {
             List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
             if (consumers != null && consumers.size() > 1) {
                 int orig = gun.selectedAmmoType.get();
-                int found = -1;
-                try {
-                    for (int i = 0; i < consumers.size(); i++) {
-                        if (i == orig) continue;
-                        gun.selectedAmmoType.set(i);
-                        if (isInputBlockPos(gun.get(GunProp.SEEK_WEAPON_INFO))) {
-                            found = i;
-                            break;
-                        }
+                GunData probe = probeCopy(gun);
+                for (int i = 0; i < consumers.size(); i++) {
+                    if (i == orig) continue;
+                    probe.selectedAmmoType.set(i);
+                    if (isInputBlockPos(probe.get(GunProp.SEEK_WEAPON_INFO))) {
+                        return i;
                     }
-                } finally {
-                    gun.selectedAmmoType.set(orig);
                 }
-                return found;
             }
         } catch (Throwable ignored) {
         }
@@ -2474,16 +2462,13 @@ public final class VehicleWeapons {
                             + (fcpHold != null ? Math.max(0, gun.countBackupAmmo(fcpHold)) : 0);
                     if (totalBackup == 0 && consumers.size() > 1) {
                         int orig = gun.selectedAmmoType.get();
-                        try {
-                            for (int i = 0; i < consumers.size(); i++) {
-                                if (i == orig) continue;
-                                gun.selectedAmmoType.set(i);
-                                totalBackup += Math.max(0, gun.countBackupAmmo(vehicle))
-                                        + (fcpHold != null ? Math.max(0, gun.countBackupAmmo(fcpHold)) : 0);
-                                if (totalBackup > 0) break;
-                            }
-                        } finally {
-                            gun.selectedAmmoType.set(orig);
+                        GunData probe = probeCopy(gun);
+                        for (int i = 0; i < consumers.size(); i++) {
+                            if (i == orig) continue;
+                            probe.selectedAmmoType.set(i);
+                            totalBackup += Math.max(0, probe.countBackupAmmo(vehicle))
+                                    + (fcpHold != null ? Math.max(0, probe.countBackupAmmo(fcpHold)) : 0);
+                            if (totalBackup > 0) break;
                         }
                     }
                     if (totalBackup > 0) continue;
@@ -2537,32 +2522,26 @@ public final class VehicleWeapons {
                 try { consumers = gun.get(GunProp.AMMO_CONSUMER); } catch (Throwable ignored) {}
                 int count = (consumers != null && !consumers.isEmpty()) ? consumers.size() : 1;
                 double bestPhysMin = Double.MAX_VALUE;
+                GunData probe = count > 1 ? probeCopy(gun) : gun;
                 for (int ci = 0; ci < count; ci++) {
-                    boolean switched = false;
-                    try {
-                        if (count > 1 && ci != orig) {
-                            gun.selectedAmmoType.set(ci);
-                            switched = true;
-                        }
-                        double vel = 0.0D;
-                        double grav = 0.0D;
-                        try { Double v = gun.get(GunProp.VELOCITY); if (v != null) vel = v; } catch (Throwable ignored) {}
-                        try { Double g = gun.get(GunProp.GRAVITY); if (g != null) grav = g; } catch (Throwable ignored) {}
-                        if (vel <= 0.0D) vel = vehicle.getProjectileVelocity(gun);
-                        if (grav <= 0.0D) grav = vehicle.getProjectileGravity(gun);
-                        if (vel > 0.0D && grav > 0.001D) {
-                            double rMinPitch = (vel * vel * Math.sin(Math.toRadians(2.0D * minPitch))) / grav;
-                            double rMaxPitch = maxPitch >= 45.0F
-                                    ? (vel * vel * Math.sin(Math.toRadians(2.0D * maxPitch))) / grav
-                                    : rMinPitch;
-                            double physicalMin = Math.min(rMinPitch, rMaxPitch);
-                            if (physicalMin < bestPhysMin) {
-                                bestPhysMin = physicalMin;
-                            }
-                        }
-                    } finally {
-                        if (switched) {
-                            gun.selectedAmmoType.set(orig);
+                    GunData view = (ci == orig) ? gun : probe;
+                    if (count > 1 && ci != orig) {
+                        probe.selectedAmmoType.set(ci);
+                    }
+                    double vel = 0.0D;
+                    double grav = 0.0D;
+                    try { Double v = view.get(GunProp.VELOCITY); if (v != null) vel = v; } catch (Throwable ignored) {}
+                    try { Double g = view.get(GunProp.GRAVITY); if (g != null) grav = g; } catch (Throwable ignored) {}
+                    if (vel <= 0.0D) vel = vehicle.getProjectileVelocity(view);
+                    if (grav <= 0.0D) grav = vehicle.getProjectileGravity(view);
+                    if (vel > 0.0D && grav > 0.001D) {
+                        double rMinPitch = (vel * vel * Math.sin(Math.toRadians(2.0D * minPitch))) / grav;
+                        double rMaxPitch = maxPitch >= 45.0F
+                                ? (vel * vel * Math.sin(Math.toRadians(2.0D * maxPitch))) / grav
+                                : rMinPitch;
+                        double physicalMin = Math.min(rMinPitch, rMaxPitch);
+                        if (physicalMin < bestPhysMin) {
+                            bestPhysMin = physicalMin;
                         }
                     }
                 }
@@ -2629,19 +2608,11 @@ public final class VehicleWeapons {
                     int coordIdx = findCoordGuidedAmmoIndex(gun);
                     if (coordIdx >= 0 || hasSetCoordTargetMethod(vehicle)) {
                         int orig = gun.selectedAmmoType.get();
-                        boolean switched = false;
-                        SeekWeaponInfo sw;
-                        try {
-                            if (coordIdx >= 0 && coordIdx != orig) {
-                                gun.selectedAmmoType.set(coordIdx);
-                                switched = true;
-                            }
-                            sw = gun.get(GunProp.SEEK_WEAPON_INFO);
-                        } finally {
-                            if (switched) {
-                                gun.selectedAmmoType.set(orig);
-                            }
+                        GunData view = (coordIdx >= 0 && coordIdx != orig) ? probeCopy(gun) : gun;
+                        if (coordIdx >= 0 && coordIdx != orig) {
+                            view.selectedAmmoType.set(coordIdx);
                         }
+                        SeekWeaponInfo sw = view.get(GunProp.SEEK_WEAPON_INFO);
                         double gr = sw != null && sw.getMaxGuidedRange() > 0.0D ? sw.getMaxGuidedRange() : 2000.0D;
                         bestGuidedRange = Math.max(bestGuidedRange, Math.min(MAX_ARTILLERY_RANGE, Math.max(800.0D, gr)));
                         continue;
@@ -2649,28 +2620,22 @@ public final class VehicleWeapons {
                     int orig = gun.selectedAmmoType.get();
                     List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
                     int count = (consumers != null && !consumers.isEmpty()) ? consumers.size() : 1;
+                    GunData probe = count > 1 ? probeCopy(gun) : gun;
                     for (int ci = 0; ci < count; ci++) {
-                        boolean switched = false;
-                        try {
-                            if (count > 1 && ci != orig) {
-                                gun.selectedAmmoType.set(ci);
-                                switched = true;
-                            }
-                            Double velObj = gun.get(GunProp.VELOCITY);
-                            Double gravObj = gun.get(GunProp.GRAVITY);
-                            double vel = velObj != null && velObj > 0.0D ? velObj : vehicle.getProjectileVelocity(gun);
-                            double grav = gravObj != null && gravObj > 0.0D ? gravObj : vehicle.getProjectileGravity(gun);
-                            if (grav <= 0.0D) grav = 0.05D;
-                            if (vel > 0.0D) {
-                                double effG = Math.max(0.005D, grav);
-                                double ballistic = (vel * vel) / effG;
-                                if (ballistic > bestBallistic) {
-                                    bestBallistic = ballistic;
-                                }
-                            }
-                        } finally {
-                            if (switched) {
-                                gun.selectedAmmoType.set(orig);
+                        GunData view = (ci == orig) ? gun : probe;
+                        if (count > 1 && ci != orig) {
+                            probe.selectedAmmoType.set(ci);
+                        }
+                        Double velObj = view.get(GunProp.VELOCITY);
+                        Double gravObj = view.get(GunProp.GRAVITY);
+                        double vel = velObj != null && velObj > 0.0D ? velObj : vehicle.getProjectileVelocity(view);
+                        double grav = gravObj != null && gravObj > 0.0D ? gravObj : vehicle.getProjectileGravity(view);
+                        if (grav <= 0.0D) grav = 0.05D;
+                        if (vel > 0.0D) {
+                            double effG = Math.max(0.005D, grav);
+                            double ballistic = (vel * vel) / effG;
+                            if (ballistic > bestBallistic) {
+                                bestBallistic = ballistic;
                             }
                         }
                     }
@@ -2787,31 +2752,26 @@ public final class VehicleWeapons {
             if (gun == null) continue;
             int origAmmo = gun.selectedAmmoType.get();
             int coordIdx = findCoordGuidedAmmoIndex(gun);
-            boolean switched = false;
             try {
+                GunData view = (coordIdx >= 0 && coordIdx != origAmmo) ? probeCopy(gun) : gun;
                 if (coordIdx >= 0 && coordIdx != origAmmo) {
-                    gun.selectedAmmoType.set(coordIdx);
-                    switched = true;
+                    view.selectedAmmoType.set(coordIdx);
                 }
-                int loaded = Math.max(0, gun.ammo.get()) + Math.max(0, gun.virtualAmmo.get());
-                if (gun.useBackpackAmmo()) {
-                    loaded = Math.max(loaded, Math.max(0, vehicle.getAmmo(gun)));
+                int loaded = Math.max(0, view.ammo.get()) + Math.max(0, view.virtualAmmo.get());
+                if (view.useBackpackAmmo()) {
+                    loaded = Math.max(loaded, Math.max(0, vehicle.getAmmo(view)));
                 }
                 Integer magObj = null;
                 try {
-                    magObj = gun.get(GunProp.MAGAZINE);
+                    magObj = view.get(GunProp.MAGAZINE);
                 } catch (Throwable ignored) {
                 }
                 int cap = (magObj != null && magObj > 0) ? magObj : Math.max(1, loaded);
-                boolean reloading = gun.reloading();
-                boolean ready = !reloading && (loaded > 0 || gun.hasInfiniteBackupAmmo(vehicle));
+                boolean reloading = view.reloading();
+                boolean ready = !reloading && (loaded > 0 || view.hasInfiniteBackupAmmo(vehicle));
                 return new ArtilleryLoadStatus(loaded, cap, ready);
             } catch (Throwable ignored) {
                 return new ArtilleryLoadStatus(0, 1, false);
-            } finally {
-                if (switched) {
-                    gun.selectedAmmoType.set(origAmmo);
-                }
             }
         }
         return new ArtilleryLoadStatus(0, 1, false);

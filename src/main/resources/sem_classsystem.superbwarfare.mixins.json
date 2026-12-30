@@ -27,7 +27,8 @@
     "MixinSeekingWeaponWarning",
     "MixinSbwRadarAirOnly",
     "MixinSbwRadarSetTarget",
-    "MixinMissileCountermeasures"
+    "MixinMissileCountermeasures",
+    "MixinSbwIntValueSafe"
   ],
   "client": [
     "MixinSbwUnitRenderer",
