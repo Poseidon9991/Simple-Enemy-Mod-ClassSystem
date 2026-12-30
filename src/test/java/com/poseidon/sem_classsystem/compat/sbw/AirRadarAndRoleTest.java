@@ -583,4 +583,47 @@ class AirRadarAndRoleTest {
         assertTrue(rolloutDist >= 10.0D && rolloutDist <= 34.0D,
                 "Jet ground rollout braking distance should be ~10-34 blocks, was " + rolloutDist);
     }
+
+    @Test
+    void thundartMlrsPatchEnablesGradIntervalAndFlatPlusHighArcCharges() {
+        com.google.gson.JsonObject main = new com.google.gson.JsonObject();
+        main.addProperty("RPM", 12);
+        main.addProperty("EmptyReloadTime", 1200);
+        main.addProperty("AmmoType", "superbwarfare:medium_rocket_he");
+
+        SbwVehicleDataPatcher.applyThundartWeaponPatch(main);
+        assertEquals(60, main.get("RPM").getAsInt(), "Thundart should match Ural Grad's 60 RPM (1/sec) salvo");
+        assertEquals(600, main.get("EmptyReloadTime").getAsInt());
+        var arr = main.getAsJsonArray("AmmoType");
+        assertEquals(3, arr.size(), "Standard + medium + short charges cover flat and high arc across all ranges");
+
+        double vStd = arr.get(0).getAsJsonObject().getAsJsonObject("Override").get("Velocity").getAsDouble();
+        double vMed = arr.get(1).getAsJsonObject().getAsJsonObject("Override").get("Velocity").getAsDouble();
+        double vShort = arr.get(2).getAsJsonObject().getAsJsonObject("Override").get("Velocity").getAsDouble();
+        assertTrue(vStd > vMed && vMed > vShort, "Charges must descend smoothly for continuous high-arc overlap");
+        assertEquals("ultimaratio:thundart_rocket",
+                arr.get(2).getAsJsonObject().getAsJsonObject("Override").get("Projectile").getAsString());
+    }
+
+    @Test
+    void vehicleCrewDetectsRicochetAndDistantGunfireBeyondPassiveRange() {
+        double baseSq = 96.0D * 96.0D;
+        double alertSq = VehicleCrewCoordinator.GROUND_ALERT_SCAN_RANGE * VehicleCrewCoordinator.GROUND_ALERT_SCAN_RANGE;
+        double retSq = VehicleCrewCoordinator.GROUND_RETURN_FIRE_RANGE * VehicleCrewCoordinator.GROUND_RETURN_FIRE_RANGE;
+
+        // Passive enemy outside base 96m stays ignored
+        assertFalse(VehicleCrewCoordinator.shouldDetectCandidateAtDistSq(
+                false, false, false, 115.0D * 115.0D, baseSq, alertSq, retSq));
+        // Enemy RU actively firing / targeting our tank at 120m IS immediately detected
+        assertTrue(VehicleCrewCoordinator.shouldDetectCandidateAtDistSq(
+                false, true, false, 120.0D * 120.0D, baseSq, alertSq, retSq));
+        assertTrue(VehicleCrewCoordinator.shouldDetectCandidateAtDistSq(
+                false, false, true, 125.0D * 125.0D, baseSq, alertSq, retSq));
+        // Enemy who ricocheted a bullet off tank armor at 155m IS immediately acquired for return fire
+        assertTrue(VehicleCrewCoordinator.shouldDetectCandidateAtDistSq(
+                true, false, false, 155.0D * 155.0D, baseSq, alertSq, retSq));
+        // Out of max return-fire range (>165m)
+        assertFalse(VehicleCrewCoordinator.shouldDetectCandidateAtDistSq(
+                true, true, true, 190.0D * 190.0D, baseSq, alertSq, retSq));
+    }
 }

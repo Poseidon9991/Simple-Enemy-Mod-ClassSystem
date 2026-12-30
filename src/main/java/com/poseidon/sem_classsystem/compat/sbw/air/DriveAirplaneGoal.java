@@ -45,6 +45,7 @@ public class DriveAirplaneGoal extends Goal {
 
     private static final String NBT_PLANE_PARKED = "semcs_plane_parked";
     private static final String NBT_PLANE_LAND_POS = "semcs_plane_land_pos";
+    private static final String NBT_PLANE_LAND_DISMOUNT = "semcs_plane_land_dismount";
     private static final String NBT_PLANE_TAKEOFF = "semcs_plane_takeoff";
     private static final String NBT_PLANE_ORDER_SEQ = "semcs_plane_order_seq";
 
@@ -182,6 +183,16 @@ public class DriveAirplaneGoal extends Goal {
     public static void orderLandAt(Mob pilot, BlockPos pos) {
         CompoundTag tag = UnitCrewAdapter.data(pilot);
         tag.putLong(NBT_PLANE_LAND_POS, pos.asLong());
+        tag.remove(NBT_PLANE_LAND_DISMOUNT);
+        tag.putBoolean(NBT_PLANE_PARKED, false);
+        tag.remove(NBT_PLANE_TAKEOFF);
+        bumpOrderSeq(tag);
+    }
+
+    public static void orderParkAt(Mob pilot, BlockPos pos) {
+        CompoundTag tag = UnitCrewAdapter.data(pilot);
+        tag.putLong(NBT_PLANE_LAND_POS, pos.asLong());
+        tag.putBoolean(NBT_PLANE_LAND_DISMOUNT, true);
         tag.putBoolean(NBT_PLANE_PARKED, false);
         tag.remove(NBT_PLANE_TAKEOFF);
         bumpOrderSeq(tag);
@@ -190,6 +201,7 @@ public class DriveAirplaneGoal extends Goal {
     public static void orderTakeoff(Mob pilot) {
         CompoundTag tag = UnitCrewAdapter.data(pilot);
         tag.remove(NBT_PLANE_LAND_POS);
+        tag.remove(NBT_PLANE_LAND_DISMOUNT);
         tag.putBoolean(NBT_PLANE_PARKED, false);
         tag.putBoolean(NBT_PLANE_TAKEOFF, true);
         BoardVehicleGoal.clearParkDepot(pilot);
@@ -200,6 +212,7 @@ public class DriveAirplaneGoal extends Goal {
     public static void orderHoldParked(Mob pilot) {
         CompoundTag tag = UnitCrewAdapter.data(pilot);
         tag.remove(NBT_PLANE_LAND_POS);
+        tag.remove(NBT_PLANE_LAND_DISMOUNT);
         tag.remove(NBT_PLANE_TAKEOFF);
         tag.putBoolean(NBT_PLANE_PARKED, true);
         BoardVehicleGoal.clearParkFieldSpot(pilot);
@@ -209,6 +222,7 @@ public class DriveAirplaneGoal extends Goal {
     public static void clearPlaneOrders(Mob pilot) {
         CompoundTag tag = UnitCrewAdapter.data(pilot);
         tag.remove(NBT_PLANE_LAND_POS);
+        tag.remove(NBT_PLANE_LAND_DISMOUNT);
         tag.remove(NBT_PLANE_TAKEOFF);
         tag.putBoolean(NBT_PLANE_PARKED, false);
         BoardVehicleGoal.clearParkFieldSpot(pilot);
@@ -218,6 +232,7 @@ public class DriveAirplaneGoal extends Goal {
     public static void clearFlightDestPreservePark(Mob pilot) {
         CompoundTag tag = UnitCrewAdapter.data(pilot);
         tag.remove(NBT_PLANE_LAND_POS);
+        tag.remove(NBT_PLANE_LAND_DISMOUNT);
         tag.remove(NBT_PLANE_TAKEOFF);
         BoardVehicleGoal.clearParkFieldSpot(pilot);
         bumpOrderSeq(tag);
@@ -1833,7 +1848,13 @@ public class DriveAirplaneGoal extends Goal {
             this.landingRollout = false;
             this.rolloutTicks = 0;
             CompoundTag tag = UnitCrewAdapter.data(this.unit);
+            boolean dismountOnPark = tag.getBoolean(NBT_PLANE_LAND_DISMOUNT);
             tag.remove(NBT_PLANE_LAND_POS);
+            tag.remove(NBT_PLANE_LAND_DISMOUNT);
+            if (dismountOnPark && !HeliTransportSupport.hasPlayerPassenger(plane)) {
+                parkAndDismountCrew(plane);
+                return;
+            }
             tag.putBoolean(NBT_PLANE_PARKED, true);
             this.rtbAlertSent = false;
             VehicleCrewCoordinator.setVehicleStatus(plane, "PARKED");

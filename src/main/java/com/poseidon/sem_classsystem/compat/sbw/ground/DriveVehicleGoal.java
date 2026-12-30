@@ -1076,11 +1076,26 @@ public class DriveVehicleGoal extends Goal {
 
         VehicleCrewCoordinator.setVehicleStatus(vehicle, "DEPOT");
         Vec3 rawCenter = Vec3.atBottomCenterOf(fieldSpot);
-        Vec3 dest = applyConvoyOffset(vehicle, rawCenter);
+        double rawDx = vehicle.getX() - rawCenter.x;
+        double rawDz = vehicle.getZ() - rawCenter.z;
+        Vec3 dest = (rawDx * rawDx + rawDz * rawDz <= 14.0D * 14.0D)
+                ? rawCenter
+                : applyConvoyOffset(vehicle, rawCenter);
         double dx = vehicle.getX() - dest.x;
         double dz = vehicle.getZ() - dest.z;
-        double parkR = Math.max(4.6D, GroundVehicleNodeEvaluator.computeHullHalfWidth(vehicle) + 2.4D);
-        if (dx * dx + dz * dz > parkR * parkR) {
+        double horizDistSq = dx * dx + dz * dz;
+        double parkR = Math.max(4.8D, GroundVehicleNodeEvaluator.computeHullHalfWidth(vehicle) + 2.6D);
+        boolean closeEnough = horizDistSq <= parkR * parkR;
+        if (!closeEnough && horizDistSq <= (parkR + 2.8D) * (parkR + 2.8D)
+                && vehicle.getDeltaMovement().horizontalDistanceSqr() < 0.012D) {
+            this.parkCloseStallTicks++;
+            if (this.parkCloseStallTicks >= 20) {
+                closeEnough = true;
+            }
+        } else {
+            this.parkCloseStallTicks = 0;
+        }
+        if (!closeEnough) {
             this.parkDwellTicks = 0;
             if (prepareVlsMove(vehicle)) {
                 this.navigator.driveToPark(vehicle, this.unit, dest);

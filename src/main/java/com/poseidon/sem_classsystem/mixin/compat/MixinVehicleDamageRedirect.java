@@ -92,6 +92,20 @@ public abstract class MixinVehicleDamageRedirect {
         }
     }
 
+    // Record ANY hostile hit/ricochet at HEAD (even when tank armor bounces rifle bullets for 0 damage)
+    // so vehicle crews immediately detect enemy gunfire and return fire instead of sitting idle.
+    @Inject(
+            method = {"hurt(Lnet/minecraft/world/damagesource/DamageSource;F)Z", "m_6469_(Lnet/minecraft/world/damagesource/DamageSource;F)Z"},
+            at = @At("HEAD"),
+            remap = false,
+            require = 0
+    )
+    private void semcs$recordVehicleHostileImpact(DamageSource source, float amount, CallbackInfoReturnable<Boolean> cir) {
+        if (source != null && (source.getEntity() != null || source.getDirectEntity() != null)) {
+            VehicleCrewCoordinator.recordHostileImpact((VehicleEntity) (Object) this, source, false);
+        }
+    }
+
     @Inject(
             method = {"hurt(Lnet/minecraft/world/damagesource/DamageSource;F)Z", "m_6469_(Lnet/minecraft/world/damagesource/DamageSource;F)Z"},
             at = @At("TAIL"),
@@ -100,7 +114,7 @@ public abstract class MixinVehicleDamageRedirect {
     )
     private void semcs$recordVehicleAttacker(DamageSource source, float amount, CallbackInfoReturnable<Boolean> cir) {
         if (Boolean.TRUE.equals(cir.getReturnValue())) {
-            VehicleCrewCoordinator.recordDamageSource((VehicleEntity) (Object) this, source);
+            VehicleCrewCoordinator.recordHostileImpact((VehicleEntity) (Object) this, source, true);
         }
     }
 

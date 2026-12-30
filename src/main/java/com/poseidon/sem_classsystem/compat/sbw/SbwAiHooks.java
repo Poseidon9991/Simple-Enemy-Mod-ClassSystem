@@ -952,10 +952,10 @@ public final class SbwAiHooks {
                     BoardVehicleGoal.clearParkDepot(driver);
                     if (plane) {
                         BoardVehicleGoal.clearParkFieldSpot(driver);
-                        DriveAirplaneGoal.orderLandAt(driver, spot);
+                        DriveAirplaneGoal.orderParkAt(driver, spot);
                     } else if (heli) {
                         BoardVehicleGoal.clearParkFieldSpot(driver);
-                        DriveHelicopterGoal.orderLandAt(driver, spot);
+                        DriveHelicopterGoal.orderParkAt(driver, spot);
                     } else {
                         DriveHelicopterGoal.clearHeliOrders(driver);
                         DriveAirplaneGoal.clearPlaneOrders(driver);

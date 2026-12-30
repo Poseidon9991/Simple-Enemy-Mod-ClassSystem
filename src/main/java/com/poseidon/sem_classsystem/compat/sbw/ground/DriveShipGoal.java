@@ -205,12 +205,21 @@ public class DriveShipGoal extends Goal {
             BlockPos fieldSpot = BoardVehicleGoal.getParkFieldSpot(this.unit);
             if (fieldSpot != null) {
                 Vec3 dest = new Vec3(fieldSpot.getX() + 0.5D, vehicle.getY(), fieldSpot.getZ() + 0.5D);
-                if (horizDistSq(vehicle.position(), dest) > 8.0D * 8.0D) {
+                if (horizDistSq(vehicle.position(), dest) > 9.0D * 9.0D) {
+                    this.serviceDwellTicks = 0;
                     VehicleCrewCoordinator.setVehicleStatus(vehicle, "SAILING");
                     this.navigator.sailToward(vehicle, dest, 0.85D);
                 } else {
                     NavalNavigator.holdStation(vehicle);
                     VehicleCrewCoordinator.setVehicleStatus(vehicle, "MOORED");
+                    this.serviceDwellTicks++;
+                    if (this.serviceDwellTicks >= 15) {
+                        this.serviceDwellTicks = 0;
+                        BoardVehicleGoal.clearParkFieldSpot(this.unit);
+                        if (!com.poseidon.sem_classsystem.compat.sbw.air.HeliTransportSupport.hasPlayerPassenger(vehicle)) {
+                            dismountShipCrewAtSpot(vehicle);
+                        }
+                    }
                 }
                 return;
             }
@@ -472,11 +481,20 @@ public class DriveShipGoal extends Goal {
         if (fieldSpot != null) {
             Vec3 dest = new Vec3(fieldSpot.getX() + 0.5D, vehicle.getY(), fieldSpot.getZ() + 0.5D);
             if (horizDistSq(vehicle.position(), dest) > 14.0D * 14.0D) {
+                this.serviceDwellTicks = 0;
                 this.navigator.sailToward(vehicle, dest, 0.78D);
                 VehicleCrewCoordinator.setVehicleStatus(vehicle, "SAILING");
             } else {
                 NavalNavigator.holdStation(vehicle);
                 VehicleCrewCoordinator.setVehicleStatus(vehicle, "MOORED");
+                this.serviceDwellTicks++;
+                if (this.serviceDwellTicks >= 15) {
+                    this.serviceDwellTicks = 0;
+                    BoardVehicleGoal.clearParkFieldSpot(this.unit);
+                    if (!com.poseidon.sem_classsystem.compat.sbw.air.HeliTransportSupport.hasPlayerPassenger(vehicle)) {
+                        dismountShipCrewAtSpot(vehicle);
+                    }
+                }
             }
             return;
         }
@@ -490,6 +508,19 @@ public class DriveShipGoal extends Goal {
             return;
         }
         tickIdleNavigation(vehicle, order, true);
+    }
+
+    private void dismountShipCrewAtSpot(VehicleEntity vehicle) {
+        for (Entity p : new java.util.ArrayList<>(vehicle.getPassengers())) {
+            if (p instanceof Mob mob && UnitCrewAdapter.isCrewCapable(mob)) {
+                BoardVehicleGoal.clearVehicle(mob);
+                BoardVehicleGoal.rememberParkedVehicle(mob, vehicle);
+                mob.stopRiding();
+                if (mob instanceof PmcUnitEntity pmc && pmc.getOrder() != OrderType.CEASE_FIRE) {
+                    pmc.setOrder(OrderType.HOLD_POSITION);
+                }
+            }
+        }
     }
 
     private void maneuverCombatStandoff(VehicleEntity vehicle, Entity target) {

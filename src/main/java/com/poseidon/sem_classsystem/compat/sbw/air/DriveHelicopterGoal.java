@@ -43,6 +43,7 @@ public class DriveHelicopterGoal extends Goal {
 
     private static final String NBT_HELI_PARKED = "semcs_heli_parked";
     private static final String NBT_HELI_LAND_POS = "semcs_heli_land_pos";
+    private static final String NBT_HELI_LAND_DISMOUNT = "semcs_heli_land_dismount";
     private static final String NBT_HELI_TAKEOFF = "semcs_heli_takeoff";
     private static final String NBT_HELI_UNLOAD = "semcs_heli_unload";
     private static final String NBT_HELI_ORDER_SEQ = "semcs_heli_order_seq";
@@ -144,6 +145,7 @@ public class DriveHelicopterGoal extends Goal {
         tag.remove(NBT_HELI_AIRLIFT_LANDED_AT);
         tag.remove(NBT_HELI_AIRLIFT_ROSTER);
         tag.remove(NBT_HELI_UNLOAD);
+        tag.remove(NBT_HELI_LAND_DISMOUNT);
         tag.remove(NBT_HELI_TAKEOFF);
         tag.putBoolean(NBT_HELI_PARKED, false);
         if (pickupPos != null) {
@@ -173,6 +175,7 @@ public class DriveHelicopterGoal extends Goal {
         tag.putBoolean(NBT_HELI_PARKED, false);
         tag.remove(NBT_HELI_TAKEOFF);
         tag.remove(NBT_HELI_UNLOAD);
+        tag.remove(NBT_HELI_LAND_DISMOUNT);
         if (expectedPassengers != null && !expectedPassengers.isEmpty()) {
             ListTag roster = new ListTag();
             for (UUID id : expectedPassengers) {
@@ -187,6 +190,18 @@ public class DriveHelicopterGoal extends Goal {
         CompoundTag tag = UnitCrewAdapter.data(pilot);
         clearAirliftTags(tag);
         tag.putLong(NBT_HELI_LAND_POS, pos.asLong());
+        tag.remove(NBT_HELI_LAND_DISMOUNT);
+        tag.putBoolean(NBT_HELI_PARKED, false);
+        tag.remove(NBT_HELI_TAKEOFF);
+        tag.remove(NBT_HELI_UNLOAD);
+        bumpOrderSeq(tag);
+    }
+
+    public static void orderParkAt(Mob pilot, BlockPos pos) {
+        CompoundTag tag = UnitCrewAdapter.data(pilot);
+        clearAirliftTags(tag);
+        tag.putLong(NBT_HELI_LAND_POS, pos.asLong());
+        tag.putBoolean(NBT_HELI_LAND_DISMOUNT, true);
         tag.putBoolean(NBT_HELI_PARKED, false);
         tag.remove(NBT_HELI_TAKEOFF);
         tag.remove(NBT_HELI_UNLOAD);
@@ -197,6 +212,7 @@ public class DriveHelicopterGoal extends Goal {
         CompoundTag tag = UnitCrewAdapter.data(pilot);
         clearAirliftTags(tag);
         tag.remove(NBT_HELI_LAND_POS);
+        tag.remove(NBT_HELI_LAND_DISMOUNT);
         tag.putBoolean(NBT_HELI_PARKED, false);
         tag.putBoolean(NBT_HELI_TAKEOFF, true);
         tag.remove(NBT_HELI_UNLOAD);
@@ -209,6 +225,7 @@ public class DriveHelicopterGoal extends Goal {
         CompoundTag tag = UnitCrewAdapter.data(pilot);
         clearAirliftTags(tag);
         tag.remove(NBT_HELI_LAND_POS);
+        tag.remove(NBT_HELI_LAND_DISMOUNT);
         tag.remove(NBT_HELI_TAKEOFF);
         tag.putBoolean(NBT_HELI_PARKED, true);
         tag.remove(NBT_HELI_UNLOAD);
@@ -220,6 +237,7 @@ public class DriveHelicopterGoal extends Goal {
         CompoundTag tag = UnitCrewAdapter.data(pilot);
         clearAirliftTags(tag);
         tag.remove(NBT_HELI_LAND_POS);
+        tag.remove(NBT_HELI_LAND_DISMOUNT);
         tag.remove(NBT_HELI_TAKEOFF);
         tag.putBoolean(NBT_HELI_PARKED, false);
         tag.remove(NBT_HELI_UNLOAD);
@@ -231,6 +249,7 @@ public class DriveHelicopterGoal extends Goal {
         CompoundTag tag = UnitCrewAdapter.data(pilot);
         clearAirliftTags(tag);
         tag.remove(NBT_HELI_LAND_POS);
+        tag.remove(NBT_HELI_LAND_DISMOUNT);
         tag.remove(NBT_HELI_TAKEOFF);
         tag.remove(NBT_HELI_UNLOAD);
         BoardVehicleGoal.clearParkFieldSpot(pilot);
@@ -1458,7 +1477,9 @@ public class DriveHelicopterGoal extends Goal {
             CompoundTag tag = UnitCrewAdapter.data(this.unit);
             byte stage = tag.getByte(NBT_HELI_AIRLIFT_STAGE);
             boolean wasAirlift = unloadCargo && stage == AIRLIFT_INSERT;
+            boolean dismountOnPark = tag.getBoolean(NBT_HELI_LAND_DISMOUNT);
             tag.remove(NBT_HELI_LAND_POS);
+            tag.remove(NBT_HELI_LAND_DISMOUNT);
             tag.remove(NBT_HELI_UNLOAD);
             this.unloadAfterLand = false;
             if (wasAirlift) {
@@ -1468,6 +1489,9 @@ public class DriveHelicopterGoal extends Goal {
             } else if (stage == AIRLIFT_PICKUP || stage == AIRLIFT_EXFIL) {
                 // Keep stage active so tickAirliftPickupHold / tickExfilPickupHold takes over on next tick
                 tag.putBoolean(NBT_HELI_PARKED, false);
+            } else if (dismountOnPark && !HeliTransportSupport.hasPlayerPassenger(heli)) {
+                parkAndDismountCrew(heli);
+                return;
             } else {
                 tag.putBoolean(NBT_HELI_PARKED, true);
             }

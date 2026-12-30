@@ -105,6 +105,11 @@ public final class SbwVehicleDataPatcher {
                         if (!changed && m270Wep != null && m270Wep.has("_semcsM270Patched")) {
                             sawAlreadyPatched = true;
                         }
+                    } else if ("ultimaratio:thundart".equals(lower)) {
+                        changed = patchUrThundart(data, weapons);
+                        if (!changed && weapons.get("Main") != null && weapons.get("Main").has("_semcsThundartPatched")) {
+                            sawAlreadyPatched = true;
+                        }
                     } else if (CANNON_ARTY_IDS.contains(lower)) {
                         changed = patchCannonArtillery(data, weapons);
                     }
@@ -183,6 +188,63 @@ public final class SbwVehicleDataPatcher {
 
         raisePitchLimit(data, GRAD_HIGH_ARC_PITCH);
         return true;
+    }
+
+    private static final double THUNDART_STD_VEL = 17.32D;
+    private static final double THUNDART_STD_GRAV = 0.05D;
+    private static final double THUNDART_MED_VEL = 12.0D;
+
+    // Patches Ultima Ratio Thundart MLRS so it can fire BOTH flat-arc AND high-arc plunging barrages
+    // across all distances (~100m..3000m+) with Ural Grad's crisp 60 RPM salvo interval (1 rocket/sec).
+    private static boolean patchUrThundart(DefaultVehicleData data, Map<String, JsonObject> weapons) {
+        JsonObject main = weapons.get("Main");
+        if (main == null || main.has("_semcsThundartPatched")) {
+            raisePitchLimit(data, GRAD_HIGH_ARC_PITCH);
+            return false;
+        }
+        applyThundartWeaponPatch(main);
+        raisePitchLimit(data, GRAD_HIGH_ARC_PITCH);
+        return true;
+    }
+
+    // Pure helper so unit tests can verify Thundart weapon JSON patching (flat + high arc charges & 60 RPM).
+    public static void applyThundartWeaponPatch(JsonObject main) {
+        main.addProperty("RPM", 60);
+        main.addProperty("EmptyReloadTime", 600);
+        main.addProperty("Name", "weapon.sem_classsystem.thundart_he");
+
+        JsonArray ammoArr = new JsonArray();
+        // 1. Standard long-range charge (v=17.32, g=0.05 -> flat arc any range, high arc >= 1040m)
+        ammoArr.add(makeThundartAmmo("weapon.sem_classsystem.thundart_he",
+                THUNDART_STD_VEL, THUNDART_STD_GRAV, false));
+        // 2. Medium-range high-arc charge (v=12.0, g=0.122097 -> high arc ~320m..1179m)
+        ammoArr.add(makeThundartAmmo("weapon.sem_classsystem.thundart_he_med",
+                THUNDART_MED_VEL, GRAD_GRAV, true));
+        // 3. Short-range high-arc charge (v=8.4, g=0.122097 -> high arc ~100m..578m)
+        ammoArr.add(makeThundartAmmo("weapon.sem_classsystem.thundart_he_short",
+                GRAD_SHORT_VEL, GRAD_GRAV, true));
+
+        main.add("AmmoType", ammoArr);
+        main.addProperty("_semcsThundartPatched", true);
+    }
+
+    private static JsonObject makeThundartAmmo(String nameKey, double vel, double grav, boolean isShort) {
+        JsonObject entry = new JsonObject();
+        entry.addProperty("Ammo", "superbwarfare:medium_rocket_he");
+        JsonObject ov = new JsonObject();
+        ov.addProperty("Name", nameKey);
+        ov.addProperty("ShellType", "HE");
+        ov.addProperty("Projectile", "ultimaratio:thundart_rocket");
+        ov.addProperty("Velocity", vel);
+        ov.addProperty("Gravity", grav);
+        ov.addProperty("Damage", 650.0D);
+        ov.addProperty("ExplosionDamage", 650.0D);
+        ov.addProperty("ExplosionRadius", 22.0D);
+        if (isShort) {
+            ov.addProperty(MARKER_SHORT_PROP, true);
+        }
+        entry.add("Override", ov);
+        return entry;
     }
 
     private static boolean hasRegisteredEntity(String entityId) {

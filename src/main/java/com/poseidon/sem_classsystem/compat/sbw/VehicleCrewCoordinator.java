@@ -26,8 +26,10 @@ import java.util.WeakHashMap;
 // and align hull / helicopter broadside to support the active gunner.
 public final class VehicleCrewCoordinator {
 
-    private static final long ATTACKER_MEMORY_TICKS = 100L;
+    private static final long ATTACKER_MEMORY_TICKS = 180L;
     private static final long TARGET_CACHE_TICKS = 12L;
+    public static final double GROUND_ALERT_SCAN_RANGE = 140.0D;
+    public static final double GROUND_RETURN_FIRE_RANGE = 165.0D;
 
     private static final class CrewBoard {
         @Nullable UUID attackerUuid;
@@ -56,19 +58,30 @@ public final class VehicleCrewCoordinator {
     }
 
     public static void recordDamageSource(VehicleEntity vehicle, DamageSource source) {
+        recordHostileImpact(vehicle, source, true);
+    }
+
+    // Records any hostile hit (including 0-damage small-arms ricochets off tank armor).
+    // Always updates attackerUuid + invalidates scan cache immediately; only updates lastDamageTick
+    // when real hull damage landed so harmless rifle pings never waste smoke or trigger damage RTB.
+    public static void recordHostileImpact(VehicleEntity vehicle, DamageSource source, boolean dealtDamage) {
         if (vehicle.level().isClientSide() || source == null) return;
-        Entity raw = source.getEntity();
-        if (raw == null) raw = source.getDirectEntity();
-        LivingEntity attacker = resolveLivingAttacker(raw);
+        LivingEntity attacker = resolveLivingAttacker(source.getEntity());
+        if (attacker == null) {
+            attacker = resolveLivingAttacker(source.getDirectEntity());
+        }
         if (attacker == null || !attacker.isAlive()) return;
         // Ignore friendly fire from our own crew/allies
         if (vehicle.getFirstPassenger() instanceof Mob pilot && UnitCrewAdapter.isAllied(pilot, attacker)) {
             return;
         }
         CrewBoard b = boardFor(vehicle);
+        long now = vehicle.level().getGameTime();
         b.attackerUuid = attacker.getUUID();
-        b.attackerTick = vehicle.level().getGameTime();
-        b.lastDamageTick = b.attackerTick;
+        b.attackerTick = now;
+        if (dealtDamage) {
+            b.lastDamageTick = now;
+        }
         // Force immediate threat re-evaluation on next tick
         b.primaryScanTick = Long.MIN_VALUE;
     }
@@ -162,10 +175,38 @@ public final class VehicleCrewCoordinator {
     private static LivingEntity resolveLivingAttacker(@Nullable Entity raw) {
         if (raw == null) return null;
         if (raw instanceof LivingEntity le) return le;
+        if (raw instanceof net.minecraft.world.entity.projectile.Projectile proj) {
+            Entity owner = proj.getOwner();
+            if (owner != null && owner != raw) {
+                return resolveLivingAttacker(owner);
+            }
+        }
         if (raw instanceof VehicleEntity v && v.getFirstPassenger() instanceof LivingEntity driver) {
             return driver;
         }
         return null;
+    }
+
+    // Pure gunfire/ricochet alert predicate (unit-testable): allows ground vehicles to react immediately
+    // to enemies shooting at them or nearby allies even beyond normal passive spotting range.
+    public static boolean shouldDetectCandidateAtDistSq(boolean isRecentAttacker, boolean activelyTargetingUs,
+                                                        boolean enemyInCombat, double distSq,
+                                                        double baseRangeSq, double alertRangeSq,
+                                                        double returnFireRangeSq) {
+        if (distSq <= baseRangeSq) return true;
+        if (isRecentAttacker && distSq <= returnFireRangeSq) return true;
+        return (activelyTargetingUs || enemyInCombat) && distSq <= alertRangeSq;
+    }
+
+    private static boolean isTargetingVehicleOrAlly(VehicleEntity vehicle, Mob requester, LivingEntity cand) {
+        if (!(cand instanceof Mob m)) return false;
+        LivingEntity tgt = m.getTarget();
+        if (tgt == null) return false;
+        return tgt == requester || tgt.getVehicle() == vehicle || UnitCrewAdapter.isAllied(requester, tgt);
+    }
+
+    private static boolean isHostileUnitInCombat(LivingEntity cand) {
+        return cand instanceof net.nekoyuni.SimpleEnemyMod.entity.unit.AbstractUnit au && au.isInCombat();
     }
 
     @Nullable
@@ -220,8 +261,15 @@ public final class VehicleCrewCoordinator {
             }
         }
 
+        boolean isAirVeh = HullClassifier.isAirHull(vehicle);
+        double alertRange = isAirVeh ? range : Math.max(range, GROUND_ALERT_SCAN_RANGE);
+        double returnFireRange = isAirVeh ? range : Math.max(range, GROUND_RETURN_FIRE_RANGE);
+        double alertRangeSq = alertRange * alertRange;
+        double returnFireRangeSq = returnFireRange * returnFireRange;
+
         long now = vehicle.level().getGameTime();
         CrewBoard board = boardFor(vehicle);
+        LivingEntity recentAttacker = getRecentAttacker(vehicle, requester);
         LivingEntity cached = resolveByUuid(vehicle, board.primaryTargetUuid);
         boolean crewThermal = crewHasThermalSight(vehicle, requester);
         boolean cachedMatchesMode = cached != null
@@ -232,9 +280,15 @@ public final class VehicleCrewCoordinator {
                 && !VehicleWeapons.isAirEntity(cached)
                 && com.poseidon.sem_classsystem.world.SmokeVision.isBlockedBySmoke(
                         vehicle.level(), vehicle.getEyePosition(), cached.getEyePosition());
+        boolean cachedInRange = cached != null && shouldDetectCandidateAtDistSq(
+                cached == recentAttacker,
+                isTargetingVehicleOrAlly(vehicle, requester, cached),
+                isHostileUnitInCombat(cached),
+                vehicle.distanceToSqr(cached),
+                rangeSq, alertRangeSq, returnFireRangeSq);
         boolean cachedValid = cachedMatchesMode && !cachedSmokeBlocked
                 && UnitCrewAdapter.isValidTarget(requester, cached)
-                && vehicle.distanceToSqr(cached) <= rangeSq;
+                && cachedInRange;
 
         boolean sameProfile = board.primaryPreferAir == preferAir
                 && board.primaryAirMode == airMode
@@ -247,8 +301,8 @@ public final class VehicleCrewCoordinator {
         }
         if (cachedValid && sameProfile && UnitTargetPriority.tierOf(cached) >= UnitTargetPriority.TIER_ARMED_UNIT
                 && (now - board.primaryScanTick) < 30L) {
-            LivingEntity attacker = getRecentAttacker(vehicle, requester);
-            if (attacker == null || attacker == cached || UnitTargetPriority.tierOf(attacker) <= UnitTargetPriority.tierOf(cached)) {
+            if (recentAttacker == null || recentAttacker == cached
+                    || UnitTargetPriority.tierOf(recentAttacker) <= UnitTargetPriority.tierOf(cached)) {
                 if (requester.getTarget() != cached) {
                     requester.setTarget(cached);
                 }
@@ -260,30 +314,43 @@ public final class VehicleCrewCoordinator {
         board.primaryPreferAir = preferAir;
         board.primaryAirMode = airMode;
         board.primaryRange = range;
-        LivingEntity recentAttacker = getRecentAttacker(vehicle, requester);
-        boolean isAirVeh = HullClassifier.isAirHull(vehicle);
         boolean planeHasHarm = HullClassifier.isAirplaneHull(vehicle) && VehicleWeapons.planeHasHarmAmmo(vehicle, 0);
         ServerLevel sl = vehicle.level() instanceof ServerLevel s ? s : null;
         double verticalScan = isAirVeh ? Math.max(180.0D, range * 0.70D) : 72.0D;
-        AABB box = vehicle.getBoundingBox().inflate(range, verticalScan, range);
+        AABB box = vehicle.getBoundingBox().inflate(alertRange, verticalScan, alertRange);
         List<LivingEntity> candidates = vehicle.level().getEntitiesOfClass(
                 LivingEntity.class, box, e -> UnitCrewAdapter.isAutoTargetableEnemy(requester, e));
+        if (recentAttacker != null && UnitCrewAdapter.isAutoTargetableEnemy(requester, recentAttacker)
+                && vehicle.distanceToSqr(recentAttacker) <= returnFireRangeSq
+                && !candidates.contains(recentAttacker)) {
+            candidates = new java.util.ArrayList<>(candidates);
+            candidates.add(recentAttacker);
+        }
 
         LivingEntity best = null;
         double bestScore = Double.MAX_VALUE;
         for (LivingEntity cand : candidates) {
             double dSq = vehicle.distanceToSqr(cand);
-            if (dSq > rangeSq) continue;
+            boolean isAttacker = cand == recentAttacker;
+            boolean targetingUs = isTargetingVehicleOrAlly(vehicle, requester, cand);
+            boolean inCombat = isHostileUnitInCombat(cand);
+            if (!shouldDetectCandidateAtDistSq(
+                    isAttacker, targetingUs, inCombat, dSq, rangeSq, alertRangeSq, returnFireRangeSq)) {
+                continue;
+            }
             boolean candIsAir = VehicleWeapons.isAirEntity(cand);
             if (airMode == 1 && !candIsAir) continue;
             if (airMode == 2 && candIsAir) continue;
-            if (!candIsAir && !crewThermal
+            if (!candIsAir && !crewThermal && !isAttacker
                     && com.poseidon.sem_classsystem.world.SmokeVision.isBlockedBySmoke(
                             vehicle.level(), vehicle.getEyePosition(), cand.getEyePosition())) {
                 continue;
             }
 
             double score = UnitCrewAdapter.rankTargetScore(requester, cand, dSq, recentAttacker);
+            if (targetingUs) {
+                score *= 0.45D;
+            }
             boolean candInVehicle = cand.getVehicle() instanceof VehicleEntity;
             if (preferAir && candIsAir) {
                 score *= 0.10D;

@@ -86,6 +86,7 @@ public final class HullClassifier {
         return path.contains("grad") || path.contains("bm21") || path.contains("bm_21")
                 || path.contains("bm30") || path.contains("bm_30") || path.contains("mlrs")
                 || path.contains("himars") || path.contains("m270") || path.contains("bkan")
+                || path.contains("thundart")
                 || path.contains("katyusha") || path.contains("tos1") || path.contains("tos_1")
                 || path.contains("smerch") || path.contains("uragan") || path.contains("pick_up_rocket")
                 || path.contains("type63") || path.contains("type_63");
