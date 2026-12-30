@@ -28,7 +28,10 @@ public final class HullClassifier {
 
     private static final Map<EntityType<?>, Boolean> ARTY_KEY_CACHE = new ConcurrentHashMap<>();
     private static final Map<EntityType<?>, Boolean> AA_KEY_CACHE = new ConcurrentHashMap<>();
+    private static final Map<EntityType<?>, Boolean> RADAR_EQUIPPED_CACHE = new ConcurrentHashMap<>();
     private static final Map<EntityType<?>, Boolean> TRANSPORT_HELI_CACHE = new ConcurrentHashMap<>();
+    private static volatile boolean radarGetterResolved = false;
+    @Nullable private static java.lang.reflect.Method mGetRadar;
     private static final Map<EntityType<?>, Role> OVERRIDE_BY_TYPE = new ConcurrentHashMap<>();
     private static final Map<EntityType<?>, VehicleRoleInfo> ROLE_INFO_CACHE = new ConcurrentHashMap<>();
     private static volatile Map<String, Role> WORLD_ROLE_OVERRIDES = Map.of();
@@ -276,6 +279,77 @@ public final class HullClassifier {
                 || UltimaRatioCompat.isVlsSam(vehicle)
                 || UltimaRatioCompat.isRadarVehicle(vehicle)
                 || looksLikeAirDefenseKey(vehicle);
+    }
+
+    // Distinguishes genuine radar-equipped AA / SAM / Radar vehicles (Shilka, Tunguska, Gepard,
+    // 625E, FlaRakPz, Pantsir, Mamba, VL MICA, VSR/Arabel) from optical-only AA gun trucks and
+    // emplacements (Ural-4320 ZU-23, ZU-23, Bofors, DShK, M2HB) which have NO onboard air radar.
+    public static boolean hasOwnAirRadar(@Nullable VehicleEntity vehicle) {
+        if (vehicle == null) return false;
+        if (UltimaRatioCompat.isRadarVehicle(vehicle) || UltimaRatioCompat.isVlsSam(vehicle)) {
+            return true;
+        }
+        return RADAR_EQUIPPED_CACHE.computeIfAbsent(vehicle.getType(), type -> {
+            if (hasSbwRadarEntries(vehicle)) {
+                return true;
+            }
+            ResourceLocation key = ForgeRegistries.ENTITY_TYPES.getKey(type);
+            if (key != null && hasOwnAirRadarPath(key.getPath().toLowerCase(Locale.ROOT))) {
+                return true;
+            }
+            // Vehicles carrying radar/IR SAM missiles are radar/seeker AA systems
+            int maxSeats = Math.max(1, vehicle.getMaxPassengers());
+            for (int s = 0; s < maxSeats; s++) {
+                var seat = vehicle.getSeat(s);
+                if (seat == null || seat.weapons().isEmpty()) continue;
+                for (int w = 0; w < seat.weapons().size(); w++) {
+                    if (VehicleWeapons.isAaMissileSlot(vehicle, s, w)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        });
+    }
+
+    private static boolean hasSbwRadarEntries(VehicleEntity vehicle) {
+        try {
+            if (!radarGetterResolved) {
+                try {
+                    mGetRadar = DefaultVehicleData.class.getMethod("getRadar");
+                } catch (Throwable ignored) {
+                }
+                radarGetterResolved = true;
+            }
+            if (mGetRadar != null) {
+                Object list = mGetRadar.invoke(vehicle.computed());
+                if (list instanceof java.util.Collection<?> col && !col.isEmpty()) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    // Pure helper for unit tests: true ONLY for vehicles with real onboard search/track radar
+    // (explicitly excludes optical-only ZU-23 gun trucks/emplacements, WW2 flak/bofors, and HMGs).
+    public static boolean hasOwnAirRadarPath(String path) {
+        if (path == null || path.isEmpty()) return false;
+        String p = path.toLowerCase(Locale.ROOT);
+        if (p.contains("zu23") || p.contains("zu_23") || p.contains("bofors")
+                || p.contains("dshk") || p.contains("qjz89") || p.equals("m2") || p.contains("mk19")
+                || p.contains("serval_lad")) {
+            return false;
+        }
+        return p.contains("radar") || p.contains("mamba") || p.contains("samp_t") || p.contains("vl_mica")
+                || p.contains("shilka") || p.contains("zsu234") || p.contains("zsu_23")
+                || p.contains("tunguska") || p.contains("pantsir") || p.contains("gepard")
+                || p.contains("flarak") || p.contains("625e") || p.contains("2s38") || p.contains("2s_38")
+                || p.contains("adats") || p.contains("roland") || p.contains("crotale")
+                || p.contains("asrad") || p.contains("lav_ad") || p.contains("hpj_11") || p.contains("hpj11")
+                || p.contains("phalanx") || p.contains("l1a2") || p.contains("linebacker")
+                || p.contains("m6a2") || p.contains("avenger") || p.contains("serval_dsa");
     }
 
     public static Role roleOf(VehicleEntity vehicle) {

@@ -43,7 +43,8 @@ public class PacketSbwOrder {
         PASSENGER_RTB,
         PASSENGER_ATTACK,
         PASSENGER_RAPPEL,
-        LAY_MINEFIELD
+        LAY_MINEFIELD,
+        ASSIGN_HOME_PAD
     }
 
     private final Action action;

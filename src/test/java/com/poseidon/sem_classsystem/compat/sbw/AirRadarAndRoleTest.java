@@ -166,4 +166,47 @@ class AirRadarAndRoleTest {
         assertFalse(uDec.markers().get(1).radarLocked());
         assertEquals(0, uBuf.readableBytes());
     }
+
+    @Test
+    void opticalZu23HasNoOwnAirRadarWhileRadarSpaaSystemsDo() {
+        assertFalse(HullClassifier.hasOwnAirRadarPath("ural4320_zu23"));
+        assertFalse(HullClassifier.hasOwnAirRadarPath("wlhgzu23"));
+        assertFalse(HullClassifier.hasOwnAirRadarPath("zu23"));
+        assertFalse(HullClassifier.hasOwnAirRadarPath("bofors"));
+        assertFalse(HullClassifier.hasOwnAirRadarPath("dshk"));
+
+        assertTrue(HullClassifier.hasOwnAirRadarPath("mamba_radar"));
+        assertTrue(HullClassifier.hasOwnAirRadarPath("tunguska"));
+        assertTrue(HullClassifier.hasOwnAirRadarPath("flarakpz1"));
+        assertTrue(HullClassifier.hasOwnAirRadarPath("625e"));
+        assertTrue(HullClassifier.hasOwnAirRadarPath("zsu234"));
+        assertTrue(HullClassifier.hasOwnAirRadarPath("vl_mica"));
+    }
+
+    @Test
+    void radarDetectionBeepSoundsAreMutedWithoutMutingMissileWarnings() {
+        assertTrue(com.poseidon.sem_classsystem.client.ClientEventHandlers.isMutedRadarDetectSound(
+                new net.minecraft.resources.ResourceLocation("ultimaratio", "radar_contact")));
+        assertTrue(com.poseidon.sem_classsystem.client.ClientEventHandlers.isMutedRadarDetectSound(
+                new net.minecraft.resources.ResourceLocation("ultimaratio", "rwr_appear_on_radar")));
+        assertTrue(com.poseidon.sem_classsystem.client.ClientEventHandlers.isMutedRadarDetectSound(
+                new net.minecraft.resources.ResourceLocation("superbwarfare", "radar_search_start")));
+        assertTrue(com.poseidon.sem_classsystem.client.ClientEventHandlers.isMutedRadarDetectSound(
+                new net.minecraft.resources.ResourceLocation("superbwarfare", "radar_search_idle")));
+        assertTrue(com.poseidon.sem_classsystem.client.ClientEventHandlers.isMutedRadarDetectSound(
+                new net.minecraft.resources.ResourceLocation("superbwarfare", "radar_search_end")));
+
+        assertFalse(com.poseidon.sem_classsystem.client.ClientEventHandlers.isMutedRadarDetectSound(
+                new net.minecraft.resources.ResourceLocation("superbwarfare", "missile_warning")));
+        assertFalse(com.poseidon.sem_classsystem.client.ClientEventHandlers.isMutedRadarDetectSound(
+                new net.minecraft.resources.ResourceLocation("superbwarfare", "medium_rocket_fire")));
+    }
+
+    @Test
+    void dragonRiseMissileAndM270UpgradesSelectBestModernProjectiles() {
+        assertEquals("ultimaratio:thundart_rocket", SbwVehicleDataPatcher.chooseUpgradedMlrsProjectile(true));
+        assertEquals("superbwarfare:medium_rocket", SbwVehicleDataPatcher.chooseUpgradedMlrsProjectile(false));
+        assertEquals("ultimaratio:mica", SbwVehicleDataPatcher.chooseUpgradedAaMissileProjectile(true));
+        assertEquals("superbwarfare:ru_9m100_missile", SbwVehicleDataPatcher.chooseUpgradedAaMissileProjectile(false));
+    }
 }

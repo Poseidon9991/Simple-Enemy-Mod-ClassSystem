@@ -586,7 +586,11 @@ public final class VehicleWeapons {
             }
             return best;
         });
-        if (bestSeek <= 0.0D) return base;
+        if (bestSeek <= 0.0D) {
+            // Optical-only AA guns (e.g. Ural-4320 ZU-23, ZU-23 emplacement, Bofors) have NO air radar:
+            // restrict self-acquisition to realistic visual sighting range (<= 96m).
+            return HullClassifier.hasOwnAirRadar(vehicle) ? base : Math.min(base, 96.0D);
+        }
         double cap = UltimaRatioCompat.isVlsSam(vehicle) ? 640.0D : 384.0D;
         return Math.max(base, Math.min(cap, bestSeek));
     }
@@ -1874,8 +1878,44 @@ public final class VehicleWeapons {
                 }
             }
         }
+        // Friendly-fire safety for direct-fire vehicle cannons & MGs: hold fire if a friendly unit or
+        // friendly/empty vehicle sits directly across the muzzle line of fire.
+        int seatIdx = vehicle.getSeatIndex(crew);
+        int selSlot = seatIdx >= 0 ? vehicle.getSelectedWeapon(seatIdx) : -1;
+        boolean directFire = seatIdx >= 0 && selSlot >= 0
+                && !isAaMissileSlot(vehicle, seatIdx, selSlot)
+                && !isBombSlot(vehicle, seatIdx, selSlot)
+                && !isLaserSlot(vehicle, seatIdx, selSlot);
+        if (directFire) {
+            Vec3 muzzle = vehicle.getShootPos(crew, 1.0F);
+            Entity targetEnt = vehicle.level() instanceof ServerLevel sl ? sl.getEntity(targetId) : null;
+            if (muzzle != null && isFriendlyInVehicleFireLine(vehicle, crew, targetEnt, muzzle, targetPos)) {
+                return false;
+            }
+        }
         vehicle.vehicleShoot(crew, targetId, targetPos);
         return true;
+    }
+
+    private static boolean isFriendlyInVehicleFireLine(VehicleEntity shooterVeh, Mob crew,
+                                                       @Nullable Entity targetEnt, Vec3 muzzle, Vec3 targetPos) {
+        // 1. Check non-enemy vehicle hulls between muzzle and target
+        if (SbwAiHooks.findBlockingVehicleInFireLine(crew, targetEnt, muzzle, targetPos) != null) {
+            return true;
+        }
+        // 2. Check friendly infantry / players crossing the firing corridor
+        AABB rayBox = new AABB(muzzle, targetPos).inflate(1.2D);
+        List<LivingEntity> allies = shooterVeh.level().getEntitiesOfClass(
+                LivingEntity.class, rayBox,
+                e -> e.isAlive() && e != crew && e != targetEnt
+                        && e.getVehicle() != shooterVeh
+                        && UnitCrewAdapter.isAllied(crew, e));
+        for (LivingEntity ally : allies) {
+            if (ally.getBoundingBox().inflate(0.65D).clip(muzzle, targetPos).isPresent()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static boolean isArmoredTarget(@Nullable Entity target) {
@@ -1962,17 +2002,25 @@ public final class VehicleWeapons {
         int seat = vehicle.getSeatIndex(gunner);
         boolean samOnly = isSamOnlyVehicle(vehicle);
         boolean isVls = UltimaRatioCompat.isVlsSam(vehicle);
-        double effRange = Math.max(range, computeAaEngageRange(vehicle));
+        boolean hasRadar = HullClassifier.hasOwnAirRadar(vehicle);
+        double effRange = Math.max(hasRadar ? range : Math.min(range, 96.0D), computeAaEngageRange(vehicle));
 
         // 1. Query deployed allied radar trucks via RadarDatalink FIRST:
-        // extends acquisition range (+35% up to radar envelope) and avoids redundant sky-wide scans.
+        //    - Radar-equipped SPAA/SAM vehicles get full datalink cueing (+45% up to 512m/640m).
+        //    - Optical-only AA trucks (e.g. ZU-23) only get short visual-range voice alert (<=120m + LOS),
+        //      never sniping aircraft 500m away as if they had an onboard fire-control radar!
         RadarDatalink.CuedResult cued = null;
         if (vehicle.level() instanceof ServerLevel sl) {
             cued = RadarDatalink.queryForAa(sl, vehicle, gunner, effRange, isVls);
             if (cued.linkedToRadar()) {
-                effRange = Math.max(effRange, cued.boostedRange());
+                double linkedRange = hasRadar
+                        ? cued.boostedRange()
+                        : Math.min(120.0D, cued.boostedRange());
+                effRange = Math.max(effRange, linkedRange);
             }
             if (cued.target() != null
+                    && vehicle.distanceToSqr(cued.target()) <= effRange * effRange
+                    && (hasRadar || gunner.getSensing().hasLineOfSight(cued.target()))
                     && isTargetEngageableByAa(vehicle, seat, samOnly, isVls, cued.target())) {
                 if (cued.target() instanceof LivingEntity le) {
                     gunner.setTarget(le);
@@ -1982,7 +2030,8 @@ public final class VehicleWeapons {
         }
 
         if (currentTarget != null && isValidAirDefenseTarget(gunner, currentTarget)
-                && vehicle.distanceToSqr(currentTarget) <= effRange * effRange) {
+                && vehicle.distanceToSqr(currentTarget) <= effRange * effRange
+                && (hasRadar || gunner.getSensing().hasLineOfSight(currentTarget))) {
             if (isAirEntity(currentTarget) && isTargetEngageableByAa(vehicle, seat, samOnly, isVls, currentTarget)) {
                 return currentTarget;
             }
@@ -1997,9 +2046,11 @@ public final class VehicleWeapons {
         double scanRange = radarClearedSky ? Math.min(effRange, 64.0D) : effRange;
         double vertRange = radarClearedSky
                 ? 48.0D
-                : (isVls
-                        ? Math.max(320.0D, Math.min(640.0D, scanRange))
-                        : Math.max(192.0D, Math.min(384.0D, scanRange * 0.85D)));
+                : (!hasRadar
+                        ? Math.min(80.0D, scanRange * 0.80D)
+                        : (isVls
+                                ? Math.max(320.0D, Math.min(640.0D, scanRange))
+                                : Math.max(192.0D, Math.min(384.0D, scanRange * 0.85D))));
         AABB box = vehicle.getBoundingBox().inflate(scanRange, vertRange, scanRange);
         List<Entity> candidates = vehicle.level().getEntities((Entity) null, box,
                 e -> e != vehicle && isValidAirDefenseTarget(gunner, e));
@@ -2008,6 +2059,7 @@ public final class VehicleWeapons {
         for (Entity cand : candidates) {
             double dSq = vehicle.distanceToSqr(cand);
             if (dSq > scanRange * scanRange) continue;
+            if (!hasRadar && !gunner.getSensing().hasLineOfSight(cand)) continue;
             boolean air = isAirEntity(cand);
             if (!air) {
                 if (samOnly || dSq > 64.0D * 64.0D) continue;

@@ -122,6 +122,7 @@ public class ClassSystemConfig {
     private static ForgeConfigSpec.IntValue SBW_LAUNCHER_LOCK_TICKS;
     private static ForgeConfigSpec.DoubleValue SBW_AT_ENGAGE_RANGE;
     private static ForgeConfigSpec.DoubleValue SBW_AA_RANGE;
+    private static ForgeConfigSpec.BooleanValue SBW_MUTE_RADAR_DETECT_SOUND;
     private static ForgeConfigSpec.DoubleValue SBW_MORTAR_FRIENDLY_SAFE_RADIUS;
     private static ForgeConfigSpec.DoubleValue SBW_VEHICLE_BAILOUT_HP_FRAC;
     private static ForgeConfigSpec.DoubleValue SBW_MORTAR_MAX_RANGE;
@@ -593,6 +594,9 @@ public class ClassSystemConfig {
         SBW_AA_RANGE = BUILDER
                 .comment("Max engagement range in blocks for handheld AA launchers (Igla).")
                 .defineInRange("aaEngageRange", 140.0, 24.0, 256.0);
+        SBW_MUTE_RADAR_DETECT_SOUND = BUILDER
+                .comment("Mute repetitive radar aircraft-detection & RWR ping sounds (Ultima Ratio radar_contact / rwr_appear_on_radar & SBW radar_search_*).")
+                .define("muteRadarDetectSound", true);
         SBW_MORTAR_FRIENDLY_SAFE_RADIUS = BUILDER
                 .comment("Minimum distance in blocks from friendly units before a mortar will fire at a coordinate.")
                 .defineInRange("mortarFriendlySafeRadius", 10.0, 0.0, 32.0);
@@ -1630,6 +1634,14 @@ public class ClassSystemConfig {
 
     public static double sbwAaRange() {
         return safeGet(SBW_AA_RANGE, 140.0);
+    }
+
+    public static boolean sbwMuteRadarDetectSound() {
+        try {
+            return SBW_MUTE_RADAR_DETECT_SOUND.get();
+        } catch (IllegalStateException notLoadedYet) {
+            return true;
+        }
     }
 
     public static double sbwMortarFriendlySafeRadius() {

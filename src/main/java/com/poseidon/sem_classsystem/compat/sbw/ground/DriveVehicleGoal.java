@@ -803,6 +803,20 @@ public class DriveVehicleGoal extends Goal {
         BlockPos depotPos = BoardVehicleGoal.getParkDepot(this.unit);
         BlockPos queuePos = BoardVehicleGoal.getDepotQueuePos(this.unit);
         boolean onDuty = this.unit instanceof PmcUnitEntity pmc && UnitChunkDutyGoal.dutyOf(pmc) != 0;
+        // Never trap a vehicle at a depot if the player actively ordered Move / Follow!
+        if (this.unit instanceof PmcUnitEntity pmc && (depotPos != null || queuePos != null)) {
+            OrderType curOrd = pmc.getOrder();
+            boolean explicitMove = curOrd == OrderType.MOVE_TO_POSITION
+                    || curOrd == OrderType.FOLLOW_COMMANDER
+                    || curOrd == OrderType.FORM_WEDGE
+                    || curOrd == OrderType.FORM_COLUMN;
+            if (explicitMove) {
+                BoardVehicleGoal.clearParkDepot(this.unit);
+                BoardVehicleGoal.markRtbCooldown(this.unit, sl.getGameTime() + 20L * 45L);
+                resetDepotProgress();
+                return false;
+            }
+        }
         if (depotPos == null && queuePos == null
                 && !com.poseidon.sem_classsystem.compat.sbw.air.HeliTransportSupport.hasPlayerPassenger(vehicle)
                 && ((onDuty && this.idleTicks % 40 == 20)
@@ -901,12 +915,16 @@ public class DriveVehicleGoal extends Goal {
             if (wasRtb) {
                 BoardVehicleGoal.markRtbCooldown(this.unit, sl.getGameTime() + 20L * 45L);
             }
+            BoardVehicleGoal.clearParkDepot(this.unit);
+            resetDepotProgress();
             if (wasRtb && onDuty) {
-                BoardVehicleGoal.clearParkDepot(this.unit);
-                resetDepotProgress();
                 return false;
             }
-            parkAndDismountCrew(vehicle);
+            // Keep crew seated & ready inside the parked vehicle so it drives right back out on any new order!
+            if (this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() != OrderType.CEASE_FIRE) {
+                pmc.setOrder(OrderType.HOLD_POSITION);
+            }
+            VehicleCrewCoordinator.setVehicleStatus(vehicle, "PARKED");
             return true;
         }
         return true;
@@ -915,6 +933,14 @@ public class DriveVehicleGoal extends Goal {
     private boolean tickFieldParking(VehicleEntity vehicle) {
         BlockPos fieldSpot = BoardVehicleGoal.getParkFieldSpot(this.unit);
         if (fieldSpot == null) return false;
+        if (this.unit instanceof PmcUnitEntity pmc) {
+            OrderType curOrd = pmc.getOrder();
+            if (curOrd == OrderType.MOVE_TO_POSITION || curOrd == OrderType.FOLLOW_COMMANDER
+                    || curOrd == OrderType.FORM_WEDGE || curOrd == OrderType.FORM_COLUMN) {
+                BoardVehicleGoal.clearParkFieldSpot(this.unit);
+                return false;
+            }
+        }
 
         VehicleCrewCoordinator.setVehicleStatus(vehicle, "DEPOT");
         Vec3 rawCenter = Vec3.atBottomCenterOf(fieldSpot);
@@ -932,7 +958,12 @@ public class DriveVehicleGoal extends Goal {
         GroundVehicleNavigator.stop(vehicle);
         this.parkDwellTicks++;
         if (this.parkDwellTicks >= 20) {
-            parkAndDismountCrew(vehicle);
+            BoardVehicleGoal.clearParkFieldSpot(this.unit);
+            resetDepotProgress();
+            if (this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() != OrderType.CEASE_FIRE) {
+                pmc.setOrder(OrderType.HOLD_POSITION);
+            }
+            VehicleCrewCoordinator.setVehicleStatus(vehicle, "PARKED");
         }
         return true;
     }

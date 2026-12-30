@@ -85,6 +85,7 @@ public class SemcsOrderOption extends RightClickOption {
         SBW_HELI_AIRLIFT("heli_airlift", true, Category.MOVEMENT),
         SBW_HELI_EXFIL("heli_exfil", true, Category.MOVEMENT),
         SBW_PARK_DEPOT("park_depot", true, Category.DUTY),
+        SBW_ASSIGN_HOME_PAD("assign_home_pad", true, Category.DUTY),
         SBW_PARK_HERE("park_here", true, Category.DUTY),
         SBW_BEACH_ASSAULT("beach_assault", true, Category.ATTACK),
         SBW_SUB_DEPTH("sub_toggle_depth", false, Category.STANCE),
@@ -264,7 +265,8 @@ public class SemcsOrderOption extends RightClickOption {
 
     private static String resolveLabelKey(Action action, String attackTargetLabel,
                                           SelectionCtx ctx, @Nullable VehicleMarker veh,
-                                          @Nullable VehicleMarker riddenVeh) {
+                                          @Nullable VehicleMarker riddenVeh,
+                                          @Nullable com.poseidon.sem_classsystem.map.DepotPadMarker clickedPad) {
         if (action == Action.SBW_TAXI_MOVE && riddenVeh != null) {
             String role = riddenVeh.roleTag();
             if ("HELI".equals(role)) return "gui.sem_classsystem.map.taxi_fly_hover";
@@ -280,6 +282,7 @@ public class SemcsOrderOption extends RightClickOption {
             return "gui.sem_classsystem.map.attack_designated";
         }
         if (action == Action.SBW_PARK_DEPOT) {
+            if (clickedPad != null) return "gui.sem_classsystem.map.park_this_pad";
             if (ctx.isOnlyPlanes()) return "gui.sem_classsystem.map.park_runway";
             if (ctx.isOnlyShips()) return "gui.sem_classsystem.map.park_pier";
         }
@@ -321,8 +324,9 @@ public class SemcsOrderOption extends RightClickOption {
                             int x, int y, int z, ResourceKey<Level> dimension,
                             SelectionCtx ctx, int attackTargetId, String attackTargetLabel,
                             @Nullable VehicleMarker clickedVeh, @Nullable VehicleMarker riddenVeh,
+                            @Nullable com.poseidon.sem_classsystem.map.DepotPadMarker clickedPad,
                             int radioSlot, String ctxSquadId, String ctxBrigadeName) {
-        super(resolveLabelKey(action, attackTargetLabel, ctx, clickedVeh, riddenVeh), action.category.style, index, target);
+        super(resolveLabelKey(action, attackTargetLabel, ctx, clickedVeh, riddenVeh, clickedPad), action.category.style, index, target);
         this.action = action;
         this.x = x;
         this.y = y;
@@ -487,7 +491,7 @@ public class SemcsOrderOption extends RightClickOption {
                 UiSounds.confirm();
                 return;
             }
-            case SBW_FIRE_MISSION, SBW_BOARD_VEH, SBW_MAN_MORTAR, SBW_DISMOUNT, SBW_PARK_DEPOT, SBW_PARK_HERE,
+            case SBW_FIRE_MISSION, SBW_BOARD_VEH, SBW_MAN_MORTAR, SBW_DISMOUNT, SBW_PARK_DEPOT, SBW_ASSIGN_HOME_PAD, SBW_PARK_HERE,
                     SBW_BEACH_ASSAULT, SBW_SUB_DEPTH, SBW_TOGGLE_LOGI, SBW_LAY_MINEFIELD,
                     SBW_OPERATE_DRONE, SBW_DRONE_STRIKE, SBW_HELI_LAND, SBW_HELI_TAKEOFF,
                     SBW_HELI_AIRLIFT, SBW_HELI_EXFIL -> {
@@ -527,6 +531,7 @@ public class SemcsOrderOption extends RightClickOption {
                     case SBW_BOARD_VEH -> PacketSbwOrder.Action.BOARD_NEAREST_VEHICLE;
                     case SBW_MAN_MORTAR -> PacketSbwOrder.Action.MAN_NEAREST_MORTAR;
                     case SBW_PARK_DEPOT -> PacketSbwOrder.Action.PARK_AT_DEPOT;
+                    case SBW_ASSIGN_HOME_PAD -> PacketSbwOrder.Action.ASSIGN_HOME_PAD;
                     case SBW_PARK_HERE -> PacketSbwOrder.Action.PARK_AT_POS;
                     case SBW_OPERATE_DRONE -> PacketSbwOrder.Action.OPERATE_DRONE;
                     case SBW_DRONE_STRIKE -> PacketSbwOrder.Action.DRONE_STRIKE;
@@ -638,6 +643,8 @@ public class SemcsOrderOption extends RightClickOption {
         boolean sbwLoaded = SbwCompat.isLoaded();
         SelectionCtx ctx = SelectionCtx.build();
         VehicleMarker clickedVeh = UnitMarkerStore.rightClickedVehicle();
+        com.poseidon.sem_classsystem.map.DepotPadMarker clickedPad = sbwLoaded
+                ? UnitMarkerStore.depotPadNear(x + 0.5D, z + 0.5D, 10.0D) : null;
         VehicleMarker riddenVeh = sbwLoaded ? findRiddenAlliedVehicle(player) : null;
         boolean riddenIsHeli = riddenVeh != null && "HELI".equals(riddenVeh.roleTag());
         boolean riddenCanDrive = riddenVeh != null && (riddenIsHeli
@@ -713,6 +720,7 @@ public class SemcsOrderOption extends RightClickOption {
                 case SBW_HELI_AIRLIFT -> sbwLoaded && (ctx.hasHeli() || (ctx.hasInfantry() && hasOwnedHeli));
                 case SBW_HELI_EXFIL -> sbwLoaded && ctx.hasHeli();
                 case SBW_PARK_DEPOT, SBW_PARK_HERE -> sbwLoaded && ctx.hasParkableVeh();
+                case SBW_ASSIGN_HOME_PAD -> sbwLoaded && ctx.hasParkableVeh() && clickedPad != null;
                 case SBW_BEACH_ASSAULT -> sbwLoaded && ctx.hasShip() && !ctx.hasSsbn();
                 case SBW_SUB_DEPTH -> sbwLoaded && ctx.hasSsbn();
                 case SBW_TOGGLE_LOGI -> sbwLoaded && (ctx.hasGroundVeh() || (ctx.hasShip() && !ctx.hasSsbn()));
@@ -744,7 +752,7 @@ public class SemcsOrderOption extends RightClickOption {
             }
             options.add(new SemcsOrderOption(firstIndex + options.size(), target, action,
                     x, y, z, dimension, ctx, attackTargetId, attackTargetLabel,
-                    clickedVeh, riddenVeh, radioSlot, ctxSquadId, ctxBrigadeName));
+                    clickedVeh, riddenVeh, clickedPad, radioSlot, ctxSquadId, ctxBrigadeName));
         }
         return options;
     }

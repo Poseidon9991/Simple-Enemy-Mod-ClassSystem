@@ -118,8 +118,16 @@ public class PacketAssignDuty {
                 unit.setTarget(null);
                 unit.releaseMovementLock();
                 unit.setOrder(OrderType.HOLD_POSITION);   // also clears stale duty via mixin
-                unit.getPersistentData().remove("semcs_heli_land_pos");
-                unit.getPersistentData().putBoolean("semcs_heli_parked", false);
+                var pd = unit.getPersistentData();
+                pd.remove("semcs_park_depot");
+                pd.remove("semcs_depot_queue");
+                pd.remove("semcs_park_field");
+                pd.remove("semcs_depot_rtb");
+                pd.remove("semcs_heli_land_pos");
+                pd.remove("semcs_plane_land_pos");
+                pd.putBoolean("semcs_heli_parked", false);
+                pd.putBoolean("semcs_plane_parked", false);
+                pd.putLong("semcs_rtb_cd", level.getGameTime() + 20L * 45L);
                 unit.resetCommanderGoalCooldown();
                 if (flyPatrol) {
                     if (route == null || route.length == 0) {

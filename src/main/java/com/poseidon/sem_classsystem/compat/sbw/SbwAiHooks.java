@@ -115,12 +115,46 @@ public final class SbwAiHooks {
                 || order == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FORM_WEDGE
                 || order == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FORM_COLUMN
                 || order == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.CEASE_FIRE;
+        boolean exitParkOrder = order == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.MOVE_TO_POSITION
+                || order == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FOLLOW_COMMANDER
+                || order == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FORM_WEDGE
+                || order == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FORM_COLUMN
+                || order == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.ATTACK_THAT_TARGET;
         if (clearMission) {
             MortarSupport.clearFireMission(mob);
             DriveHelicopterGoal.clearAirliftState(mob);
             LayMineGoal.clearMineOrder(mob);
             if (mob.level() instanceof ServerLevel sl) {
                 ArtillerySupportTracker.untrackActive(sl, mob.getUUID());
+            }
+        }
+        // Any active movement / follow / attack order cleanly undocks vehicles from Depot/Runway/Pier pads!
+        if (exitParkOrder) {
+            BoardVehicleGoal.clearParkDepot(mob);
+            BoardVehicleGoal.clearParkFieldSpot(mob);
+            if (mob.level() instanceof ServerLevel sl) {
+                BoardVehicleGoal.markRtbCooldown(mob, sl.getGameTime() + 20L * 45L);
+            }
+            if (mob.getVehicle() instanceof VehicleEntity veh) {
+                Mob driver = veh.getFirstPassenger() instanceof Mob d ? d : mob;
+                BoardVehicleGoal.clearParkDepot(driver);
+                BoardVehicleGoal.clearParkFieldSpot(driver);
+                if (mob.level() instanceof ServerLevel sl) {
+                    BoardVehicleGoal.markRtbCooldown(driver, sl.getGameTime() + 20L * 45L);
+                }
+                if (HullClassifier.isHelicopterHull(veh) && VehicleWeapons.hasFuelForFlight(veh, driver)) {
+                    if (veh.onGround() || DriveHelicopterGoal.isHeliParked(driver)) {
+                        DriveHelicopterGoal.orderTakeoff(driver);
+                    } else {
+                        DriveHelicopterGoal.clearHeliOrders(driver);
+                    }
+                } else if (HullClassifier.isAirplaneHull(veh) && VehicleWeapons.hasFuelForFlight(veh, driver)) {
+                    if (veh.onGround() || DriveAirplaneGoal.isPlaneParked(driver)) {
+                        DriveAirplaneGoal.orderTakeoff(driver);
+                    } else {
+                        DriveAirplaneGoal.clearPlaneOrders(driver);
+                    }
+                }
             }
         }
         if (mob.getVehicle() instanceof VehicleEntity veh) {
@@ -164,6 +198,7 @@ public final class SbwAiHooks {
     public static void registerGoals(Mob mob) {
         if (!UnitCrewAdapter.isCrewCapable(mob)) return;
         mob.goalSelector.addGoal(0, new BailOutVehicleGoal(mob));
+        mob.goalSelector.addGoal(0, new BoardVehicleGoal(mob));
         mob.goalSelector.addGoal(1, new DriveAirplaneGoal(mob));
         mob.goalSelector.addGoal(1, new DriveHelicopterGoal(mob));
         mob.goalSelector.addGoal(1, new LogisticsTruckGoal(mob));
@@ -171,7 +206,6 @@ public final class SbwAiHooks {
         mob.goalSelector.addGoal(1, new DriveVehicleGoal(mob));
         mob.goalSelector.addGoal(1, new TurretGunnerGoal(mob));
         mob.goalSelector.addGoal(1, new ManEmplacementGoal(mob));
-        mob.goalSelector.addGoal(1, new BoardVehicleGoal(mob));
         mob.goalSelector.addGoal(1, new EvadeArmorGoal(mob));
         mob.goalSelector.addGoal(2, new LayMineGoal(mob));
         mob.goalSelector.addGoal(2, new SeekAbandonedVehicleGoal(mob));
@@ -200,6 +234,57 @@ public final class SbwAiHooks {
 
     public static boolean isInHelicopter(@Nullable Entity entity) {
         return entity != null && HullClassifier.isAirHull(entity.getVehicle());
+    }
+
+    // Returns the center position of any non-enemy VehicleEntity (friendly, allied, or empty parked hull)
+    // obstructing the firing ray between shooter and target (checks both AABB and OBB parts),
+    // so infantry & vehicle gunners never dump rounds into friendly vehicles to hit a mob behind them.
+    @Nullable
+    public static Vec3 findBlockingVehicleInFireLine(Mob shooter, @Nullable Entity target, Vec3 start, Vec3 end) {
+        if (shooter == null || start == null || end == null) return null;
+        AABB search = new AABB(start, end).inflate(6.0D);
+        Entity ownVeh = shooter.getVehicle();
+        Entity targetVeh = target != null ? (target instanceof VehicleEntity ? target : target.getVehicle()) : null;
+        List<VehicleEntity> vehicles = shooter.level().getEntitiesOfClass(
+                VehicleEntity.class, search,
+                v -> v.isAlive() && !v.isWreck() && v != ownVeh && v != targetVeh);
+        if (vehicles.isEmpty()) return null;
+
+        for (VehicleEntity v : vehicles) {
+            if (com.poseidon.sem_classsystem.compat.TurretAllyCompat.isExplicitAttackTarget(shooter, v)) {
+                continue;
+            }
+            // Enemy-crewed vehicles are valid targets, not friendly cover to hold fire for
+            boolean hasEnemyCrew = false;
+            for (Entity p : v.getPassengers()) {
+                if (p instanceof net.minecraft.world.entity.LivingEntity le
+                        && UnitCrewAdapter.isValidTarget(shooter, le)) {
+                    hasEnemyCrew = true;
+                    break;
+                }
+            }
+            if (hasEnemyCrew) continue;
+
+            if (v.getBoundingBox().inflate(0.40D).clip(start, end).isPresent()) {
+                return v.position();
+            }
+            try {
+                var obbs = v.getOBBs();
+                if (obbs != null && !obbs.isEmpty()) {
+                    org.joml.Vector3d s3 = new org.joml.Vector3d(start.x, start.y, start.z);
+                    org.joml.Vector3d e3 = new org.joml.Vector3d(end.x, end.y, end.z);
+                    for (var obb : obbs) {
+                        if (obb == null) continue;
+                        if (obb.inflate(0.35D).clip(s3, e3).isPresent()) {
+                            org.joml.Vector3d c = obb.center;
+                            return c != null ? new Vec3(c.x, c.y, c.z) : v.position();
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
     }
 
     @Nullable
@@ -326,6 +411,15 @@ public final class SbwAiHooks {
                             // Keep aircraft parked on ground while crew/passengers board; wait for Launch Aircraft!
                             DriveHelicopterGoal.orderHoldParked(mob);
                             DriveAirplaneGoal.orderHoldParked(mob);
+                            // Also hold an existing seated pilot parked on the ground so they don't fly off or unload new passengers!
+                            if (targetVeh.onGround() && targetVeh.getFirstPassenger() instanceof Mob existingPilot
+                                    && existingPilot != mob && UnitCrewAdapter.isSameOwnerOrSquad(existingPilot, sender)) {
+                                if (HullClassifier.isHelicopterHull(targetVeh)) {
+                                    DriveHelicopterGoal.orderHoldParked(existingPilot);
+                                } else if (HullClassifier.isAirplaneHull(targetVeh)) {
+                                    DriveAirplaneGoal.orderHoldParked(existingPilot);
+                                }
+                            }
                         } else {
                             DriveHelicopterGoal.clearHeliOrders(mob);
                             DriveAirplaneGoal.clearPlaneOrders(mob);
@@ -495,12 +589,46 @@ public final class SbwAiHooks {
                     byte padKind = plane ? DepotSavedData.KIND_RUNWAY
                             : (ship ? DepotSavedData.KIND_PIER : DepotSavedData.KIND_DEPOT);
                     double searchR = (plane || ship) ? 512.0D : 256.0D;
-                    String padName = plane ? "Runway " : (ship ? "Pier " : "");
-                    BlockPos anchor = targetPos != null ? targetPos : veh.blockPosition();
-                    BlockPos pad = DepotSavedData.get(level).findNearestFreeForKind(
-                            level, anchor, searchR, sender.getUUID(), padKind,
-                            cand -> isDepotPadFree(level, cand, veh, reservedDepots),
-                            false);
+                    String padName = plane ? "Runway " : (ship ? "Pier " : "Depot ");
+
+                    // 1. If the player right-clicked directly on/near a specific pad (<=10m), park at THAT exact pad
+                    //    AND save it as this vehicle's Home Pad!
+                    BlockPos exactClickedPad = targetPos != null
+                            ? DepotSavedData.get(level).findNearestForKind(level, targetPos, 10.0D, sender.getUUID(), padKind)
+                            : null;
+                    BlockPos pad = null;
+                    BlockPos busyFallback = null;
+                    if (exactClickedPad != null) {
+                        BoardVehicleGoal.setHomeDepot(driver, veh, exactClickedPad);
+                        if (isDepotPadFree(level, exactClickedPad, veh, reservedDepots)) {
+                            pad = exactClickedPad;
+                        } else {
+                            busyFallback = exactClickedPad;
+                        }
+                    } else {
+                        // 2. Otherwise prefer the vehicle's assigned Home Pad first, then nearest free pad
+                        BlockPos anchor = targetPos != null ? targetPos : veh.blockPosition();
+                        pad = BoardVehicleGoal.resolvePreferredPad(level, driver, veh, anchor, searchR,
+                                sender.getUUID(), padKind, cand -> isDepotPadFree(level, cand, veh, reservedDepots));
+                        if (pad == null && ClassSystemConfig.sbwDepotParkQueueWhenBusy()) {
+                            busyFallback = BoardVehicleGoal.resolvePreferredBusyPad(level, driver, veh, anchor, searchR,
+                                    sender.getUUID(), padKind);
+                        }
+                    }
+
+                    // Clear conflicting MOVE/FOLLOW orders so the vehicle cleanly parks & stays docked
+                    if (pad != null || busyFallback != null) {
+                        if (driver instanceof PmcUnitEntity drvPmc) {
+                            var ord = drvPmc.getOrder();
+                            if (ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.MOVE_TO_POSITION
+                                    || ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FOLLOW_COMMANDER
+                                    || ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FORM_WEDGE
+                                    || ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FORM_COLUMN) {
+                                drvPmc.setOrder(net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.HOLD_POSITION);
+                            }
+                        }
+                    }
+
                     if (pad != null) {
                         reservedDepots.add(pad);
                         DriveHelicopterGoal.clearHeliOrders(driver);
@@ -509,19 +637,43 @@ public final class SbwAiHooks {
                         BoardVehicleGoal.setParkDepot(driver, pad);
                         lastLabel = padName + pad.getX() + ", " + pad.getZ();
                         affected++;
-                    } else if (ClassSystemConfig.sbwDepotParkQueueWhenBusy()) {
-                        BlockPos busy = DepotSavedData.get(level).findNearestForKind(
-                                level, anchor, searchR, sender.getUUID(), padKind);
-                        if (busy != null) {
-                            DriveHelicopterGoal.clearHeliOrders(driver);
-                            DriveAirplaneGoal.clearPlaneOrders(driver);
-                            BoardVehicleGoal.clearParkFieldSpot(driver);
-                            BoardVehicleGoal.setDepotQueuePos(driver, busy, false);
-                            lastLabel = padName + busy.getX() + ", " + busy.getZ() + " (queued)";
-                            affected++;
-                        } else {
-                            outOfRange++;
-                        }
+                    } else if (busyFallback != null) {
+                        DriveHelicopterGoal.clearHeliOrders(driver);
+                        DriveAirplaneGoal.clearPlaneOrders(driver);
+                        BoardVehicleGoal.clearParkFieldSpot(driver);
+                        BoardVehicleGoal.setDepotQueuePos(driver, busyFallback, false);
+                        lastLabel = padName + busyFallback.getX() + ", " + busyFallback.getZ() + " (queued)";
+                        affected++;
+                    } else {
+                        outOfRange++;
+                    }
+                }
+                case ASSIGN_HOME_PAD -> {
+                    if (targetPos == null) continue;
+                    VehicleEntity ucavVeh = !mob.isPassenger() ? UcavSupport.resolveClaimedUcav(mob) : null;
+                    VehicleEntity veh = mob.getVehicle() instanceof VehicleEntity mv ? mv : ucavVeh;
+                    if (veh == null
+                            || (!HullClassifier.isDrivableGroundHull(veh)
+                            && !HullClassifier.isHelicopterHull(veh)
+                            && !HullClassifier.isAirplaneHull(veh)
+                            && !HullClassifier.isShipHull(veh))) {
+                        continue;
+                    }
+                    Mob driver = ucavVeh != null ? mob : (veh.getFirstPassenger() instanceof Mob d ? d : null);
+                    if (driver == null) continue;
+                    if (!seenParkVehicles.add(veh.getId())) continue;
+                    if (!UnitCrewAdapter.isSameOwnerOrSquad(driver, sender)) continue;
+                    boolean plane = HullClassifier.isAirplaneHull(veh);
+                    boolean ship = HullClassifier.isShipHull(veh);
+                    byte padKind = plane ? DepotSavedData.KIND_RUNWAY
+                            : (ship ? DepotSavedData.KIND_PIER : DepotSavedData.KIND_DEPOT);
+                    String padName = plane ? "Runway " : (ship ? "Pier " : "Depot ");
+                    BlockPos clickedPad = DepotSavedData.get(level).findNearestForKind(
+                            level, targetPos, 12.0D, sender.getUUID(), padKind);
+                    if (clickedPad != null) {
+                        BoardVehicleGoal.setHomeDepot(driver, veh, clickedPad);
+                        lastLabel = padName + clickedPad.getX() + ", " + clickedPad.getZ();
+                        affected++;
                     } else {
                         outOfRange++;
                     }
@@ -697,20 +849,33 @@ public final class SbwAiHooks {
                     boolean ship = HullClassifier.isShipHull(veh);
                     byte padKind = plane ? DepotSavedData.KIND_RUNWAY
                             : (ship ? DepotSavedData.KIND_PIER : DepotSavedData.KIND_DEPOT);
-                    double padSnap = plane ? 6.0D : (ship ? 12.0D : 4.0D);
+                    double padSnap = plane ? 12.0D : (ship ? 14.0D : 10.0D);
                     String padName = plane ? "Runway " : (ship ? "Pier " : "Depot ");
-                    // Clicking on or adjacent to an own/team Depot, Runway, or Pier pad docks cleanly
-                    BlockPos nearPad = DepotSavedData.get(level).findNearestFreeForKind(
-                            level, targetPos, padSnap, sender.getUUID(), padKind,
-                            cand -> isDepotPadFree(level, cand, veh, reservedDepots),
-                            false);
-                    if (nearPad != null) {
-                        reservedDepots.add(nearPad);
+                    // Clicking on or near an own/team Depot, Runway, or Pier pad docks cleanly & binds Home Pad
+                    BlockPos exactPad = DepotSavedData.get(level).findNearestForKind(
+                            level, targetPos, padSnap, sender.getUUID(), padKind);
+                    if (exactPad != null) {
+                        BoardVehicleGoal.setHomeDepot(driver, veh, exactPad);
+                        if (driver instanceof PmcUnitEntity drvPmc) {
+                            var ord = drvPmc.getOrder();
+                            if (ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.MOVE_TO_POSITION
+                                    || ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FOLLOW_COMMANDER
+                                    || ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FORM_WEDGE
+                                    || ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FORM_COLUMN) {
+                                drvPmc.setOrder(net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.HOLD_POSITION);
+                            }
+                        }
                         DriveHelicopterGoal.clearHeliOrders(driver);
                         DriveAirplaneGoal.clearPlaneOrders(driver);
                         BoardVehicleGoal.clearParkFieldSpot(driver);
-                        BoardVehicleGoal.setParkDepot(driver, nearPad);
-                        lastLabel = padName + nearPad.getX() + ", " + nearPad.getZ();
+                        if (isDepotPadFree(level, exactPad, veh, reservedDepots)) {
+                            reservedDepots.add(exactPad);
+                            BoardVehicleGoal.setParkDepot(driver, exactPad);
+                            lastLabel = padName + exactPad.getX() + ", " + exactPad.getZ();
+                        } else {
+                            BoardVehicleGoal.setDepotQueuePos(driver, exactPad, false);
+                            lastLabel = padName + exactPad.getX() + ", " + exactPad.getZ() + " (queued)";
+                        }
                         affected++;
                         continue;
                     }
@@ -834,10 +999,8 @@ public final class SbwAiHooks {
                         double searchR = (plane || ship) ? 512.0D : 256.0D;
                         String padName = plane ? "Runway " : (ship ? "Pier " : "Depot ");
                         BlockPos anchor = veh.blockPosition();
-                        BlockPos pad = DepotSavedData.get(level).findNearestFreeForKind(
-                                level, anchor, searchR, sender.getUUID(), padKind,
-                                cand -> isDepotPadFree(level, cand, veh, reservedDepots),
-                                false);
+                        BlockPos pad = BoardVehicleGoal.resolvePreferredPad(level, driver, veh, anchor, searchR,
+                                sender.getUUID(), padKind, cand -> isDepotPadFree(level, cand, veh, reservedDepots));
                         if (pad != null) {
                             reservedDepots.add(pad);
                             DriveHelicopterGoal.clearHeliOrders(driver);
@@ -846,8 +1009,8 @@ public final class SbwAiHooks {
                             lastLabel = padName + pad.getX() + ", " + pad.getZ();
                             affected++;
                         } else if (ClassSystemConfig.sbwDepotParkQueueWhenBusy()) {
-                            BlockPos busy = DepotSavedData.get(level).findNearestForKind(
-                                    level, anchor, searchR, sender.getUUID(), padKind);
+                            BlockPos busy = BoardVehicleGoal.resolvePreferredBusyPad(level, driver, veh, anchor, searchR,
+                                    sender.getUUID(), padKind);
                             if (busy != null) {
                                 DriveHelicopterGoal.clearHeliOrders(driver);
                                 DriveAirplaneGoal.clearPlaneOrders(driver);
@@ -1068,6 +1231,11 @@ public final class SbwAiHooks {
     static void applyDesignatedAttack(PmcUnitEntity pmc,
                                       @Nullable net.minecraft.world.entity.LivingEntity livingTarget,
                                       int targetVehId) {
+        BoardVehicleGoal.clearParkDepot(pmc);
+        BoardVehicleGoal.clearParkFieldSpot(pmc);
+        if (pmc.level() instanceof ServerLevel sl) {
+            BoardVehicleGoal.markRtbCooldown(pmc, sl.getGameTime() + 20L * 45L);
+        }
         if (livingTarget != null) {
             pmc.setAttackTargetId(livingTarget.getId());
             pmc.setOrder(net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.ATTACK_THAT_TARGET);
@@ -1136,6 +1304,7 @@ public final class SbwAiHooks {
                         + "] (" + affected + " unit(s))";
                 case CANCEL_FIRE_MISSION -> "Fire mission cancelled (" + affected + " unit(s))";
                 case PARK_AT_DEPOT -> "Parking & resupplying at [" + label + "]";
+                case ASSIGN_HOME_PAD -> "Home parking pad bound -> [" + label + "] (" + affected + " vehicle(s))";
                 case OPERATE_DRONE -> affected + " unit(s) operating " + (label.isEmpty() ? "drone" : label);
                 case DRONE_STRIKE -> "Drone strike/recon locked on [" + (pos != null ? pos.getX() + ", " + pos.getZ() : "?")
                         + "] (" + affected + " drone(s))";
@@ -1154,7 +1323,9 @@ public final class SbwAiHooks {
         } else if (outOfRange > 0) {
             String err = (action == PacketSbwOrder.Action.PARK_AT_DEPOT || action == PacketSbwOrder.Action.PRESET_RTB)
                     ? "No free Vehicle Depot / Runway / Pier Pad found within range."
-                    : "Target out of range! Increase range in config or move closer.";
+                    : (action == PacketSbwOrder.Action.ASSIGN_HOME_PAD
+                            ? "No matching Depot / Runway / Pier Pad at clicked location."
+                            : "Target out of range! Increase range in config or move closer.");
             sender.displayClientMessage(
                     Component.literal(err).withStyle(ChatFormatting.RED), true);
         } else if (action == PacketSbwOrder.Action.BOARD_NEAREST_VEHICLE) {

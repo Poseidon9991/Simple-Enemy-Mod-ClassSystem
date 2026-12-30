@@ -495,8 +495,9 @@ public class DriveHelicopterGoal extends Goal {
             }
         }
 
-        // Transport helicopter auto-deployment when approaching enemy, Move dest, or Follow commander with cargo troops
-        if (!hasPlayerAboard && HullClassifier.isTransportHelicopter(heli)
+        // Transport helicopter auto-deployment ONLY when airborne approaching enemy, Move dest, or Follow commander
+        // (never auto-kick cargo troops back out while grounded or while teammates are still boarding!).
+        if (!heli.onGround() && !hasPlayerAboard && HullClassifier.isTransportHelicopter(heli)
                 && HeliTransportSupport.hasDeployableCargo(heli, this.unit)) {
             Vec3 dropAnchor = target != null ? target.position() : currentOrderDest(heli);
             if (dropAnchor != null) {
@@ -1383,7 +1384,7 @@ public class DriveHelicopterGoal extends Goal {
                     return;
                 }
                 UnitCrewAdapter.data(this.unit).putBoolean(NBT_HELI_PARKED, true);
-                HeliTransportSupport.dismountCargoOnGround(heli, this.unit, false);
+                // Keep crew & passengers aboard on depot pads so helicopter is ready to launch on command
             }
             return;
         }

@@ -192,4 +192,10 @@ public final class SbwBridgeImpl implements SbwBridge {
     public void registerClientTooltips() {
         SbwVehicleTooltipHandler.register();
     }
+
+    @Override
+    @Nullable
+    public Vec3 findBlockingVehicleInFireLine(Mob shooter, @Nullable Entity target, Vec3 start, Vec3 end) {
+        return SbwAiHooks.findBlockingVehicleInFireLine(shooter, target, start, end);
+    }
 }

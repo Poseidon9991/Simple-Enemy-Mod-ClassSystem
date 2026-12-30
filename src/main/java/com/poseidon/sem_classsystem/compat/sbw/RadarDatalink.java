@@ -472,7 +472,11 @@ public final class RadarDatalink {
             }
 
             // Ground radar vehicles publish their air tracks to RadarDatalink for allied AA & aircraft!
+            // Never allow non-radar optical gun trucks (e.g. ZU-23) to act as radar emitters.
             if (srcVehicle != null && HullClassifier.isGroundHull(srcVehicle)) {
+                if (!HullClassifier.hasOwnAirRadar(srcVehicle)) {
+                    return mResCopy.invoke(scanResult, dimLoc, List.of(), List.of(), List.of());
+                }
                 double radius = mCfgRadius != null ? ((Number) mCfgRadius.invoke(config)).doubleValue() : 256.0D;
                 UUID ownerUuid = owner != null ? owner.getUUID() : null;
                 if (ownerUuid == null && srcVehicle.getFirstPassenger() instanceof Mob m) {

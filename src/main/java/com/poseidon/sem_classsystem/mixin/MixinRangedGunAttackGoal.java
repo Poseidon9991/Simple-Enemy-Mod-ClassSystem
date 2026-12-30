@@ -1025,37 +1025,67 @@ public abstract class MixinRangedGunAttackGoal {
                 this.mob, this.target, this.target.position(), danger, dangerSqr);
     }
 
-    // True if a friendly/protected unit intersects the firing ray
-    // between this shooter and its target. Also nudges the shooter sideways
-    // so it clears the friendly's back on the next ticks.
+    // True if a friendly/protected unit OR a friendly/empty vehicle intersects the firing ray
+    // between this shooter and its target. Actively flanks laterally around the obstruction
+    // so units never shoot into friendly vehicles or teammates' backs to hit a mob behind them.
     @Unique
     private boolean semcs$allyInFireLine() {
-        Vec3 start = this.mob.getEyePosition();
-        Vec3 end = this.target.getEyePosition();
+        Vec3 startEye = this.mob.getEyePosition();
+        Vec3 endEye = this.target.getEyePosition();
+        Vec3 startChest = this.mob.position().add(0.0D, this.mob.getBbHeight() * 0.58D, 0.0D);
+        Vec3 endChest = this.target.position().add(0.0D, this.target.getBbHeight() * 0.55D, 0.0D);
 
+        Vec3 obstaclePos = null;
+
+        // 1. Check friendly/protected living teammates along both eye & chest firing rays (wider safety corridor)
         var allies = this.mob.level().getEntitiesOfClass(
                 LivingEntity.class,
-                this.mob.getBoundingBox().expandTowards(end.subtract(start)).inflate(0.6D),
+                this.mob.getBoundingBox().expandTowards(endEye.subtract(startEye)).inflate(1.2D),
                 other -> other != this.mob && other != this.target && other.isAlive()
                         && WeaponClassSupport.isProtectedOrSameTeam(this.mob, other));
 
         for (LivingEntity ally : allies) {
-            if (ally.getBoundingBox().inflate(0.45D).clip(start, end).isPresent()) {
-                double dx = end.x - start.x;
-                double dz = end.z - start.z;
-                double len = Math.sqrt(dx * dx + dz * dz);
-                if (len > 0.01D) {
-                    double px = -dz / len;
-                    double pz = dx / len;
-                    double side = ((this.mob.getX() - ally.getX()) * px + (this.mob.getZ() - ally.getZ()) * pz) >= 0.0D ? 1.0D : -1.0D;
-                    this.mob.getMoveControl().setWantedPosition(
-                            this.mob.getX() + px * 1.8D * side,
-                            this.mob.getY(),
-                            this.mob.getZ() + pz * 1.8D * side,
-                            1.1D);
-                }
-                return true;
+            double distToAllySq = this.mob.distanceToSqr(ally);
+            double pad = distToAllySq < 16.0D ? 0.72D : 0.58D;
+            AABB box = ally.getBoundingBox().inflate(pad);
+            if (box.clip(startEye, endEye).isPresent() || box.clip(startChest, endChest).isPresent()) {
+                obstaclePos = ally.position();
+                break;
             }
+        }
+
+        // 2. Check non-enemy SBW/DR/FCP/UR vehicles (AABB + OBB parts) blocking the line of fire
+        if (obstaclePos == null && com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()) {
+            obstaclePos = com.poseidon.sem_classsystem.compat.sbw.SbwCompat.findBlockingVehicleInFireLine(
+                    this.mob, this.target, startEye, endEye);
+            if (obstaclePos == null) {
+                obstaclePos = com.poseidon.sem_classsystem.compat.sbw.SbwCompat.findBlockingVehicleInFireLine(
+                        this.mob, this.target, startChest, endChest);
+            }
+        }
+
+        if (obstaclePos != null) {
+            double dx = endEye.x - startEye.x;
+            double dz = endEye.z - startEye.z;
+            double len = Math.sqrt(dx * dx + dz * dz);
+            if (len > 0.01D) {
+                double px = -dz / len;
+                double pz = dx / len;
+                double side = ((this.mob.getX() - obstaclePos.x) * px
+                        + (this.mob.getZ() - obstaclePos.z) * pz) >= 0.0D ? 1.0D : -1.0D;
+                double stepDist = 3.8D;
+                double nx = this.mob.getX() + px * stepDist * side;
+                double nz = this.mob.getZ() + pz * stepDist * side;
+                if (this.mob.getNavigation().isDone() || this.mob.tickCount % 10 == 0) {
+                    this.mob.getNavigation().moveTo(nx, this.mob.getY(), nz, 1.15D);
+                }
+                this.mob.getMoveControl().setWantedPosition(
+                        this.mob.getX() + px * 2.0D * side,
+                        this.mob.getY(),
+                        this.mob.getZ() + pz * 2.0D * side,
+                        1.12D);
+            }
+            return true;
         }
         return false;
     }
@@ -1183,12 +1213,18 @@ public abstract class MixinRangedGunAttackGoal {
             cir.setReturnValue(false);
             return;
         }
+        // Hold gun goal while actively walking to board an assigned vehicle (fixes units aiming outside transport helis!)
+        if (!this.mob.isPassenger() && this.mob.getPersistentData().hasUUID("semcs_veh_uuid")) {
+            cir.setReturnValue(false);
+            return;
+        }
         semcs$applyTuning();
     }
 
     @Inject(method = "canContinueToUse", at = @At("HEAD"), cancellable = true)
     private void semcs$stopWhenCrewOccupied(CallbackInfoReturnable<Boolean> cir) {
-        if (UnitCrewPresentation.shouldHideHeldWeapon(this.mob)) {
+        if (UnitCrewPresentation.shouldHideHeldWeapon(this.mob)
+                || (!this.mob.isPassenger() && this.mob.getPersistentData().hasUUID("semcs_veh_uuid"))) {
             cir.setReturnValue(false);
         }
     }

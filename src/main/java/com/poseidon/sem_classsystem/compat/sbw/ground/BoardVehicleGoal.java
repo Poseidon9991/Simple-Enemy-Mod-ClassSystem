@@ -33,16 +33,18 @@ public class BoardVehicleGoal extends Goal {
     private static final String NBT_VEH_SEAT = "semcs_veh_seat";
     private static final String NBT_LAST_VEH_UUID = "semcs_last_veh_uuid";
     private static final String NBT_PARK_DEPOT = "semcs_park_depot";
+    private static final String NBT_HOME_DEPOT = "semcs_home_depot";
     private static final String NBT_DEPOT_QUEUE = "semcs_depot_queue";
     private static final String NBT_PARK_FIELD = "semcs_park_field";
     private static final String NBT_DEPOT_RTB = "semcs_depot_rtb";
     private static final String NBT_RTB_COOLDOWN = "semcs_rtb_cd";
-    private static final double MOUNT_RANGE_SQ = 5.0D * 5.0D;
+    private static final double MOUNT_RANGE_SQ = 5.5D * 5.5D;
 
     private final Mob unit;
     private VehicleEntity targetVehicle;
     private Vec3 pendingPos;
     private int unresolvedTicks = 0;
+    private int approachStuckTicks = 0;
     private int animBusyWaitTicks = 0;
     private int animApproachTicks = 0;
     private boolean animRefusedForCurrent = false;
@@ -73,6 +75,30 @@ public class BoardVehicleGoal extends Goal {
     public static boolean isAssignedToVehicle(Mob mob, UUID vehicleUuid) {
         CompoundTag tag = UnitCrewAdapter.data(mob);
         return tag.hasUUID(NBT_VEH_UUID) && vehicleUuid.equals(tag.getUUID(NBT_VEH_UUID));
+    }
+
+    public static void setHomeDepot(Mob mob, @Nullable VehicleEntity vehicle, BlockPos pos) {
+        long packed = pos.asLong();
+        UnitCrewAdapter.data(mob).putLong(NBT_HOME_DEPOT, packed);
+        if (vehicle != null) {
+            vehicle.getPersistentData().putLong(NBT_HOME_DEPOT, packed);
+        }
+    }
+
+    @Nullable
+    public static BlockPos getHomeDepot(Mob mob, @Nullable VehicleEntity vehicle) {
+        if (vehicle != null && vehicle.getPersistentData().contains(NBT_HOME_DEPOT)) {
+            return BlockPos.of(vehicle.getPersistentData().getLong(NBT_HOME_DEPOT));
+        }
+        CompoundTag tag = UnitCrewAdapter.data(mob);
+        return tag.contains(NBT_HOME_DEPOT) ? BlockPos.of(tag.getLong(NBT_HOME_DEPOT)) : null;
+    }
+
+    public static void clearHomeDepot(Mob mob, @Nullable VehicleEntity vehicle) {
+        UnitCrewAdapter.data(mob).remove(NBT_HOME_DEPOT);
+        if (vehicle != null) {
+            vehicle.getPersistentData().remove(NBT_HOME_DEPOT);
+        }
     }
 
     public static void setParkDepot(Mob mob, BlockPos pos) {
@@ -124,6 +150,35 @@ public class BoardVehicleGoal extends Goal {
     }
 
     @Nullable
+    public static BlockPos resolvePreferredPad(ServerLevel sl, Mob driver, VehicleEntity vehicle,
+                                               BlockPos origin, double maxRadius, @Nullable UUID owner,
+                                               byte kind, java.util.function.Predicate<BlockPos> isFree) {
+        DepotSavedData data = DepotSavedData.get(sl);
+        BlockPos home = getHomeDepot(driver, vehicle);
+        if (home != null && data.kindOf(sl, home) == kind
+                && DepotSavedData.canAccess(sl, owner, data.ownerOf(sl, home))
+                && home.distSqr(origin) <= maxRadius * maxRadius
+                && isFree.test(home)) {
+            return home;
+        }
+        return data.findNearestFreeForKind(sl, origin, maxRadius, owner, kind, isFree, false);
+    }
+
+    @Nullable
+    public static BlockPos resolvePreferredBusyPad(ServerLevel sl, Mob driver, VehicleEntity vehicle,
+                                                   BlockPos origin, double maxRadius, @Nullable UUID owner,
+                                                   byte kind) {
+        DepotSavedData data = DepotSavedData.get(sl);
+        BlockPos home = getHomeDepot(driver, vehicle);
+        if (home != null && data.kindOf(sl, home) == kind
+                && DepotSavedData.canAccess(sl, owner, data.ownerOf(sl, home))
+                && home.distSqr(origin) <= maxRadius * maxRadius) {
+            return home;
+        }
+        return data.findNearestForKind(sl, origin, maxRadius, owner, kind);
+    }
+
+    @Nullable
     public static BlockPos tryQueueAutoRunwayRtb(ServerLevel sl, Mob pilot, VehicleEntity plane,
                                                  float hpThresh, float powerThresh) {
         if (getParkDepot(pilot) != null || getDepotQueuePos(pilot) != null) return null;
@@ -132,17 +187,15 @@ public class BoardVehicleGoal extends Goal {
         if (!canAutoRtb(pilot, now)) return null;
         if (!VehicleWeapons.needsDepotResupply(plane, hpThresh, powerThresh)) return null;
         UUID owner = UnitCrewAdapter.getOwnerUuid(pilot);
-        BlockPos nearest = DepotSavedData.get(sl).findNearestFreeForKind(
-                sl, plane.blockPosition(), 512.0D, owner, DepotSavedData.KIND_RUNWAY,
-                pad -> isPadFreeFor(sl, pad, plane),
-                false);
+        BlockPos nearest = resolvePreferredPad(sl, pilot, plane, plane.blockPosition(), 512.0D, owner,
+                DepotSavedData.KIND_RUNWAY, pad -> isPadFreeFor(sl, pad, plane));
         if (nearest != null) {
             setDepotRtb(pilot, nearest);
             return nearest;
         }
         if (ClassSystemConfig.sbwDepotParkQueueWhenBusy()) {
-            BlockPos busy = DepotSavedData.get(sl).findNearestForKind(
-                    sl, plane.blockPosition(), 512.0D, owner, DepotSavedData.KIND_RUNWAY);
+            BlockPos busy = resolvePreferredBusyPad(sl, pilot, plane, plane.blockPosition(), 512.0D, owner,
+                    DepotSavedData.KIND_RUNWAY);
             if (busy != null) {
                 setDepotQueuePos(pilot, busy, true);
                 return busy;
@@ -161,17 +214,15 @@ public class BoardVehicleGoal extends Goal {
         if (!canAutoRtb(captain, now)) return null;
         if (!VehicleWeapons.needsDepotResupply(ship, hpThresh, powerThresh)) return null;
         UUID owner = UnitCrewAdapter.getOwnerUuid(captain);
-        BlockPos nearest = DepotSavedData.get(sl).findNearestFreeForKind(
-                sl, ship.blockPosition(), 512.0D, owner, DepotSavedData.KIND_PIER,
-                pad -> isPadFreeFor(sl, pad, ship),
-                false);
+        BlockPos nearest = resolvePreferredPad(sl, captain, ship, ship.blockPosition(), 512.0D, owner,
+                DepotSavedData.KIND_PIER, pad -> isPadFreeFor(sl, pad, ship));
         if (nearest != null) {
             setDepotRtb(captain, nearest);
             return nearest;
         }
         if (ClassSystemConfig.sbwDepotParkQueueWhenBusy()) {
-            BlockPos busy = DepotSavedData.get(sl).findNearestForKind(
-                    sl, ship.blockPosition(), 512.0D, owner, DepotSavedData.KIND_PIER);
+            BlockPos busy = resolvePreferredBusyPad(sl, captain, ship, ship.blockPosition(), 512.0D, owner,
+                    DepotSavedData.KIND_PIER);
             if (busy != null) {
                 setDepotQueuePos(captain, busy, true);
                 return busy;
@@ -202,16 +253,15 @@ public class BoardVehicleGoal extends Goal {
         if (!canAutoRtb(driver, now)) return null;
         if (!VehicleWeapons.needsDepotResupply(vehicle, hpThresh, powerThresh)) return null;
         UUID owner = UnitCrewAdapter.getOwnerUuid(driver);
-        BlockPos nearest = DepotSavedData.get(sl).findNearestFreeFor(
-                sl, vehicle.blockPosition(), 160.0D, owner,
-                pad -> isPadFreeFor(sl, pad, vehicle),
-                false);
+        BlockPos nearest = resolvePreferredPad(sl, driver, vehicle, vehicle.blockPosition(), 256.0D, owner,
+                DepotSavedData.KIND_DEPOT, pad -> isPadFreeFor(sl, pad, vehicle));
         if (nearest != null) {
             setDepotRtb(driver, nearest);
             return nearest;
         }
         if (ClassSystemConfig.sbwDepotParkQueueWhenBusy()) {
-            BlockPos busyPad = DepotSavedData.get(sl).findNearestFor(sl, vehicle.blockPosition(), 160.0D, owner);
+            BlockPos busyPad = resolvePreferredBusyPad(sl, driver, vehicle, vehicle.blockPosition(), 256.0D, owner,
+                    DepotSavedData.KIND_DEPOT);
             if (busyPad != null) {
                 setDepotQueuePos(driver, busyPad, true);
                 return busyPad;
@@ -357,6 +407,7 @@ public class BoardVehicleGoal extends Goal {
         this.targetVehicle = null;
         this.pendingPos = null;
         this.unresolvedTicks = 0;
+        this.approachStuckTicks = 0;
         this.animBusyWaitTicks = 0;
         this.animApproachTicks = 0;
         this.animRefusedForCurrent = false;
@@ -372,6 +423,7 @@ public class BoardVehicleGoal extends Goal {
                         && !VehicleWeapons.isCriticalHull(resolved)) {
                     this.targetVehicle = resolved;
                     this.unresolvedTicks = 0;
+                    this.approachStuckTicks = 0;
                     return;
                 }
             }
@@ -382,11 +434,35 @@ public class BoardVehicleGoal extends Goal {
             return;
         }
 
-        if (distanceToBoxSqr(this.unit.position(), this.targetVehicle.getBoundingBox()) > MOUNT_RANGE_SQ) {
-            if (this.unit.tickCount % 10 == 0 || this.unit.getNavigation().isDone()) {
-                this.unit.getNavigation().moveTo(this.targetVehicle, 1.15D);
+        // Large helicopters/planes/ships have wide OBB colliders (rotors, skids, fuselage) that stop
+        // vanilla MoveTo outside the small central EntityType AABB. Measure distance against ALL OBBs
+        // plus an air-hull reach margin, and smoothly board if stuck right outside the hull.
+        double hullDistSq = distanceToVehicleHullSqr(this.unit.position(), this.targetVehicle);
+        double mountReach = HullClassifier.isAirHull(this.targetVehicle) || HullClassifier.isShipHull(this.targetVehicle)
+                ? Math.max(6.2D, this.targetVehicle.getBbWidth() * 0.75D + 2.4D)
+                : Math.max(5.5D, this.targetVehicle.getBbWidth() * 0.55D + 2.0D);
+        double mountReachSq = mountReach * mountReach;
+        if (hullDistSq > mountReachSq) {
+            if (hullDistSq <= (mountReach + 6.5D) * (mountReach + 6.5D)
+                    && (this.unit.getNavigation().isDone() || this.unit.getNavigation().isStuck()
+                    || this.unit.getDeltaMovement().horizontalDistanceSqr() < 0.002D)) {
+                this.approachStuckTicks++;
+            } else {
+                this.approachStuckTicks = 0;
             }
-            return;
+            if (this.approachStuckTicks < 35) {
+                if (this.unit.tickCount % 8 == 0 || this.unit.getNavigation().isDone()) {
+                    // Aim pathfinder toward nearest exterior point of hull rather than blocked center
+                    Vec3 aim = exteriorApproachPoint(this.unit.position(), this.targetVehicle);
+                    if (!this.unit.getNavigation().moveTo(aim.x, aim.y, aim.z, 1.22D)) {
+                        this.unit.getNavigation().moveTo(this.targetVehicle, 1.22D);
+                    }
+                }
+                return;
+            }
+            this.approachStuckTicks = 0;
+        } else {
+            this.approachStuckTicks = 0;
         }
 
         if (this.targetVehicle.getPassengers().size() >= this.targetVehicle.getMaxPassengers()) {
@@ -485,6 +561,40 @@ public class BoardVehicleGoal extends Goal {
             return true;
         }
         return false;
+    }
+
+    private static double distanceToVehicleHullSqr(Vec3 p, VehicleEntity vehicle) {
+        double best = distanceToBoxSqr(p, vehicle.getBoundingBox());
+        try {
+            var obbs = vehicle.getOBBs();
+            if (obbs != null && !obbs.isEmpty()) {
+                org.joml.Vector3d p3 = new org.joml.Vector3d(p.x, p.y, p.z);
+                for (var obb : obbs) {
+                    if (obb == null) continue;
+                    org.joml.Vector3d closest = com.atsuishio.superbwarfare.tools.OBB.getClosestPointOBB(p3, obb);
+                    if (closest == null) continue;
+                    double dx = p.x - closest.x;
+                    double dy = p.y - closest.y;
+                    double dz = p.z - closest.z;
+                    double d = dx * dx + dy * dy + dz * dz;
+                    if (d < best) best = d;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return best;
+    }
+
+    private static Vec3 exteriorApproachPoint(Vec3 unitPos, VehicleEntity vehicle) {
+        Vec3 center = vehicle.position();
+        double dx = unitPos.x - center.x;
+        double dz = unitPos.z - center.z;
+        double len = Math.hypot(dx, dz);
+        double standoff = Math.max(1.8D, vehicle.getBbWidth() * 0.45D);
+        if (len <= standoff + 0.5D) {
+            return center;
+        }
+        return new Vec3(center.x + (dx / len) * standoff, center.y, center.z + (dz / len) * standoff);
     }
 
     private static double distanceToBoxSqr(Vec3 p, AABB box) {

@@ -8,7 +8,9 @@ import com.atsuishio.superbwarfare.data.vehicle.subdata.SeatInfo;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.Vec2;
+import net.minecraftforge.registries.ForgeRegistries;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -18,9 +20,14 @@ import java.util.Map;
 import java.util.Set;
 
 // Patches Superb Warfare's CustomData.VEHICLE_DATA in memory right before SBW syncs datapacks to clients:
-// 1. fcp:ural_grad: 30s reload (600t), 35 RPM, Type 63 Medium Rocket ammo (HE/AP/CM) with both
+// 1. fcp:ural_grad: 30s reload (600t), 60 RPM, Type 63 Medium Rocket ammo (HE/AP/CM) with both
 //    standard-range (v=18, g=0.122097) and short-range high-arc (v=8.4, g=0.122097) ammo overrides.
-// 2. Cannon artillery (PLZ-05, FH-77BW, M109, Msta, 2S31): appends reduced-charge short-range
+// 2. dragonrise_reforge:m270: upgrades weak small_rocket (42 exp dmg) to devastating 227mm GMLRS barrage
+//    (ultimaratio:thundart_rocket when installed, else superbwarfare:medium_rocket), 90 RPM 12-rocket ripple,
+//    heavy HE/AP/Cluster ammo with both standard-range and short-range high-arc charges.
+// 3. DragonRise AA missiles (SPAA & aircraft still using old superbwarfare:ru_9m336_missile): upgrades to
+//    sleek modern ultimaratio:mica (or superbwarfare:ru_9m100_missile) with higher lethality & blast radius.
+// 4. Cannon artillery (PLZ-05, FH-77BW, M109, Msta, 2S31, Bkan 1C): appends reduced-charge short-range
 //    ammo overrides (v=7.5, g=0.06) directly inside existing "Main" AmmoType array + elevates max pitch
 //    to 84 deg so high-arc firing works continuously from ~195m to ~937m without adding extra weapon slots.
 public final class SbwVehicleDataPatcher {
@@ -87,10 +94,14 @@ public final class SbwVehicleDataPatcher {
                 if ("fcp:ural_grad".equals(lower)) {
                     changed = patchUralGrad(data, weapons);
                 } else if ("dragonrise_reforge:m270".equals(lower)) {
-                    raisePitchLimit(data, GRAD_HIGH_ARC_PITCH);
-                    changed = true;
+                    changed = patchDragonRiseM270(data, weapons);
                 } else if (CANNON_ARTY_IDS.contains(lower)) {
                     changed = patchCannonArtillery(data, weapons);
+                }
+                if (lower.startsWith("dragonrise_reforge:")) {
+                    if (patchDragonRiseAaMissiles(lower, weapons)) {
+                        changed = true;
+                    }
                 }
 
                 if (changed) {
@@ -103,7 +114,7 @@ public final class SbwVehicleDataPatcher {
             if (patched > 0) {
                 VehicleData.dataCache.invalidateAll();
                 GunData.DATA_CACHE.invalidateAll();
-                LOGGER.info("Patched {} SBW/FCP artillery vehicle data definitions (Grad + short-range charges)", patched);
+                LOGGER.info("Patched {} SBW/FCP/DragonRise vehicle data definitions (Grad, M270, AA missiles, short-range charges)", patched);
             }
         } catch (Throwable t) {
             LOGGER.warn("Failed patching SBW vehicle data: {}", t.toString());
@@ -144,6 +155,119 @@ public final class SbwVehicleDataPatcher {
 
         raisePitchLimit(data, GRAD_HIGH_ARC_PITCH);
         return true;
+    }
+
+    private static boolean hasRegisteredEntity(String entityId) {
+        ResourceLocation rl = ResourceLocation.tryParse(entityId);
+        return rl != null && ForgeRegistries.ENTITY_TYPES.containsKey(rl);
+    }
+
+    // Pure helper choosing the best available modern projectile entity ID (unit-testable).
+    public static String chooseUpgradedMlrsProjectile(boolean hasUrThundart) {
+        return hasUrThundart ? "ultimaratio:thundart_rocket" : "superbwarfare:medium_rocket";
+    }
+
+    public static String chooseUpgradedAaMissileProjectile(boolean hasUrMica) {
+        return hasUrMica ? "ultimaratio:mica" : "superbwarfare:ru_9m100_missile";
+    }
+
+    // Upgrades DragonRise M270 from weak small_rocket (42 exp dmg, radius 6) to a true
+    // overwhelming 227mm GMLRS 12-pod barrage with heavy HE / AP / Cluster (14-bomblet) warheads
+    // and both standard-range (~900m) and short-range high-arc (~200-580m) charges.
+    private static boolean patchDragonRiseM270(DefaultVehicleData data, Map<String, JsonObject> weapons) {
+        JsonObject rocket = weapons.get("Rocket");
+        if (rocket == null) rocket = weapons.get("Main");
+        if (rocket == null || rocket.has("_semcsM270Patched")) {
+            raisePitchLimit(data, GRAD_HIGH_ARC_PITCH);
+            return false;
+        }
+
+        String projId = chooseUpgradedMlrsProjectile(hasRegisteredEntity("ultimaratio:thundart_rocket"));
+        rocket.addProperty("Projectile", projId);
+        rocket.addProperty("Magazine", 12);
+        rocket.addProperty("EmptyReloadTime", 480);
+        rocket.addProperty("RPM", 90);
+        rocket.addProperty("Velocity", GRAD_STD_VEL);
+        rocket.addProperty("Gravity", GRAD_GRAV);
+        rocket.addProperty("Spread", 0.45D);
+        rocket.addProperty("ProjectileLife", 1200);
+        rocket.addProperty("Damage", 380.0D);
+        rocket.addProperty("ExplosionDamage", 320.0D);
+        rocket.addProperty("ExplosionRadius", 16.0D);
+        rocket.addProperty("Name", "weapon.sem_classsystem.m270_he");
+        rocket.addProperty("Icon", hasRegisteredEntity("ultimaratio:thundart_rocket")
+                ? "ultimaratio:textures/overlay/vehicle/weapon/icons/thundart_rocket.png"
+                : "superbwarfare:textures/overlay/vehicle/weapon/icons/medium_rocket.png");
+        rocket.addProperty("SoundRadius", 48);
+
+        JsonArray shake = new JsonArray();
+        shake.add(7);
+        shake.add(7);
+        shake.add(22);
+        rocket.add("ShootShake", shake);
+
+        JsonObject soundInfo = rocket.has("SoundInfo") && rocket.get("SoundInfo").isJsonObject()
+                ? rocket.getAsJsonObject("SoundInfo") : new JsonObject();
+        soundInfo.addProperty("Fire1P", "superbwarfare:medium_rocket_fire");
+        soundInfo.addProperty("Fire3P", "superbwarfare:medium_rocket_fire");
+        rocket.add("SoundInfo", soundInfo);
+
+        JsonArray ammoArr = new JsonArray();
+        // Standard-range 227mm GMLRS barrage
+        ammoArr.add(makeGradAmmo("superbwarfare:medium_rocket_he", "HE", "weapon.sem_classsystem.m270_he",
+                GRAD_STD_VEL, 380.0D, 320.0D, 16.0D, 0, 0, false));
+        ammoArr.add(makeGradAmmo("superbwarfare:medium_rocket_ap", "AP", "weapon.sem_classsystem.m270_ap",
+                GRAD_STD_VEL, 620.0D, 180.0D, 8.0D, 0, 120, false));
+        ammoArr.add(makeGradAmmo("superbwarfare:medium_rocket_cm", "CM", "weapon.sem_classsystem.m270_cm",
+                GRAD_STD_VEL, 340.0D, 300.0D, 10.0D, 14, 0, false));
+
+        // Short-range high-arc 227mm GMLRS barrage (~200m..580m)
+        ammoArr.add(makeGradAmmo("superbwarfare:medium_rocket_he", "HE", "weapon.sem_classsystem.m270_he_short",
+                GRAD_SHORT_VEL, 380.0D, 320.0D, 16.0D, 0, 0, true));
+        ammoArr.add(makeGradAmmo("superbwarfare:medium_rocket_ap", "AP", "weapon.sem_classsystem.m270_ap_short",
+                GRAD_SHORT_VEL, 620.0D, 180.0D, 8.0D, 0, 120, true));
+        ammoArr.add(makeGradAmmo("superbwarfare:medium_rocket_cm", "CM", "weapon.sem_classsystem.m270_cm_short",
+                GRAD_SHORT_VEL, 340.0D, 300.0D, 10.0D, 14, 0, true));
+
+        rocket.add("AmmoType", ammoArr);
+        rocket.addProperty("_semcsM270Patched", true);
+
+        raisePitchLimit(data, GRAD_HIGH_ARC_PITCH);
+        return true;
+    }
+
+    // Upgrades DragonRise SPAA & aircraft weapons still firing the old weak superbwarfare:ru_9m336_missile
+    // to sleek modern ultimaratio:mica (or superbwarfare:ru_9m100_missile) with stronger blast & warhead power.
+    private static boolean patchDragonRiseAaMissiles(String vehicleIdLower, Map<String, JsonObject> weapons) {
+        boolean anyChanged = false;
+        String modernMissile = chooseUpgradedAaMissileProjectile(hasRegisteredEntity("ultimaratio:mica"));
+        boolean isGroundAa = vehicleIdLower.contains("flarak") || vehicleIdLower.contains("tunguska")
+                || vehicleIdLower.contains("625e") || vehicleIdLower.contains("zsu234")
+                || vehicleIdLower.contains("2s38");
+
+        for (JsonObject wep : weapons.values()) {
+            if (wep == null || wep.has("_semcsDrAaPatched")) continue;
+            if (!wep.has("Projectile") || !wep.get("Projectile").isJsonPrimitive()) continue;
+            String proj = wep.get("Projectile").getAsString().toLowerCase(Locale.ROOT);
+            if (!"superbwarfare:ru_9m336_missile".equals(proj)) continue;
+
+            wep.addProperty("Projectile", modernMissile);
+            double curDmg = wep.has("Damage") && wep.get("Damage").isJsonPrimitive()
+                    ? wep.get("Damage").getAsDouble() : 0.0D;
+            double curExpDmg = wep.has("ExplosionDamage") && wep.get("ExplosionDamage").isJsonPrimitive()
+                    ? wep.get("ExplosionDamage").getAsDouble() : 0.0D;
+            double curExpRad = wep.has("ExplosionRadius") && wep.get("ExplosionRadius").isJsonPrimitive()
+                    ? wep.get("ExplosionRadius").getAsDouble() : 0.0D;
+            double minDmg = isGroundAa ? 380.0D : 480.0D;
+            double minExpDmg = isGroundAa ? 240.0D : 220.0D;
+            double minExpRad = isGroundAa ? 8.0D : 9.0D;
+            if (curDmg < minDmg) wep.addProperty("Damage", minDmg);
+            if (curExpDmg < minExpDmg) wep.addProperty("ExplosionDamage", minExpDmg);
+            if (curExpRad < minExpRad) wep.addProperty("ExplosionRadius", minExpRad);
+            wep.addProperty("_semcsDrAaPatched", true);
+            anyChanged = true;
+        }
+        return anyChanged;
     }
 
     private static JsonObject makeGradAmmo(String ammoItem, String shellType, String nameKey,

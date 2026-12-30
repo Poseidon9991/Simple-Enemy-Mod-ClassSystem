@@ -121,6 +121,23 @@ public final class UnitMarkerStore {
         return depotPadMarkers;
     }
 
+    @Nullable
+    public static DepotPadMarker depotPadNear(double worldX, double worldZ, double maxRadius) {
+        if (depotPadMarkers.isEmpty()) return null;
+        double bestSq = maxRadius * maxRadius;
+        DepotPadMarker best = null;
+        for (DepotPadMarker pad : depotPadMarkers) {
+            double dx = (pad.pos().getX() + 0.5D) - worldX;
+            double dz = (pad.pos().getZ() + 0.5D) - worldZ;
+            double dSq = dx * dx + dz * dz;
+            if (dSq <= bestSq) {
+                bestSq = dSq;
+                best = pad;
+            }
+        }
+        return best;
+    }
+
     public static void acceptVehiclePools(boolean canEdit,
                                           Map<String, List<String>> pools,
                                           Map<String, List<String>> roles,

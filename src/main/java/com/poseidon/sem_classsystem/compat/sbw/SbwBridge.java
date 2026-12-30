@@ -96,4 +96,7 @@ public interface SbwBridge {
     void appendVehicleWailaData(Entity entity, net.minecraft.nbt.CompoundTag tag);
 
     void registerClientTooltips();
+
+    @Nullable
+    Vec3 findBlockingVehicleInFireLine(Mob shooter, @Nullable Entity target, Vec3 start, Vec3 end);
 }

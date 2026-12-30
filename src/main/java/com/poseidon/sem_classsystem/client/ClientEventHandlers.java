@@ -18,12 +18,15 @@ import net.minecraft.client.model.HumanoidModel;
 import net.minecraft.client.model.geom.ModelLayers;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 import net.minecraft.client.resources.model.ModelResourceLocation;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.Item;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.EntityRenderersEvent;
 import net.minecraftforge.client.event.ModelEvent;
 import net.minecraftforge.client.event.RegisterColorHandlersEvent;
 import net.minecraftforge.client.event.RegisterParticleProvidersEvent;
+import net.minecraftforge.client.event.sound.PlaySoundEvent;
+import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.ModList;
 import net.minecraftforge.fml.common.Mod;
@@ -42,6 +45,29 @@ import net.nekoyuni.SimpleEnemyMod.registry.ModEntities;
 public final class ClientEventHandlers {
 
     private ClientEventHandlers() {
+    }
+
+    public static boolean isMutedRadarDetectSound(@javax.annotation.Nullable ResourceLocation loc) {
+        if (loc == null) return false;
+        String ns = loc.getNamespace();
+        String p = loc.getPath();
+        if ("ultimaratio".equals(ns)) {
+            return "radar_contact".equals(p) || "rwr_appear_on_radar".equals(p);
+        }
+        if ("superbwarfare".equals(ns)) {
+            return "radar_search_start".equals(p)
+                    || "radar_search_idle".equals(p)
+                    || "radar_search_end".equals(p);
+        }
+        return false;
+    }
+
+    private static void onPlaySound(PlaySoundEvent event) {
+        if (!com.poseidon.sem_classsystem.config.ClassSystemConfig.sbwMuteRadarDetectSound()) return;
+        var sound = event.getSound();
+        if (sound != null && isMutedRadarDetectSound(sound.getLocation())) {
+            event.setSound(null);
+        }
     }
 
     @SubscribeEvent
@@ -63,6 +89,7 @@ public final class ClientEventHandlers {
             if (com.poseidon.sem_classsystem.compat.sbw.SbwCompat.isLoaded()) {
                 com.poseidon.sem_classsystem.compat.sbw.SbwCompat.registerClientTooltips();
             }
+            MinecraftForge.EVENT_BUS.addListener(ClientEventHandlers::onPlaySound);
         });
         // Xaero's World Map is a soft dep: the isLoaded gate keeps
         // SemcsXaeroCompat (and its xaero.* imports) from ever class-loading

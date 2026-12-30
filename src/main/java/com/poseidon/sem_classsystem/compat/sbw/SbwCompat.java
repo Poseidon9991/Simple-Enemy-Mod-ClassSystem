@@ -251,4 +251,10 @@ public final class SbwCompat {
         SbwBridge b = bridge();
         if (b != null) b.registerClientTooltips();
     }
+
+    @Nullable
+    public static Vec3 findBlockingVehicleInFireLine(Mob shooter, @Nullable Entity target, Vec3 start, Vec3 end) {
+        SbwBridge b = bridge();
+        return b != null ? b.findBlockingVehicleInFireLine(shooter, target, start, end) : null;
+    }
 }
