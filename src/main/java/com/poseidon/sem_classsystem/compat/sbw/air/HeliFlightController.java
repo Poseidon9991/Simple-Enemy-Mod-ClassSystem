@@ -246,7 +246,7 @@ public final class HeliFlightController {
         } else if (fineHover) {
             maxSpeed = Math.min(maxSpeed, 0.44D);
         } else if (order.mode == FlightMode.LANDING) {
-            maxSpeed = distH > 16.0D ? Math.min(maxSpeed, 1.15D) : Math.min(0.32D, distH * 0.08D);
+            maxSpeed = distH > 16.0D ? Math.min(maxSpeed, 1.15D) : Mth.clamp(distH * 0.11D, 0.08D, 0.52D);
         }
 
         // Smooth deceleration curve into waypoints (scales with airspeed for natural approach flare)
@@ -288,9 +288,9 @@ public final class HeliFlightController {
         if (order.mode == FlightMode.FLYING || order.mode == FlightMode.HOVER) {
             double floorY = HeliTerrainScanner.minSafeFloorY(heli, vCmdH);
             rawTargetY = Math.max(rawTargetY, floorY) + rawAvoid.y * 8.0D;
-        } else if (order.mode == FlightMode.LANDING && distH > 4.0D) {
-            // Stay clear of ground until horizontally aligned over the landing pad
-            rawTargetY = Math.max(rawTargetY + 4.5D, rawTargetY + distH * 0.35D);
+        } else if (order.mode == FlightMode.LANDING && distH > 5.0D) {
+            // Smooth glide-slope descent into the pad without pogo-bouncing back up
+            rawTargetY = Math.max(rawTargetY + 2.2D, rawTargetY + (distH - 5.0D) * 0.45D);
         }
         if (Double.isNaN(order.smoothedTargetY) || order.mode == FlightMode.LANDING) {
             order.smoothedTargetY = rawTargetY;
@@ -306,7 +306,7 @@ public final class HeliFlightController {
             case RAPPEL -> 0.15D;
             default -> 0.30D;
         };
-        boolean finalTouchdown = order.mode == FlightMode.LANDING && distH <= 4.5D && (pos.y - targetY) <= 1.8D;
+        boolean finalTouchdown = order.mode == FlightMode.LANDING && distH <= 5.5D && (pos.y - targetY) <= 2.4D;
         double vyErr = targetY - pos.y;
         double vyCmd = finalTouchdown ? -0.14D
                 : (Math.abs(vyErr) < 0.25D && fineHover
