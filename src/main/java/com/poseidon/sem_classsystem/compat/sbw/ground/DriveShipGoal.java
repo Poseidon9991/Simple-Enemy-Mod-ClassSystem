@@ -14,6 +14,7 @@ import com.poseidon.sem_classsystem.compat.sbw.naval.NavalNodeEvaluator;
 import com.poseidon.sem_classsystem.compat.sbw.naval.ShipMotionController;
 import com.poseidon.sem_classsystem.config.ClassSystemConfig;
 import com.poseidon.sem_classsystem.entity.ai.UnitChunkDutyGoal;
+import com.poseidon.sem_classsystem.registry.SemcsRegistries;
 import com.poseidon.sem_classsystem.world.DepotSavedData;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -285,6 +286,11 @@ public class DriveShipGoal extends Goal {
         }
 
         if (parkPos == null) {
+            if (sl.isLoaded(queuePos) && !sl.getBlockState(queuePos).is(SemcsRegistries.NAVAL_PIER.get())) {
+                BoardVehicleGoal.clearParkDepot(this.unit);
+                this.serviceDwellTicks = 0;
+                return false;
+            }
             boolean wasRtb = BoardVehicleGoal.isDepotRtb(this.unit);
             if (vehicle.tickCount % 20 == 0) {
                 UUID owner = UnitCrewAdapter.getOwnerUuid(this.unit);
@@ -313,6 +319,12 @@ public class DriveShipGoal extends Goal {
                 UnitCrewAdapter.setInCombat(this.unit, false);
                 return true;
             }
+        }
+
+        if (sl.isLoaded(parkPos) && !sl.getBlockState(parkPos).is(SemcsRegistries.NAVAL_PIER.get())) {
+            BoardVehicleGoal.clearParkDepot(this.unit);
+            this.serviceDwellTicks = 0;
+            return false;
         }
 
         Vec3 berth = NavalNodeEvaluator.findDockBerth(sl, parkPos, vehicle);
@@ -344,14 +356,37 @@ public class DriveShipGoal extends Goal {
         UnitCrewAdapter.setInCombat(this.unit, false);
         setDriverTurretTarget(vehicle, "");
         VehicleCrewCoordinator.setVehicleStatus(vehicle, "DOCKED");
+        this.serviceDwellTicks++;
         if (BoardVehicleGoal.isDepotRtb(this.unit)) {
-            this.serviceDwellTicks++;
             boolean toppedOff = !VehicleWeapons.needsDepotResupply(vehicle, 0.90F, 0.85F);
             if (toppedOff || this.serviceDwellTicks >= MAX_RTB_DWELL_TICKS) {
                 this.serviceDwellTicks = 0;
                 BoardVehicleGoal.clearParkDepot(this.unit);
                 if (!toppedOff) {
                     BoardVehicleGoal.markRtbCooldown(this.unit, sl.getGameTime() + 400L);
+                }
+            }
+        } else {
+            // Explicit "Park at Pier": top up briefly, then dismount crew cleanly onto the pier deck!
+            boolean toppedOff = !VehicleWeapons.needsDepotResupply(vehicle, 0.90F, 0.85F);
+            if (this.serviceDwellTicks >= 25 || (this.serviceDwellTicks >= 15 && toppedOff)) {
+                this.serviceDwellTicks = 0;
+                BoardVehicleGoal.clearParkDepot(this.unit);
+                if (!com.poseidon.sem_classsystem.compat.sbw.air.HeliTransportSupport.hasPlayerPassenger(vehicle)) {
+                    Vec3 pierStand = Vec3.atBottomCenterOf(parkPos).add(0.0D, 1.05D, 0.0D);
+                    for (Entity p : new java.util.ArrayList<>(vehicle.getPassengers())) {
+                        if (p instanceof Mob mob && UnitCrewAdapter.isCrewCapable(mob)) {
+                            BoardVehicleGoal.clearVehicle(mob);
+                            BoardVehicleGoal.rememberParkedVehicle(mob, vehicle);
+                            mob.stopRiding();
+                            mob.teleportTo(pierStand.x, pierStand.y, pierStand.z);
+                            if (mob instanceof PmcUnitEntity pmc && pmc.getOrder() != OrderType.CEASE_FIRE) {
+                                pmc.setOrder(OrderType.HOLD_POSITION);
+                            }
+                        }
+                    }
+                } else if (this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() != OrderType.CEASE_FIRE) {
+                    pmc.setOrder(OrderType.HOLD_POSITION);
                 }
             }
         }

@@ -82,33 +82,37 @@ public final class SbwVehicleDataPatcher {
         int patched = 0;
         try {
             for (Map.Entry<String, DefaultVehicleData> entry : CustomData.VEHICLE_DATA.entrySet()) {
-                String id = entry.getKey();
-                DefaultVehicleData data = entry.getValue();
-                if (id == null || data == null) continue;
-                String lower = id.toLowerCase(Locale.ROOT);
-                Object rawWeps = fWeapons.get(data);
-                if (!(rawWeps instanceof Map<?, ?> map)) continue;
-                Map<String, JsonObject> weapons = (Map<String, JsonObject>) map;
+                try {
+                    String id = entry.getKey();
+                    DefaultVehicleData data = entry.getValue();
+                    if (id == null || data == null) continue;
+                    String lower = id.toLowerCase(Locale.ROOT);
+                    Object rawWeps = fWeapons.get(data);
+                    if (!(rawWeps instanceof Map<?, ?> map)) continue;
+                    Map<String, JsonObject> weapons = (Map<String, JsonObject>) map;
 
-                boolean changed = false;
-                if ("fcp:ural_grad".equals(lower)) {
-                    changed = patchUralGrad(data, weapons);
-                } else if ("dragonrise_reforge:m270".equals(lower)) {
-                    changed = patchDragonRiseM270(data, weapons);
-                } else if (CANNON_ARTY_IDS.contains(lower)) {
-                    changed = patchCannonArtillery(data, weapons);
-                }
-                if (lower.startsWith("dragonrise_reforge:")) {
-                    if (patchDragonRiseAaMissiles(lower, weapons)) {
-                        changed = true;
+                    boolean changed = false;
+                    if ("fcp:ural_grad".equals(lower)) {
+                        changed = patchUralGrad(data, weapons);
+                    } else if ("dragonrise_reforge:m270".equals(lower)) {
+                        changed = patchDragonRiseM270(data, weapons);
+                    } else if (CANNON_ARTY_IDS.contains(lower)) {
+                        changed = patchCannonArtillery(data, weapons);
                     }
-                }
+                    if (lower.startsWith("dragonrise_reforge:")) {
+                        if (patchDragonRiseAaMissiles(lower, weapons)) {
+                            changed = true;
+                        }
+                    }
 
-                if (changed) {
-                    if (fProcessedWeapons != null) {
-                        fProcessedWeapons.set(data, null);
+                    if (changed) {
+                        if (fProcessedWeapons != null) {
+                            fProcessedWeapons.set(data, null);
+                        }
+                        patched++;
                     }
-                    patched++;
+                } catch (Throwable perEntry) {
+                    LOGGER.warn("Skipped SBW vehicle data patch for {}: {}", entry.getKey(), perEntry.toString());
                 }
             }
             if (patched > 0) {
@@ -256,12 +260,9 @@ public final class SbwVehicleDataPatcher {
             if (!"superbwarfare:ru_9m336_missile".equals(proj)) continue;
 
             wep.addProperty("Projectile", modernMissile);
-            double curDmg = wep.has("Damage") && wep.get("Damage").isJsonPrimitive()
-                    ? wep.get("Damage").getAsDouble() : 0.0D;
-            double curExpDmg = wep.has("ExplosionDamage") && wep.get("ExplosionDamage").isJsonPrimitive()
-                    ? wep.get("ExplosionDamage").getAsDouble() : 0.0D;
-            double curExpRad = wep.has("ExplosionRadius") && wep.get("ExplosionRadius").isJsonPrimitive()
-                    ? wep.get("ExplosionRadius").getAsDouble() : 0.0D;
+            double curDmg = readJsonDouble(wep, "Damage");
+            double curExpDmg = readJsonDouble(wep, "ExplosionDamage");
+            double curExpRad = readJsonDouble(wep, "ExplosionRadius");
             double minDmg = isGroundAa ? 380.0D : 480.0D;
             double minExpDmg = isGroundAa ? 240.0D : 220.0D;
             double minExpRad = isGroundAa ? 8.0D : 9.0D;
@@ -341,7 +342,7 @@ public final class SbwVehicleDataPatcher {
                 copyIfPresent(main, ov, "SpreadAngle");
             } else if (el.isJsonObject()) {
                 JsonObject obj = el.getAsJsonObject();
-                if (!obj.has("Ammo")) continue;
+                if (!obj.has("Ammo") || !obj.get("Ammo").isJsonPrimitive()) continue;
                 ammoId = obj.get("Ammo").getAsString();
                 ov = obj.has("Override") && obj.get("Override").isJsonObject()
                         ? obj.getAsJsonObject("Override").deepCopy()
@@ -366,6 +367,17 @@ public final class SbwVehicleDataPatcher {
 
         raisePitchLimit(data, CANNON_HIGH_ARC_PITCH);
         return true;
+    }
+
+    private static double readJsonDouble(JsonObject obj, String key) {
+        if (!obj.has(key) || !obj.get(key).isJsonPrimitive()) return 0.0D;
+        var prim = obj.get(key).getAsJsonPrimitive();
+        if (prim.isNumber()) return prim.getAsDouble();
+        try {
+            return Double.parseDouble(prim.getAsString());
+        } catch (NumberFormatException ignored) {
+            return 0.0D;
+        }
     }
 
     private static void copyIfPresent(JsonObject src, JsonObject dst, String key) {

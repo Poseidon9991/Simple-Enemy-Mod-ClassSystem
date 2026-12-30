@@ -176,8 +176,9 @@ public final class PlaneTerrainScanner {
     // Plans an approach corridor onto a RunwayBlock or flat landing spot (IAF 60m upwind of touchdown).
     public static ApproachPlan planLandingApproach(Level level, BlockPos targetPos, @Nullable BlockState targetState) {
         double touchY;
-        if (targetState != null && targetState.getBlock() instanceof RunwayBlock) {
-            touchY = targetPos.getY() + 1.0D;
+        if (targetState != null && targetState.getBlock() instanceof com.poseidon.sem_classsystem.block.VehicleDepotBlock) {
+            // VehicleDepotBlock and RunwayBlock (which extends it) have empty collision shapes -> real wheel deck is targetPos.getY()
+            touchY = targetPos.getY();
         } else {
             int surf = surfaceAtLoaded(level, targetPos.getX(), targetPos.getZ());
             touchY = surf != Integer.MIN_VALUE ? surf : (targetPos.getY() + 1.0D);

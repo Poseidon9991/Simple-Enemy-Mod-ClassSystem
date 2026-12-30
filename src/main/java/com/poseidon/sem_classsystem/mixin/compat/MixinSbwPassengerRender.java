@@ -88,7 +88,8 @@ public abstract class MixinSbwPassengerRender {
                                                               MultiBufferSource buffer, int packedLight,
                                                               CallbackInfo ci) {
         boolean shifted = false;
-        if (entity instanceof LivingEntity
+        if (this.semcs$seatShiftDepth < this.semcs$seatShiftStack.length
+                && entity instanceof LivingEntity
                 && entity.getVehicle() instanceof VehicleEntity vehicle
                 && !vehicle.isRemoved()
                 && this.camera != null
@@ -103,24 +104,27 @@ public abstract class MixinSbwPassengerRender {
                     && Math.abs((lerpY - cam.y) - y) < 0.25D
                     && Math.abs((lerpZ - cam.z) - z) < 0.25D) {
                 int seatIdx = vehicle.getSeatIndex(entity);
-                List<SeatInfo> seats = vehicle.computed().seats();
-                if (seatIdx >= 0 && seatIdx < seats.size()) {
+                var computed = vehicle.computed();
+                List<SeatInfo> seats = computed != null ? computed.seats() : null;
+                if (seats != null && seatIdx >= 0 && seatIdx < seats.size()) {
                     SeatInfo seat = seats.get(seatIdx);
-                    if (!seat.getHidePassenger()) {
+                    if (seat != null && !seat.getHidePassenger()) {
                         Vec3 local = seat.getPosition();
-                        Matrix4d mat = vehicle.getTransformFromString(seat.transform, partialTicks);
-                        Vector4d world = vehicle.transformPosition(mat, local.x, local.y, local.z);
-                        double exactX = world.x;
-                        double exactY = world.y + semcs$passengerYOffset(entity.getType());
-                        double exactZ = world.z;
-                        double dx = exactX - lerpX;
-                        double dy = exactY - lerpY;
-                        double dz = exactZ - lerpZ;
-                        if (Double.isFinite(dx) && Double.isFinite(dy) && Double.isFinite(dz)
-                                && dx * dx + dy * dy + dz * dz < 16.0D * 16.0D) {
-                            poseStack.pushPose();
-                            poseStack.translate(dx, dy, dz);
-                            shifted = true;
+                        Matrix4d mat = local != null ? vehicle.getTransformFromString(seat.transform, partialTicks) : null;
+                        Vector4d world = mat != null ? vehicle.transformPosition(mat, local.x, local.y, local.z) : null;
+                        if (world != null) {
+                            double exactX = world.x;
+                            double exactY = world.y + semcs$passengerYOffset(entity.getType());
+                            double exactZ = world.z;
+                            double dx = exactX - lerpX;
+                            double dy = exactY - lerpY;
+                            double dz = exactZ - lerpZ;
+                            if (Double.isFinite(dx) && Double.isFinite(dy) && Double.isFinite(dz)
+                                    && dx * dx + dy * dy + dz * dz < 16.0D * 16.0D) {
+                                poseStack.pushPose();
+                                poseStack.translate(dx, dy, dz);
+                                shifted = true;
+                            }
                         }
                     }
                 }

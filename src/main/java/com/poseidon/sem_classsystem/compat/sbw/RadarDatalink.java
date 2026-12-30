@@ -136,7 +136,14 @@ public final class RadarDatalink {
     public static void publishFromVehicleRadar(ServerLevel level, VehicleEntity radarVehicle,
                                                @Nullable UUID ownerUuid, double radarRange,
                                                List<Entity> hostileAir) {
-        publishInternal(level, radarVehicle, ownerUuid, false, false, radarRange, hostileAir);
+        // Preserve faction flags if an AI crew is operating this radar vehicle
+        boolean friendlyNpc = false;
+        boolean hostileFaction = false;
+        if (radarVehicle.getFirstPassenger() instanceof Mob m) {
+            friendlyNpc = UnitCrewAdapter.isFriendlyNpcFaction(m);
+            hostileFaction = UnitCrewAdapter.isHostileFaction(m);
+        }
+        publishInternal(level, radarVehicle, ownerUuid, friendlyNpc, hostileFaction, radarRange, hostileAir);
     }
 
     public static void publishFromRadarBlock(ServerLevel level, int blockNodeKey, Vec3 pos,
@@ -499,7 +506,8 @@ public final class RadarDatalink {
         try {
             String sourceId = (String) mCfgSourceId.invoke(config);
             Player owner = mCfgOwner != null ? (Player) mCfgOwner.invoke(config) : null;
-            double radius = mCfgRadius != null ? ((Number) mCfgRadius.invoke(config)).doubleValue() : 256.0D;
+            Object rawRadius = mCfgRadius != null ? mCfgRadius.invoke(config) : null;
+            double radius = rawRadius instanceof Number n ? n.doubleValue() : 256.0D;
             boolean isBlockSource = sourceId != null && sourceId.startsWith("block_");
             VehicleEntity srcVehicle = null;
             if (sourceId != null && sourceId.startsWith("vehicle_")) {

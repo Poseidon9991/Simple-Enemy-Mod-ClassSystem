@@ -125,6 +125,9 @@ public class LogisticsTruckGoal extends Goal {
         if (!(this.unit.getVehicle() instanceof VehicleEntity truck)) return;
         if (!(truck.level() instanceof ServerLevel sl)) return;
         this.activeVehicle = truck;
+        if (FcpCompat.engineBlocked(truck)) {
+            FcpCompat.holdEngineStart(truck);
+        }
         boolean ship = HullClassifier.isShipHull(truck);
         UUID owner = UnitCrewAdapter.getOwnerUuid(this.unit);
         if (owner == null) return;
@@ -174,7 +177,8 @@ public class LogisticsTruckGoal extends Goal {
         // Priority 2: shuttle to neediest allied vehicle in the field & transfer FE + repairs + ammo
         if (this.clientVehicle != null && this.clientVehicle.isAlive() && !this.clientVehicle.isWreck()) {
             Vec3 dest = this.clientVehicle.position();
-            if (truck.distanceToSqr(this.clientVehicle) > SERVICE_RANGE_SQ) {
+            double serviceR = Math.max(10.0D, truck.getBbWidth() * 0.5D + this.clientVehicle.getBbWidth() * 0.5D + 5.0D);
+            if (truck.distanceToSqr(this.clientVehicle) > serviceR * serviceR) {
                 this.dryServiceTicks = 0;
                 steerTo(truck, dest, ship, 0.90D);
                 VehicleCrewCoordinator.setVehicleStatus(truck, "LOGI HAUL");
@@ -208,6 +212,8 @@ public class LogisticsTruckGoal extends Goal {
     private void steerTo(VehicleEntity truck, Vec3 dest, boolean ship, double speed) {
         if (ship) {
             this.navalNav.sailToward(truck, dest, speed);
+        } else if (truck.position().distanceToSqr(dest) <= 16.0D * 16.0D) {
+            this.groundNav.driveToPark(truck, this.unit, dest);
         } else {
             this.groundNav.driveToward(truck, this.unit, dest);
         }

@@ -28,7 +28,9 @@
     "MixinSbwRadarAirOnly",
     "MixinSbwRadarSetTarget",
     "MixinMissileCountermeasures",
-    "MixinSbwIntValueSafe"
+    "MixinSbwIntValueSafe",
+    "MixinSbwDoubleValueSafe",
+    "MixinSbwBooleanValueSafe"
   ],
   "client": [
     "MixinSbwUnitRenderer",

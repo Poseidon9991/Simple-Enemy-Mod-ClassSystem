@@ -40,6 +40,7 @@ public class OperateUcavGoal extends Goal {
     private PlaneTerrainScanner.TakeoffPlan takeoffPlan = null;
     private PlaneTerrainScanner.ApproachPlan approachPlan = null;
     private BlockPos approachTargetPos = null;
+    private boolean approachPlanLoaded = false;
     private boolean passedIaf = false;
     private Vec3 orbitCenter = null;
     private int fireCooldown = 0;
@@ -454,9 +455,9 @@ public class OperateUcavGoal extends Goal {
             BoardVehicleGoal.clearParkDepot(this.unit);
             return;
         }
-        Vec3 pad = Vec3.atBottomCenterOf(runwayPos).add(0.0D, 1.0D, 0.0D);
+        Vec3 pad = Vec3.atBottomCenterOf(runwayPos);
         double dSq = horizDistSq(ucav.position(), pad);
-        if (isUcavGroundedAt(ucav, pad.y, 0.85D) && dSq <= 7.5D * 7.5D) {
+        if (isUcavGroundedAt(ucav, pad.y, 1.0D) && dSq <= 8.5D * 8.5D) {
             AircraftCountermeasures.refillCountermeasures(ucav);
             VehicleCrewCoordinator.setVehicleStatus(ucav, "PARKED");
             PlaneFlightController.submitOrder(ucav, PlaneFlightController.FlightMode.PARKED,
@@ -479,7 +480,8 @@ public class OperateUcavGoal extends Goal {
     }
 
     private void tickControlledLanding(VehicleEntity ucav, BlockPos landPos, double cruiseAgl) {
-        double groundY = PlaneTerrainScanner.surfaceAtLoaded(ucav.level(), landPos.getX(), landPos.getZ());
+        int surfY = PlaneTerrainScanner.surfaceAtLoaded(ucav.level(), landPos.getX(), landPos.getZ());
+        double groundY = surfY != Integer.MIN_VALUE ? surfY : (landPos.getY() + 1.0D);
         Vec3 touch = new Vec3(landPos.getX() + 0.5D, groundY, landPos.getZ() + 0.5D);
         if (isUcavGroundedAt(ucav, touch.y, 0.85D) && horizDistSq(ucav.position(), touch) <= 7.0D * 7.0D) {
             CompoundTag tag = UnitCrewAdapter.data(this.unit);
@@ -506,10 +508,13 @@ public class OperateUcavGoal extends Goal {
     }
 
     private void flyLanding(VehicleEntity ucav, BlockPos targetPos, double cruiseAgl) {
-        if (this.approachPlan == null || !targetPos.equals(this.approachTargetPos)) {
+        boolean loadedNow = ucav.level().isLoaded(targetPos);
+        if (this.approachPlan == null || !targetPos.equals(this.approachTargetPos)
+                || (loadedNow && !this.approachPlanLoaded)) {
             this.approachTargetPos = targetPos;
+            this.approachPlanLoaded = loadedNow;
             this.approachPlan = PlaneTerrainScanner.planLandingApproach(ucav.level(), targetPos,
-                    ucav.level().isLoaded(targetPos) ? ucav.level().getBlockState(targetPos) : null);
+                    loadedNow ? ucav.level().getBlockState(targetPos) : null);
             this.passedIaf = false;
         }
         Vec3 hp = ucav.position();

@@ -549,10 +549,21 @@ public class BoardVehicleGoal extends Goal {
                         && HullClassifier.isAirHull(vehicle)
                         && vehicle.onGround();
                 if (ownedAirOnGround) {
+                    var pTag = UnitCrewAdapter.data(mob);
                     if (HullClassifier.isAirplaneHull(vehicle)) {
-                        com.poseidon.sem_classsystem.compat.sbw.air.DriveAirplaneGoal.orderHoldParked(mob);
+                        boolean hasActivePlaneOrder = pTag.getBoolean("semcs_plane_takeoff")
+                                || pTag.contains("semcs_plane_land_pos")
+                                || com.poseidon.sem_classsystem.compat.sbw.MortarSupport.getActiveFireMission(mob) != null;
+                        if (!hasActivePlaneOrder) {
+                            com.poseidon.sem_classsystem.compat.sbw.air.DriveAirplaneGoal.orderHoldParked(mob);
+                        }
                     } else if (HullClassifier.isHelicopterHull(vehicle)) {
-                        com.poseidon.sem_classsystem.compat.sbw.air.DriveHelicopterGoal.orderHoldParked(mob);
+                        boolean hasActiveHeliOrder = pTag.getByte("semcs_heli_airlift_stage") != 0
+                                || pTag.getBoolean("semcs_heli_takeoff")
+                                || pTag.contains("semcs_heli_land_pos");
+                        if (!hasActiveHeliOrder) {
+                            com.poseidon.sem_classsystem.compat.sbw.air.DriveHelicopterGoal.orderHoldParked(mob);
+                        }
                     }
                 } else if (FcpCompat.isFcp(vehicle) && VehicleWeapons.hasFuelForFlight(vehicle, mob)) {
                     FcpCompat.startEngineNow(vehicle);

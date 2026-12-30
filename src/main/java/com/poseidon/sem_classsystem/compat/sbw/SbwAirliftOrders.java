@@ -472,6 +472,9 @@ final class SbwAirliftOrders {
                     level, veh.blockPosition(), searchR, sender.getUUID(), padKind,
                     cand -> SbwAiHooks.isDepotPadFree(level, cand, veh, none), false);
             if (pad != null) {
+                if (driver instanceof PmcUnitEntity pmc) {
+                    pmc.setOrder(OrderType.HOLD_POSITION);
+                }
                 DriveHelicopterGoal.clearHeliOrders(driver);
                 BoardVehicleGoal.setParkDepot(driver, pad);
                 sender.displayClientMessage(Component.literal(String.format(
@@ -481,6 +484,9 @@ final class SbwAirliftOrders {
                 BlockPos busy = DepotSavedData.get(level).findNearestForKind(
                         level, veh.blockPosition(), searchR, sender.getUUID(), padKind);
                 if (busy != null) {
+                    if (driver instanceof PmcUnitEntity pmc) {
+                        pmc.setOrder(OrderType.HOLD_POSITION);
+                    }
                     DriveHelicopterGoal.clearHeliOrders(driver);
                     BoardVehicleGoal.setDepotQueuePos(driver, busy, false);
                     sender.displayClientMessage(Component.literal(String.format(

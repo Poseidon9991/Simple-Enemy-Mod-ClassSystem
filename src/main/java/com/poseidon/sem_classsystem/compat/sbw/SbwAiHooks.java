@@ -155,6 +155,17 @@ public final class SbwAiHooks {
                         DriveAirplaneGoal.clearPlaneOrders(driver);
                     }
                 }
+            } else if (UcavSupport.hasClaim(mob)) {
+                VehicleEntity ucav = UcavSupport.resolveClaimedUcav(mob);
+                if (ucav != null && VehicleWeapons.hasFuelForFlight(ucav, mob)) {
+                    if (ucav.onGround() || DriveAirplaneGoal.isPlaneParked(mob)) {
+                        DriveAirplaneGoal.orderTakeoff(mob);
+                    } else {
+                        DriveAirplaneGoal.clearPlaneOrders(mob);
+                    }
+                } else {
+                    DriveAirplaneGoal.clearPlaneOrders(mob);
+                }
             }
         }
         if (mob.getVehicle() instanceof VehicleEntity veh) {
@@ -497,24 +508,61 @@ public final class SbwAiHooks {
                 case FIRE_MISSION -> {
                     if (targetPos == null) continue;
                     Vec3 missionVec = Vec3.atCenterOf(targetPos);
-                    if (mob.getVehicle() instanceof VehicleEntity v
-                            && (HullClassifier.roleOf(v) == HullClassifier.Role.ARTILLERY
-                            || UltimaRatioCompat.isTriomphant(v))
+                    VehicleEntity ucavForStrike = !mob.isPassenger() ? UcavSupport.resolveClaimedUcav(mob) : null;
+                    VehicleEntity mountedVeh = mob.getVehicle() instanceof VehicleEntity mv ? mv : null;
+                    VehicleEntity airStrikeVeh = (mountedVeh != null && HullClassifier.isAirplaneHull(mountedVeh))
+                            ? mountedVeh : ucavForStrike;
+                    if (airStrikeVeh != null && UnitCrewAdapter.canFlyAirplanes(mob)) {
+                        Mob pilot = ucavForStrike != null ? mob
+                                : (airStrikeVeh.getFirstPassenger() instanceof Mob p ? p : mob);
+                        if (!seenFireVehicles.add(airStrikeVeh.getId())) continue;
+                        if (!UnitCrewAdapter.isSameOwnerOrSquad(pilot, sender)) continue;
+                        double maxCas = Math.max(640.0D, ClassSystemConfig.sbwPlaneCasRange());
+                        if (airStrikeVeh.distanceToSqr(missionVec) > maxCas * maxCas) {
+                            outOfRange++;
+                            continue;
+                        }
+                        if (!VehicleWeapons.hasFuelForFlight(airStrikeVeh, pilot)
+                                && (airStrikeVeh.onGround() || DriveAirplaneGoal.isPlaneParked(pilot))) {
+                            sender.displayClientMessage(Component.literal(
+                                    "Cannot launch " + airStrikeVeh.getDisplayName().getString()
+                                            + ": 0% fuel/energy — recharge first!").withStyle(ChatFormatting.RED), true);
+                            continue;
+                        }
+                        long expiry = level.getGameTime() + 20L * 90L;
+                        BoardVehicleGoal.clearParkDepot(pilot);
+                        BoardVehicleGoal.clearParkFieldSpot(pilot);
+                        SbwArtilleryRadioHooks.setVehicleCrewFireMission(airStrikeVeh, sender.getUUID(), missionVec, expiry, 0);
+                        if (ucavForStrike != null) {
+                            MortarSupport.setFireMission(pilot, missionVec, expiry);
+                        }
+                        if (airStrikeVeh.onGround() || DriveAirplaneGoal.isPlaneParked(pilot)) {
+                            DriveAirplaneGoal.orderTakeoff(pilot);
+                        }
+                        ArtillerySupportTracker.trackActive(level, pilot.getUUID(), airStrikeVeh.blockPosition(), targetPos);
+                        affected++;
+                        continue;
+                    }
+                    if (mountedVeh != null
+                            && (HullClassifier.roleOf(mountedVeh) == HullClassifier.Role.ARTILLERY
+                            || UltimaRatioCompat.isTriomphant(mountedVeh))
                             && UnitCrewAdapter.canUseVehicles(mob)) {
-                        if (!seenFireVehicles.add(v.getId())) continue;
-                        double minR = VehicleWeapons.computeArtilleryMinRange(v);
-                        double maxR = VehicleWeapons.computeArtilleryMaxRange(v);
-                        double dSq = v.distanceToSqr(missionVec);
+                        if (!seenFireVehicles.add(mountedVeh.getId())) continue;
+                        double minR = VehicleWeapons.computeArtilleryMinRange(mountedVeh);
+                        double maxR = VehicleWeapons.computeArtilleryMaxRange(mountedVeh);
+                        double dSq = mountedVeh.distanceToSqr(missionVec);
                         if (dSq < minR * minR || dSq > maxR * maxR) {
                             outOfRange++;
                             continue;
                         }
                         long expiry = level.getGameTime() + 20L * 45L;
-                        SbwArtilleryRadioHooks.setVehicleCrewFireMission(v, sender.getUUID(), missionVec, expiry, 0);
-                        ArtillerySupportTracker.trackActive(level, mob.getUUID(), v.blockPosition(), targetPos);
+                        SbwArtilleryRadioHooks.setVehicleCrewFireMission(mountedVeh, sender.getUUID(), missionVec, expiry, 0);
+                        ArtillerySupportTracker.trackActive(level, mob.getUUID(), mountedVeh.blockPosition(), targetPos);
                         affected++;
                         continue;
                     }
+                    // Never eject a pilot/crew from a helicopter/tank/ship to go man a ground mortar
+                    if (mountedVeh != null) continue;
                     if (!UnitCrewAdapter.canUseMortars(mob)) continue;
                     if (!MortarSupport.hasClaim(mob)) {
                         VehicleEntity launcher = findNearestIndirectLauncher(level, mob, mob.blockPosition(), 24.0D);
@@ -619,8 +667,9 @@ public final class SbwAiHooks {
                         }
                     }
 
-                    // Clear conflicting MOVE/FOLLOW orders so the vehicle cleanly parks & stays docked
+                    // Clear conflicting duty/missions and MOVE/FOLLOW orders so the vehicle cleanly parks & stays docked
                     if (pad != null || busyFallback != null) {
+                        clearCrewDutyAndMission(level, veh, driver, sender);
                         if (driver instanceof PmcUnitEntity drvPmc) {
                             var ord = drvPmc.getOrder();
                             if (ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.MOVE_TO_POSITION
@@ -797,6 +846,16 @@ public final class SbwAiHooks {
                     boolean plane = HullClassifier.isAirplaneHull(veh);
                     BlockPos basePos = targetPos != null ? targetPos : veh.blockPosition();
                     BlockPos landAt = parkFormationPos(basePos, parkIdx++, plane ? 18.0D : 11.0D);
+                    clearCrewDutyAndMission(level, veh, driver, sender);
+                    if (driver instanceof PmcUnitEntity drvPmc) {
+                        var ord = drvPmc.getOrder();
+                        if (ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.MOVE_TO_POSITION
+                                || ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FOLLOW_COMMANDER
+                                || ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FORM_WEDGE
+                                || ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FORM_COLUMN) {
+                            drvPmc.setOrder(net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.HOLD_POSITION);
+                        }
+                    }
                     BoardVehicleGoal.clearParkDepot(driver);
                     BoardVehicleGoal.clearParkFieldSpot(driver);
                     if (plane) {
@@ -838,16 +897,29 @@ public final class SbwAiHooks {
                 }
                 case PARK_AT_POS -> {
                     if (targetPos == null) continue;
-                    if (!(mob.getVehicle() instanceof VehicleEntity veh)
+                    VehicleEntity ucavVeh = !mob.isPassenger() ? UcavSupport.resolveClaimedUcav(mob) : null;
+                    VehicleEntity veh = mob.getVehicle() instanceof VehicleEntity mv ? mv : ucavVeh;
+                    if (veh == null
                             || (!HullClassifier.isDrivableGroundHull(veh)
                             && !HullClassifier.isHelicopterHull(veh)
                             && !HullClassifier.isAirplaneHull(veh)
                             && !HullClassifier.isShipHull(veh))) {
                         continue;
                     }
-                    if (!(veh.getFirstPassenger() instanceof Mob driver)) continue;
+                    Mob driver = ucavVeh != null ? mob : (veh.getFirstPassenger() instanceof Mob d ? d : null);
+                    if (driver == null) continue;
                     if (!seenParkVehicles.add(veh.getId())) continue;
                     if (!UnitCrewAdapter.isSameOwnerOrSquad(driver, sender)) continue;
+                    clearCrewDutyAndMission(level, veh, driver, sender);
+                    if (driver instanceof PmcUnitEntity drvPmc) {
+                        var ord = drvPmc.getOrder();
+                        if (ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.MOVE_TO_POSITION
+                                || ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FOLLOW_COMMANDER
+                                || ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FORM_WEDGE
+                                || ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FORM_COLUMN) {
+                            drvPmc.setOrder(net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.HOLD_POSITION);
+                        }
+                    }
                     boolean plane = HullClassifier.isAirplaneHull(veh);
                     boolean ship = HullClassifier.isShipHull(veh);
                     byte padKind = plane ? DepotSavedData.KIND_RUNWAY
@@ -859,15 +931,6 @@ public final class SbwAiHooks {
                             level, targetPos, padSnap, sender.getUUID(), padKind);
                     if (exactPad != null) {
                         BoardVehicleGoal.setHomeDepot(driver, veh, exactPad);
-                        if (driver instanceof PmcUnitEntity drvPmc) {
-                            var ord = drvPmc.getOrder();
-                            if (ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.MOVE_TO_POSITION
-                                    || ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FOLLOW_COMMANDER
-                                    || ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FORM_WEDGE
-                                    || ord == net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.FORM_COLUMN) {
-                                drvPmc.setOrder(net.nekoyuni.SimpleEnemyMod.entity.ai.orders.OrderType.HOLD_POSITION);
-                            }
-                        }
                         DriveHelicopterGoal.clearHeliOrders(driver);
                         DriveAirplaneGoal.clearPlaneOrders(driver);
                         BoardVehicleGoal.clearParkFieldSpot(driver);
@@ -902,7 +965,9 @@ public final class SbwAiHooks {
                     affected++;
                 }
                 case PRESET_HOLD, PRESET_ESCORT, PRESET_PATROL, PRESET_RTB -> {
-                    if (!(mob.getVehicle() instanceof VehicleEntity veh)
+                    VehicleEntity ucavPreset = !mob.isPassenger() ? UcavSupport.resolveClaimedUcav(mob) : null;
+                    VehicleEntity veh = mob.getVehicle() instanceof VehicleEntity mv ? mv : ucavPreset;
+                    if (veh == null
                             || (!HullClassifier.isDrivableGroundHull(veh)
                             && !HullClassifier.isHelicopterHull(veh)
                             && !HullClassifier.isAirplaneHull(veh)
@@ -910,7 +975,7 @@ public final class SbwAiHooks {
                             && !HullClassifier.isEmplacement(veh))) {
                         continue;
                     }
-                    Mob driver = veh.getFirstPassenger() instanceof Mob m ? m : mob;
+                    Mob driver = ucavPreset != null ? mob : (veh.getFirstPassenger() instanceof Mob m ? m : mob);
                     if (!seenParkVehicles.add(veh.getId())) continue;
                     if (!UnitCrewAdapter.isSameOwnerOrSquad(driver, sender)) continue;
                     boolean heli = HullClassifier.isHelicopterHull(veh);
@@ -1510,7 +1575,8 @@ public final class SbwAiHooks {
         }
     }
 
-    private static final Map<ServerLevel, LevelEntitySnapshot> SNAPSHOT_CACHE = new java.util.IdentityHashMap<>();
+    private static final Map<ServerLevel, LevelEntitySnapshot> SNAPSHOT_CACHE =
+            Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
     static LevelEntitySnapshot snapshotOf(ServerLevel level) {
         long now = level.getGameTime();

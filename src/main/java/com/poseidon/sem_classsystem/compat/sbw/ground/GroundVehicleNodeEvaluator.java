@@ -167,7 +167,23 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
         if (this.canFellTrees && EnhancedFallingTreesCompat.isFellable(world, pos, state)) {
             return true;
         }
-        return state.getCollisionShape(world, pos).isEmpty();
+        var shape = state.getCollisionShape(world, pos);
+        if (shape.isEmpty()) return true;
+        // Allow low ground coverings (carpets, thin snow layers, rails, pressure plates)
+        return shape.max(Direction.Axis.Y) <= 0.25D;
+    }
+
+    // Allows 1-block climbable terrain steps (dirt/grass/slabs/stairs) at foot level (dy=0)
+    // while strictly rejecting fences, walls, fence gates, doors, and fluids.
+    private boolean isClimbableStepAtFoot(BlockGetter world, BlockPos pos, BlockState state) {
+        if (isPassableBlock(world, pos, state)) return true;
+        if (!state.getFluidState().isEmpty()) return false;
+        if (state.is(BlockTags.FENCES) || state.is(BlockTags.WALLS)
+                || state.is(BlockTags.FENCE_GATES) || state.is(BlockTags.DOORS)) {
+            return false;
+        }
+        var shape = state.getCollisionShape(world, pos);
+        return !shape.isEmpty() && shape.max(Direction.Axis.Y) <= 1.0D;
     }
 
     @Override
@@ -358,7 +374,7 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
                     return true;
                 }
                 m.set(cx + dx, cy, cz + dz);
-                if (!isPassable(this.level.getBlockState(m), m)) {
+                if (!isClimbableStepAtFoot(this.level, m, this.level.getBlockState(m))) {
                     return true;
                 }
             }
@@ -402,7 +418,11 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
                         }
                         m.set(cx + dx, cy + dy, cz + dz);
                     }
-                    if (!isPassable(state, m)) {
+                    if (dy == 0) {
+                        if (!isClimbableStepAtFoot(this.level, m, state)) {
+                            return false;
+                        }
+                    } else if (!isPassable(state, m)) {
                         return false;
                     }
                 }
@@ -419,17 +439,19 @@ public class GroundVehicleNodeEvaluator extends NodeEvaluator {
             }
         }
 
-        // 4. Pinhole / dead-end trap rejection: require at least 2 walkable cardinal exits
+        // 4. Pinhole / dead-end trap rejection: allow 1-block-per-step slopes and 3-sided Depot bays
         int exits = 0;
+        int maxExitDy = this.halfW + 1;
         for (Direction dir : Direction.Plane.HORIZONTAL) {
             int nx = cx + dir.getStepX() * (this.halfW + 1);
             int nz = cz + dir.getStepZ() * (this.halfW + 1);
-            int ny = findGroundY(nx, cy, nz);
-            if (ny != Integer.MIN_VALUE && Math.abs(ny - cy) <= 1) {
+            int ny = findSafeGroundY(nx, cy, nz);
+            if (ny != Integer.MIN_VALUE && Math.abs(ny - cy) <= maxExitDy) {
                 exits++;
             }
         }
-        return exits >= 2;
+        int minExits = (nearDepotState == 1 || (nearDepotState == -1 && isNearDepotBlock(cx, cy, cz))) ? 1 : 2;
+        return exits >= minExits;
     }
 
     private boolean isNearDepotBlock(int cx, int cy, int cz) {

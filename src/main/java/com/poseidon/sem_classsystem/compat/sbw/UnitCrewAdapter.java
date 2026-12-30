@@ -75,8 +75,10 @@ public final class UnitCrewAdapter {
 
     // True when a vehicle is crewed (or UCAV-operated) by a non-PMC/BHQ faction unit,
     // granting infinite vehicle energy and infinite vehicle ammo without manual resupply.
+    // Never applies when a human Player is driving/piloting seat 0 (even with friendly NPC passengers aboard).
     public static boolean hasInfiniteVehicleSupply(@Nullable Entity vehicle) {
         if (vehicle == null) return false;
+        if (vehicle.getFirstPassenger() instanceof Player) return false;
         for (Entity p : vehicle.getPassengers()) {
             if (isNonPmcFactionUnit(p)) {
                 return true;

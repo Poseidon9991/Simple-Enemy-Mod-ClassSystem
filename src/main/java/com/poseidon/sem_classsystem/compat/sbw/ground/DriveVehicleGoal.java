@@ -215,6 +215,26 @@ public class DriveVehicleGoal extends Goal {
 
         if (this.decoyCooldown > 0) this.decoyCooldown--;
 
+        // Explicit (non-RTB) Park at Depot / Park Here orders take priority over autonomous target chasing
+        // so distant enemies never cancel a player's Park order (defensive turret fire still works!).
+        boolean explicitParkOrdered = (BoardVehicleGoal.getParkDepot(this.unit) != null
+                || BoardVehicleGoal.getDepotQueuePos(this.unit) != null) && !BoardVehicleGoal.isDepotRtb(this.unit);
+        boolean explicitFieldPark = BoardVehicleGoal.getParkFieldSpot(this.unit) != null;
+        if (explicitParkOrdered || explicitFieldPark) {
+            if (tickDepotParking(vehicle) || tickFieldParking(vehicle)) {
+                if (!ceaseFire) {
+                    Entity defTarget = (role == HullClassifier.Role.SPAA || HullClassifier.isAirDefense(vehicle))
+                            ? resolveAirTarget(vehicle) : resolveTarget(vehicle);
+                    if (defTarget != null) {
+                        operateDriverWeapons(vehicle, defTarget);
+                    } else {
+                        setDriverTurretTarget(vehicle, "");
+                    }
+                }
+                return;
+            }
+        }
+
         Entity target = ceaseFire ? null
                 : ((role == HullClassifier.Role.SPAA || HullClassifier.isAirDefense(vehicle))
                 ? resolveAirTarget(vehicle)
@@ -976,7 +996,17 @@ public class DriveVehicleGoal extends Goal {
                 return true;
             }
             // Explicit "Park at Depot" order: stop dead and dismount the crew neatly beside their parked vehicle!
-            parkAndDismountCrew(vehicle);
+            // (Keep driver seated if a human player is still riding aboard, e.g. Chauffeur RTB.)
+            if (com.poseidon.sem_classsystem.compat.sbw.air.HeliTransportSupport.hasPlayerPassenger(vehicle)) {
+                BoardVehicleGoal.clearParkDepot(this.unit);
+                resetDepotProgress();
+                if (this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() != OrderType.CEASE_FIRE) {
+                    pmc.setOrder(OrderType.HOLD_POSITION);
+                }
+                VehicleCrewCoordinator.setVehicleStatus(vehicle, "PARKED");
+            } else {
+                parkAndDismountCrew(vehicle);
+            }
             return true;
         }
         return true;
@@ -1015,7 +1045,16 @@ public class DriveVehicleGoal extends Goal {
         }
         this.parkDwellTicks++;
         if (this.parkDwellTicks >= 15) {
-            parkAndDismountCrew(vehicle);
+            if (com.poseidon.sem_classsystem.compat.sbw.air.HeliTransportSupport.hasPlayerPassenger(vehicle)) {
+                BoardVehicleGoal.clearParkFieldSpot(this.unit);
+                resetDepotProgress();
+                if (this.unit instanceof PmcUnitEntity pmc && pmc.getOrder() != OrderType.CEASE_FIRE) {
+                    pmc.setOrder(OrderType.HOLD_POSITION);
+                }
+                VehicleCrewCoordinator.setVehicleStatus(vehicle, "PARKED");
+            } else {
+                parkAndDismountCrew(vehicle);
+            }
         }
         return true;
     }

@@ -23,7 +23,7 @@ public abstract class MixinVehicleFactionEnergy {
         VehicleEntity hull = (VehicleEntity) (Object) this;
         // Never grant free energy when a player-owned PMC/BHQ unit is driving/piloting seat 0.
         Entity seat0 = hull.getFirstPassenger();
-        if (UnitCrewAdapter.isOwned(seat0)) {
+        if (seat0 instanceof net.minecraft.world.entity.player.Player || UnitCrewAdapter.isOwned(seat0)) {
             return false;
         }
         if (UnitCrewAdapter.hasInfiniteVehicleSupply(hull)) {
@@ -40,7 +40,8 @@ public abstract class MixinVehicleFactionEnergy {
     @Inject(method = "getEnergy", at = @At("HEAD"), cancellable = true, remap = false, require = 0)
     private void semcs$hostileInfiniteEnergyRead(CallbackInfoReturnable<Integer> cir) {
         if (semcs$hasAutonomousFactionCrew()) {
-            cir.setReturnValue(Integer.MAX_VALUE);
+            VehicleEntity hull = (VehicleEntity) (Object) this;
+            cir.setReturnValue(Math.max(1_000_000, hull.getMaxEnergy()));
         }
     }
 

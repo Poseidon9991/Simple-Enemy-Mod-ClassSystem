@@ -64,20 +64,39 @@ public final class VehicleWeapons {
 
     private static final class GunMapCache {
         private long gameTime = Long.MIN_VALUE;
-        private final java.util.HashMap<Integer, Map<String, GunData>> byVehicle = new java.util.HashMap<>(16);
+        @Nullable private net.minecraft.world.level.Level level;
+        private final java.util.IdentityHashMap<VehicleEntity, Map<String, GunData>> byVehicle = new java.util.IdentityHashMap<>(16);
 
         Map<String, GunData> mapFor(VehicleEntity vehicle) {
             long time = vehicle.level().getGameTime();
-            if (time != gameTime) {
+            if (time != gameTime || vehicle.level() != level) {
                 gameTime = time;
+                level = vehicle.level();
                 byVehicle.clear();
             }
-            return byVehicle.computeIfAbsent(vehicle.getId(), id -> vehicle.getGunDataMap());
+            return byVehicle.computeIfAbsent(vehicle, VehicleEntity::getGunDataMap);
+        }
+
+        void evict(VehicleEntity vehicle) {
+            byVehicle.remove(vehicle);
         }
 
         void clear() {
             gameTime = Long.MIN_VALUE;
+            level = null;
             byVehicle.clear();
+        }
+    }
+
+    // Commits a GunData mutation directly through SBW's VehicleEntity.modifyGunData(...) so changes
+    // persist to SynchedEntityData (never silently dropped or duplicating shells on detached copies!),
+    // and evicts this vehicle from the per-tick GUN_MAP cache.
+    private static void modifyGunDataAndEvict(VehicleEntity vehicle, int seatIndex, int weaponIndex,
+                                              java.util.function.Consumer<GunData> op) {
+        try {
+            vehicle.modifyGunData(seatIndex, weaponIndex, op);
+        } finally {
+            GUN_MAP.get().evict(vehicle);
         }
     }
 
@@ -272,7 +291,7 @@ public final class VehicleWeapons {
             vehicle.changeWeapon(seatIndex, bestSlot, false);
         }
         if (bestSlot >= 0 && bestRole == WEAPON_CANNON) {
-            selectSmartShellForEntity(vehicle, gunData(vehicle, seatIndex, bestSlot), target, crew, isAir);
+            selectSmartShellForEntity(vehicle, seatIndex, bestSlot, gunData(vehicle, seatIndex, bestSlot), target, crew, isAir);
         }
         return bestRole;
     }
@@ -508,7 +527,8 @@ public final class VehicleWeapons {
         return tacticalShellPriority(hasHostileArmor, hostileCount, inCover, friendlyNear, false);
     }
 
-    private static void selectShellTypeForMission(VehicleEntity vehicle, @Nullable GunData gun,
+    private static void selectShellTypeForMission(VehicleEntity vehicle, int seatIndex, int weaponIndex,
+                                                  @Nullable GunData gun,
                                                   Mob crew, int shellMode, @Nullable Vec3 shootPos,
                                                   @Nullable Vec3 shotPos, boolean preferHighArc) {
         if (gun == null) return;
@@ -595,7 +615,8 @@ public final class VehicleWeapons {
                 }
             }
             if (bestIdx >= 0 && bestIdx != orig) {
-                gun.changeAmmoConsumer(bestIdx, vehicle);
+                final int targetIdx = bestIdx;
+                modifyGunDataAndEvict(vehicle, seatIndex, weaponIndex, d -> d.changeAmmoConsumer(targetIdx, vehicle));
             }
         } catch (Throwable ignored) {
         }
@@ -786,21 +807,30 @@ public final class VehicleWeapons {
         return elevDeg >= (minP - 2.0D) && elevDeg <= (maxP + 2.0D);
     }
 
-    private static boolean isConsumerStocked(VehicleEntity vehicle, GunData gun, int idx, int orig,
+    private static boolean isConsumerStocked(VehicleEntity vehicle, GunData gun, GunData probe,
+                                             int idx, int orig,
                                              @Nullable net.minecraftforge.items.IItemHandler fcpHold) {
         if (idx == orig && (gun.ammo.get() > 0 || gun.virtualAmmo.get() > 0)) {
             return true;
         }
-        GunData view = (idx == orig) ? gun : probeCopy(gun);
+        GunData view = (idx == orig) ? gun : probe;
+        boolean restore = (idx != orig && view == gun);
         if (idx != orig) {
             view.selectedAmmoType.set(idx);
         }
-        return view.hasInfiniteBackupAmmo(vehicle)
-                || view.countBackupAmmo(vehicle) > 0
-                || (fcpHold != null && view.countBackupAmmo(fcpHold) > 0);
+        try {
+            return view.hasInfiniteBackupAmmo(vehicle)
+                    || view.countBackupAmmo(vehicle) > 0
+                    || (fcpHold != null && view.countBackupAmmo(fcpHold) > 0);
+        } finally {
+            if (restore) {
+                view.selectedAmmoType.set(orig);
+            }
+        }
     }
 
-    private static void selectSmartShellForEntity(VehicleEntity vehicle, @Nullable GunData gun,
+    private static void selectSmartShellForEntity(VehicleEntity vehicle, int seatIndex, int weaponIndex,
+                                                  @Nullable GunData gun,
                                                   Entity target, Mob crew, boolean isAir) {
         if (gun == null || target == null) return;
         try {
@@ -821,8 +851,9 @@ public final class VehicleWeapons {
             var vTag = vehicle.getPersistentData();
             long nextSwap = vTag.getLong(NBT_NEXT_SHELL_SWAP);
             int lastCat = vTag.contains(NBT_LAST_SHELL_CAT) ? vTag.getInt(NBT_LAST_SHELL_CAT) : -1;
+            GunData probe = probeCopy(gun);
             boolean curStocked = orig >= 0 && orig < consumers.size()
-                    && isConsumerStocked(vehicle, gun, orig, orig, fcpHold);
+                    && isConsumerStocked(vehicle, gun, probe, orig, orig, fcpHold);
             if (curStocked && cat == lastCat && now < nextSwap) {
                 return;
             }
@@ -853,7 +884,7 @@ public final class VehicleWeapons {
                     AmmoConsumer c = consumers.get(i);
                     String ammoStr = c != null && c.getAmmo() != null ? c.getAmmo() : "";
                     if (!matchesShellMode(ammoStr, want)) continue;
-                    if (isConsumerStocked(vehicle, gun, i, orig, fcpHold)) {
+                    if (isConsumerStocked(vehicle, gun, probe, i, orig, fcpHold)) {
                         bestIdx = i;
                         break outer;
                     }
@@ -862,7 +893,8 @@ public final class VehicleWeapons {
             vTag.putInt(NBT_LAST_SHELL_CAT, cat);
             vTag.putLong(NBT_NEXT_SHELL_SWAP, now + 30L);
             if (bestIdx >= 0 && bestIdx != orig) {
-                gun.changeAmmoConsumer(bestIdx, vehicle);
+                final int targetIdx = bestIdx;
+                modifyGunDataAndEvict(vehicle, seatIndex, weaponIndex, d -> d.changeAmmoConsumer(targetIdx, vehicle));
             }
         } catch (Throwable ignored) {
         }
@@ -992,12 +1024,14 @@ public final class VehicleWeapons {
     }
 
     private static final class ArtyStatsCacheEntry {
+        final long createdAt;
         final long expiresAt;
         final double minRange;
         final double maxRange;
         final boolean coordGuided;
 
-        ArtyStatsCacheEntry(long expiresAt, double minRange, double maxRange, boolean coordGuided) {
+        ArtyStatsCacheEntry(long createdAt, long expiresAt, double minRange, double maxRange, boolean coordGuided) {
+            this.createdAt = createdAt;
             this.expiresAt = expiresAt;
             this.minRange = minRange;
             this.maxRange = maxRange;
@@ -1005,14 +1039,14 @@ public final class VehicleWeapons {
         }
     }
 
-    private static final ThreadLocal<java.util.HashMap<Integer, ArtyStatsCacheEntry>> ARTY_STATS_CACHE =
-            ThreadLocal.withInitial(java.util.HashMap::new);
+    private static final ThreadLocal<java.util.WeakHashMap<VehicleEntity, ArtyStatsCacheEntry>> ARTY_STATS_CACHE =
+            ThreadLocal.withInitial(java.util.WeakHashMap::new);
 
     private static ArtyStatsCacheEntry cachedArtyStats(VehicleEntity vehicle) {
         long now = vehicle.level().getGameTime();
-        java.util.HashMap<Integer, ArtyStatsCacheEntry> map = ARTY_STATS_CACHE.get();
-        ArtyStatsCacheEntry cur = map.get(vehicle.getId());
-        if (cur != null && now < cur.expiresAt) {
+        java.util.WeakHashMap<VehicleEntity, ArtyStatsCacheEntry> map = ARTY_STATS_CACHE.get();
+        ArtyStatsCacheEntry cur = map.get(vehicle);
+        if (cur != null && now >= cur.createdAt && now < cur.expiresAt) {
             return cur;
         }
         if (map.size() > 256) {
@@ -1021,8 +1055,8 @@ public final class VehicleWeapons {
         boolean coord = computeIsCoordGuidedArtillery(vehicle);
         double maxR = computeArtilleryMaxRangeUncached(vehicle);
         double minR = computeArtilleryMinRangeUncached(vehicle, maxR);
-        ArtyStatsCacheEntry fresh = new ArtyStatsCacheEntry(now + 40L, minR, maxR, coord);
-        map.put(vehicle.getId(), fresh);
+        ArtyStatsCacheEntry fresh = new ArtyStatsCacheEntry(now, now + 40L, minR, maxR, coord);
+        map.put(vehicle, fresh);
         return fresh;
     }
 
@@ -1180,7 +1214,9 @@ public final class VehicleWeapons {
         int coordIdx = gun != null ? findCoordGuidedAmmoIndex(gun) : -1;
         if (coordIdx >= 0 || hasSetCoordTargetMethod(vehicle)) {
             if (gun != null && coordIdx >= 0 && gun.selectedAmmoType.get() != coordIdx) {
-                gun.changeAmmoConsumer(coordIdx, vehicle);
+                final int targetIdx = coordIdx;
+                modifyGunDataAndEvict(vehicle, seat, weaponIdx, d -> d.changeAmmoConsumer(targetIdx, vehicle));
+                gun = gunData(vehicle, seat, weaponIdx);
             }
             BlockPos targetBlock = BlockPos.containing(shotPos);
             boolean himarsStyle = invokeSetCoordTarget(vehicle, targetBlock);
@@ -1273,7 +1309,8 @@ public final class VehicleWeapons {
             }
         }
         Vec3 shootPos = vehicle.getShootPos(crew, 1.0F);
-        selectShellTypeForMission(vehicle, gun, crew, shellMode, shootPos, shotPos, preferHighArc);
+        selectShellTypeForMission(vehicle, seat, weaponIdx, gun, crew, shellMode, shootPos, shotPos, preferHighArc);
+        gun = gunData(vehicle, seat, weaponIdx);
         double vel = vehicle.getProjectileVelocity(crew);
         double grav = vehicle.getProjectileGravity(crew);
         if (gun != null) {
@@ -1375,32 +1412,7 @@ public final class VehicleWeapons {
     private static volatile Field fSodayoCooldown;
 
     private static boolean isMissileDefeated(MissileProjectile m) {
-        if (!missileLostResolved) {
-            synchronized (VehicleWeapons.class) {
-                if (!missileLostResolved) {
-                    try {
-                        mIsLostTarget = MissileProjectile.class.getMethod("isLostTarget");
-                    } catch (NoSuchMethodException ignored) {
-                        try {
-                            fLostTarget = MissileProjectile.class.getField("lostTarget");
-                        } catch (NoSuchFieldException ignored2) {
-                        }
-                    }
-                    try {
-                        fDistracted = MissileProjectile.class.getField("distracted");
-                    } catch (NoSuchFieldException ignored) {
-                    }
-                    missileLostResolved = true;
-                }
-            }
-        }
-        try {
-            if (fDistracted != null && fDistracted.getBoolean(m)) return true;
-            if (mIsLostTarget != null && Boolean.TRUE.equals(mIsLostTarget.invoke(m))) return true;
-            if (fLostTarget != null && fLostTarget.getBoolean(m)) return true;
-        } catch (ReflectiveOperationException ignored) {
-        }
-        return false;
+        return com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures.isMissileAlreadyDefeated(m);
     }
 
     private static void resolveSodayoCooldownApi() {
@@ -1456,6 +1468,20 @@ public final class VehicleWeapons {
             }
             decoyApiResolved = true;
         }
+    }
+
+    public static int getDecoyCountSafe(VehicleEntity vehicle) {
+        resolveDecoyApi();
+        try {
+            if (mGetDecoyCount != null) {
+                return ((Number) mGetDecoyCount.invoke(vehicle)).intValue();
+            }
+            if (mGetDecoyReady != null) {
+                return Boolean.TRUE.equals(mGetDecoyReady.invoke(vehicle)) ? 1 : 0;
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1;
     }
 
     public static boolean tryReleaseDecoy(VehicleEntity vehicle) {
@@ -3001,8 +3027,8 @@ public final class VehicleWeapons {
                     if (gun.useBackpackAmmo() || gun.reloading()) continue;
                     if (gun.ammo.get() > 0) continue;
                     Integer magObj = gun.get(GunProp.MAGAZINE);
-                    int mag = (magObj != null && magObj > 0) ? magObj : 1;
-                    gun.ammo.set(mag);
+                    final int mag = (magObj != null && magObj > 0) ? magObj : 1;
+                    modifyGunDataAndEvict(vehicle, s, w, d -> d.ammo.set(mag));
                 } catch (Throwable ignored) {
                 }
             }
@@ -3109,7 +3135,7 @@ public final class VehicleWeapons {
         int chosen = -1;
         if (air) {
             if (aamSlot >= 0) {
-                ensureAaMissileAmmoSelected(plane, gunData(plane, seat, aamSlot));
+                ensureAaMissileAmmoSelected(plane, seat, aamSlot, gunData(plane, seat, aamSlot));
             }
             boolean aamReady = aamSlot >= 0 && isSlotReadyToFire(plane, seat, aamSlot);
             if (aamReady && distH >= 72.0D) chosen = aamSlot;
@@ -3119,7 +3145,7 @@ public final class VehicleWeapons {
             else if (rocketSlot >= 0 && distH <= 145.0D) chosen = rocketSlot;
         } else {
             if (agmSlot >= 0) {
-                ensureGroundMissileAmmoSelected(plane, gunData(plane, seat, agmSlot));
+                ensureGroundMissileAmmoSelected(plane, seat, agmSlot, gunData(plane, seat, agmSlot));
             }
             if (harmSlot >= 0 && targetEmitting && distH >= 100.0D) {
                 chosen = harmSlot;
@@ -3163,7 +3189,8 @@ public final class VehicleWeapons {
 
     // Dual-purpose AAM/HARM pylons (UR F-35A AAM, Rafale Meteor) can sit on HARM ammo;
     // switch back to the anti-air missile consumer before air-to-air engagements.
-    private static void ensureAaMissileAmmoSelected(VehicleEntity vehicle, @Nullable GunData gun) {
+    private static void ensureAaMissileAmmoSelected(VehicleEntity vehicle, int seatIndex, int weaponIndex,
+                                                    @Nullable GunData gun) {
         if (gun == null) return;
         try {
             List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
@@ -3178,7 +3205,8 @@ public final class VehicleWeapons {
                 AmmoConsumer c = consumers.get(i);
                 if (c != null && c.getAmmo() != null
                         && c.getAmmo().toLowerCase(Locale.ROOT).contains("anti_air_missile")) {
-                    gun.changeAmmoConsumer(i, vehicle);
+                    final int targetIdx = i;
+                    modifyGunDataAndEvict(vehicle, seatIndex, weaponIndex, d -> d.changeAmmoConsumer(targetIdx, vehicle));
                     return;
                 }
             }
@@ -3188,7 +3216,8 @@ public final class VehicleWeapons {
 
     // Dual-purpose AAM/AGM pylons (e.g. DragonRise F-15E aim120/agm65, J-16) can sit on AAM ammo;
     // switch to the anti-ground missile consumer before ground strikes.
-    private static void ensureGroundMissileAmmoSelected(VehicleEntity vehicle, @Nullable GunData gun) {
+    private static void ensureGroundMissileAmmoSelected(VehicleEntity vehicle, int seatIndex, int weaponIndex,
+                                                        @Nullable GunData gun) {
         if (gun == null) return;
         try {
             List<AmmoConsumer> consumers = gun.get(GunProp.AMMO_CONSUMER);
@@ -3196,11 +3225,13 @@ public final class VehicleWeapons {
             int orig = gun.selectedAmmoType.get();
             AmmoConsumer cur = orig >= 0 && orig < consumers.size() ? consumers.get(orig) : null;
             if (isGroundMissileConsumer(cur)) return;
+            GunData probe = probeCopy(gun);
             for (int i = 0; i < consumers.size(); i++) {
                 AmmoConsumer c = consumers.get(i);
                 if (!isGroundMissileConsumer(c)) continue;
-                if (isConsumerStocked(vehicle, gun, i, orig, null)) {
-                    gun.changeAmmoConsumer(i, vehicle);
+                if (isConsumerStocked(vehicle, gun, probe, i, orig, null)) {
+                    final int targetIdx = i;
+                    modifyGunDataAndEvict(vehicle, seatIndex, weaponIndex, d -> d.changeAmmoConsumer(targetIdx, vehicle));
                     return;
                 }
             }

@@ -3,6 +3,7 @@ package com.poseidon.sem_classsystem.mixin.compat;
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
 import com.atsuishio.superbwarfare.entity.vehicle.damage.DamageModifier;
 import com.poseidon.sem_classsystem.compat.sbw.VehicleCrewCoordinator;
+import com.poseidon.sem_classsystem.compat.sbw.VehicleWeapons;
 import com.poseidon.sem_classsystem.compat.sbw.air.AircraftCountermeasures;
 import com.tacz.guns.entity.EntityKineticBullet;
 import net.minecraft.tags.DamageTypeTags;
@@ -20,7 +21,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import java.lang.reflect.Method;
 
 // Low-priority (900, require=0) TaCZ bullet/blast damage translation against SBW vehicles,
-// airborne aircraft single-hit missile damage cap, player chaff deployment on flare release,
+// airborne aircraft single-hit missile damage cap, player chaff deployment on actual flare release,
 // plus alerting vehicle crew to whichever enemy just damaged their vehicle.
 @Pseudo
 @Mixin(targets = "com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity", priority = 900)
@@ -30,6 +31,13 @@ public abstract class MixinVehicleDamageRedirect {
     private static volatile Method semcs$compute3Arg;
     @Unique
     private static volatile boolean semcs$compute3ArgResolved;
+
+    @Unique
+    private int semcs$decoyCdBefore = 0;
+    @Unique
+    private int semcs$decoyCountBefore = -1;
+    @Unique
+    private boolean semcs$decoyArmed = false;
 
     @Unique
     private static float semcs$adjustComputedDamage(VehicleEntity self, float computed, DamageSource source, float amount) {
@@ -96,8 +104,31 @@ public abstract class MixinVehicleDamageRedirect {
         }
     }
 
+    // VehicleEntity.baseTick() calls releaseDecoy() every tick to poll decoyInputDown().
+    // Record decoy state at HEAD and ONLY deploy chaff at TAIL when flares ACTUALLY fired!
+    @Inject(method = "releaseDecoy()V", at = @At("HEAD"), remap = false, require = 0)
+    private void semcs$captureDecoyBefore(CallbackInfo ci) {
+        VehicleEntity self = (VehicleEntity) (Object) this;
+        if (!self.level().isClientSide() && self.decoyInputDown()) {
+            this.semcs$decoyArmed = true;
+            this.semcs$decoyCdBefore = self.getDecoyReloadCoolDown();
+            this.semcs$decoyCountBefore = VehicleWeapons.getDecoyCountSafe(self);
+        } else {
+            this.semcs$decoyArmed = false;
+        }
+    }
+
     @Inject(method = "releaseDecoy()V", at = @At("TAIL"), remap = false, require = 0)
     private void semcs$deployChaffOnPlayerFlare(CallbackInfo ci) {
-        AircraftCountermeasures.onVehicleDecoyReleased((VehicleEntity) (Object) this);
+        if (!this.semcs$decoyArmed) return;
+        this.semcs$decoyArmed = false;
+        VehicleEntity self = (VehicleEntity) (Object) this;
+        int cdAfter = self.getDecoyReloadCoolDown();
+        int countAfter = VehicleWeapons.getDecoyCountSafe(self);
+        boolean actuallyFired = cdAfter > this.semcs$decoyCdBefore
+                || (this.semcs$decoyCountBefore > 0 && countAfter >= 0 && countAfter < this.semcs$decoyCountBefore);
+        if (actuallyFired) {
+            AircraftCountermeasures.onVehicleDecoyReleased(self);
+        }
     }
 }

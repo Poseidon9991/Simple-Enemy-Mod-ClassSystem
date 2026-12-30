@@ -78,8 +78,10 @@ public final class AircraftCountermeasures {
     @Nullable private static java.lang.reflect.Method mSetDistracted;
     @Nullable private static java.lang.reflect.Method mIsLostTarget;
     @Nullable private static java.lang.reflect.Method mSetLostTarget;
+    @Nullable private static java.lang.reflect.Method mIsLost;
     @Nullable private static java.lang.reflect.Field fDistracted;
     @Nullable private static java.lang.reflect.Field fLostTarget;
+    @Nullable private static java.lang.reflect.Field fLost;
 
     private static void resolveMissileApi() {
         if (missileApiResolved) return;
@@ -89,19 +91,23 @@ public final class AircraftCountermeasures {
             try { mSetDistracted = MissileProjectile.class.getMethod("setDistracted", boolean.class); } catch (Throwable ignored) {}
             try { mIsLostTarget = MissileProjectile.class.getMethod("isLostTarget"); } catch (Throwable ignored) {}
             try { mSetLostTarget = MissileProjectile.class.getMethod("setLostTarget", boolean.class); } catch (Throwable ignored) {}
+            try { mIsLost = MissileProjectile.class.getMethod("isLost"); } catch (Throwable ignored) {}
             try { fDistracted = MissileProjectile.class.getField("distracted"); } catch (Throwable ignored) {}
             try { fLostTarget = MissileProjectile.class.getField("lostTarget"); } catch (Throwable ignored) {}
+            try { fLost = MissileProjectile.class.getField("lost"); } catch (Throwable ignored) {}
             missileApiResolved = true;
         }
     }
 
-    private static boolean isMissileAlreadyDefeated(MissileProjectile m) {
+    public static boolean isMissileAlreadyDefeated(MissileProjectile m) {
         resolveMissileApi();
         try {
             if (mIsDistracted != null && Boolean.TRUE.equals(mIsDistracted.invoke(m))) return true;
             if (fDistracted != null && fDistracted.getBoolean(m)) return true;
             if (mIsLostTarget != null && Boolean.TRUE.equals(mIsLostTarget.invoke(m))) return true;
             if (fLostTarget != null && fLostTarget.getBoolean(m)) return true;
+            if (mIsLost != null && Boolean.TRUE.equals(mIsLost.invoke(m))) return true;
+            if (fLost != null && fLost.getBoolean(m)) return true;
         } catch (Throwable ignored) {
         }
         return false;
@@ -454,8 +460,10 @@ public final class AircraftCountermeasures {
     // 2. Absorbs same-missile direct+splash double-hits within a 10-tick grace window.
     // 3. Reflexively pops flares/chaff and emits battle smoke on heavy damage.
     public static float capAirborneAircraftDamage(VehicleEntity vehicle, DamageSource source, float computedDamage) {
-        if (computedDamage <= 0.0F || vehicle.level().isClientSide()) return computedDamage;
-        if (!HullClassifier.isAirHull(vehicle) || vehicle.onGround()) return computedDamage;
+        if (!Float.isFinite(computedDamage) || computedDamage <= 0.0F || vehicle.level().isClientSide()) {
+            return computedDamage;
+        }
+        if (vehicle.isWreck() || !HullClassifier.isAirHull(vehicle) || vehicle.onGround()) return computedDamage;
         if (source.is(DamageTypeTags.BYPASSES_INVULNERABILITY)) return computedDamage;
 
         double maxFrac = ClassSystemConfig.sbwAircraftMaxSingleHitFraction();
@@ -471,6 +479,10 @@ public final class AircraftCountermeasures {
 
         long now = vehicle.level().getGameTime();
         long lastBig = vehicle.getPersistentData().getLong(NBT_LAST_BIG_HIT_TICK);
+        if (lastBig > now) {
+            vehicle.getPersistentData().remove(NBT_LAST_BIG_HIT_TICK);
+            lastBig = 0L;
+        }
         boolean inGrace = lastBig > 0L && (now - lastBig) <= MULTI_HIT_GRACE_TICKS;
         float capped = computeCappedAircraftDamage(computedDamage, maxHp, maxFrac, inGrace);
 

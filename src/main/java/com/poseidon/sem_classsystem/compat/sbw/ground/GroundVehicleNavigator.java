@@ -168,15 +168,23 @@ public final class GroundVehicleNavigator {
                 double err = bearingErrorRad(vehicle, goalPos);
                 double absDeg = Math.abs(Math.toDegrees(err));
                 boolean needTurn = absDeg > 7.0D;
-                vehicle.setLeftInputDown(needTurn && err < 0.0D);
-                vehicle.setRightInputDown(needTurn && err > 0.0D);
                 if (HullClassifier.isTracked(vehicle) && absDeg > 35.0D) {
+                    vehicle.setLeftInputDown(needTurn && err < 0.0D);
+                    vehicle.setRightInputDown(needTurn && err > 0.0D);
                     vehicle.setForwardInputDown(false);
                     vehicle.setBackInputDown(false);
+                } else if (HullClassifier.isWheeled(vehicle) && absDeg > 120.0D && isRearSafeToReverse(vehicle)) {
+                    // Wheeled hulls cannot pivot in place: use crisp K-turn reverse when facing away from pad
+                    vehicle.setForwardInputDown(false);
+                    vehicle.setBackInputDown(true);
+                    vehicle.setLeftInputDown(err > 0.0D);
+                    vehicle.setRightInputDown(err < 0.0D);
                 } else {
-                    // Gentle pulsed throttle on final 7m so heavy vehicles don't overshoot the pad
+                    vehicle.setLeftInputDown(needTurn && err < 0.0D);
+                    vehicle.setRightInputDown(needTurn && err > 0.0D);
+                    // Gentle pulsed throttle on final 7m (always keep turning throttle for wheeled hulls so they never freeze!)
                     boolean slowPulse = pDistSq > 49.0D || (vehicle.tickCount % 2) == 0;
-                    vehicle.setForwardInputDown(slowPulse && absDeg < 60.0D);
+                    vehicle.setForwardInputDown(slowPulse);
                     vehicle.setBackInputDown(false);
                 }
                 return true;
@@ -230,7 +238,7 @@ public final class GroundVehicleNavigator {
                 && tryConsumeSearchBudget(now)) {
             this.lastSearchTick = now;
             this.lastGoal = goalPos;
-            this.activePath = computePath(vehicle, driver, goalPos, now);
+            this.activePath = computePath(vehicle, driver, goalPos, now, parkingApproach);
             this.pathIndex = 0;
             if (this.activePath != null && this.activePath.getNodeCount() > 0) {
                 this.failedSearchCount = 0;
@@ -450,25 +458,46 @@ public final class GroundVehicleNavigator {
     private static boolean isRayBlocked(Level level, double ox, double oz, double dx, double dz,
                                         double startD, double endD, int baseY, int hullH, boolean canFell) {
         BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        int curY = baseY;
         for (double d = startD; d <= endD; d += 0.85D) {
             int bx = Mth.floor(ox + dx * d);
             int bz = Mth.floor(oz + dz * d);
             if (!level.hasChunk(bx >> 4, bz >> 4)) return true;
-            // Check waist (baseY + 1) and head (baseY + 2..hullH): a 1-block climbable step at baseY is OK
-            // ONLY if baseY + 1 and baseY + 2 above it are clear!
-            m.set(bx, baseY + 1, bz);
+            // Follow gentle +-1 block terrain steps so uphill hills aren't misread as house walls
+            int nextY = stepGroundY(level, bx, curY, bz, m, canFell);
+            if (nextY == Integer.MIN_VALUE) return true;
+            curY = nextY;
+            m.set(bx, curY + 1, bz);
             if (isSolidWallBlock(level, m, canFell)) return true;
             if (hullH >= 2) {
-                m.set(bx, baseY + 2, bz);
+                m.set(bx, curY + 2, bz);
                 if (isSolidWallBlock(level, m, canFell)) return true;
             }
-            // Reject steep drop or water right ahead
-            m.set(bx, baseY, bz);
+            m.set(bx, curY, bz);
             if (!level.getFluidState(m).isEmpty()) return true;
-            m.set(bx, baseY - 1, bz);
+            m.set(bx, curY - 1, bz);
             if (!level.getFluidState(m).isEmpty()) return true;
         }
         return false;
+    }
+
+    // Finds walkable ground Y within [hintY - 1 .. hintY + 1]; returns Integer.MIN_VALUE on steep wall/cliff/water.
+    private static int stepGroundY(Level level, int bx, int hintY, int bz,
+                                   BlockPos.MutableBlockPos m, boolean canFell) {
+        for (int dy = 1; dy >= -1; dy--) {
+            int y = hintY + dy;
+            m.set(bx, y - 1, bz);
+            BlockState below = level.getBlockState(m);
+            if (below.isAir() || !below.getFluidState().isEmpty()
+                    || below.getCollisionShape(level, m).isEmpty()) {
+                continue;
+            }
+            m.set(bx, y, bz);
+            if (!isSolidWallBlock(level, m, canFell)) {
+                return y;
+            }
+        }
+        return Integer.MIN_VALUE;
     }
 
     private static boolean isSolidWallBlock(Level level, BlockPos pos, boolean canFell) {
@@ -477,7 +506,20 @@ public final class GroundVehicleNavigator {
         if (st.is(SemcsRegistries.VEHICLE_DEPOT.get())) return false;
         if (st.isAir() || st.is(BlockTags.LEAVES) || st.is(BlockTags.REPLACEABLE)) return false;
         if (canFell && EnhancedFallingTreesCompat.isFellable(level, pos, st)) return false;
-        return !st.getCollisionShape(level, pos).isEmpty();
+        if (st.is(net.minecraftforge.common.Tags.Blocks.CHESTS)
+                || st.is(net.minecraftforge.common.Tags.Blocks.BARRELS)) {
+            BlockPos.MutableBlockPos check = new BlockPos.MutableBlockPos();
+            for (int ddx = -2; ddx <= 2; ddx++) {
+                for (int ddz = -2; ddz <= 2; ddz++) {
+                    check.set(pos.getX() + ddx, pos.getY(), pos.getZ() + ddz);
+                    if (level.getBlockState(check).is(SemcsRegistries.VEHICLE_DEPOT.get())) {
+                        return false;
+                    }
+                }
+            }
+        }
+        var shape = st.getCollisionShape(level, pos);
+        return !shape.isEmpty() && shape.max(net.minecraft.core.Direction.Axis.Y) > 0.25D;
     }
 
     private static boolean hasClearCorridor(VehicleEntity vehicle, Vec3 dest) {
@@ -492,21 +534,24 @@ public final class GroundVehicleNavigator {
         double rz = ux;
         double halfW = GroundVehicleNodeEvaluator.computeHullHalfWidth(vehicle) + 0.35D;
         boolean canFell = EnhancedFallingTreesCompat.canVehicleFellTrees(vehicle);
-        int baseY = vehicle.getBlockY();
+        int curY = vehicle.getBlockY();
         BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
 
         for (double s = 1.0D; s <= dist; s += 1.0D) {
             double cx = vehicle.getX() + ux * s;
             double cz = vehicle.getZ() + uz * s;
+            int centerY = stepGroundY(level, Mth.floor(cx), curY, Mth.floor(cz), m, canFell);
+            if (centerY == Integer.MIN_VALUE) return false;
+            curY = centerY;
             for (double lat = -halfW; lat <= halfW + 0.01D; lat += Math.max(0.9D, halfW)) {
                 int bx = Mth.floor(cx + rx * lat);
                 int bz = Mth.floor(cz + rz * lat);
                 if (!level.hasChunk(bx >> 4, bz >> 4)) return false;
-                m.set(bx, baseY + 1, bz);
+                m.set(bx, curY + 1, bz);
                 if (isSolidWallBlock(level, m, canFell)) return false;
-                m.set(bx, baseY + 2, bz);
+                m.set(bx, curY + 2, bz);
                 if (isSolidWallBlock(level, m, canFell)) return false;
-                m.set(bx, baseY - 1, bz);
+                m.set(bx, curY - 1, bz);
                 if (!level.getFluidState(m).isEmpty()) return false;
             }
         }
@@ -740,7 +785,7 @@ public final class GroundVehicleNavigator {
     }
 
     @Nullable
-    private Path computePath(VehicleEntity vehicle, Mob driver, Vec3 goal, long now) {
+    private Path computePath(VehicleEntity vehicle, Mob driver, Vec3 goal, long now, boolean parkingApproach) {
         this.badCells.entrySet().removeIf(e -> e.getValue() <= now);
         BlockPos center = vehicle.blockPosition();
         PathNavigationRegion region = new PathNavigationRegion(
@@ -752,9 +797,10 @@ public final class GroundVehicleNavigator {
 
         double distSq = vehicle.distanceToSqr(goal);
         if (distSq <= (PATH_RANGE - 6.0D) * (PATH_RANGE - 6.0D)) {
-            // If goal sits inside a village house, on a roof, or in water, snap outward to nearest open street cell
             BlockPos rawGoal = BlockPos.containing(goal);
-            BlockPos safeGoal = snapGoalToSafeCell(vehicle, driver, region, eval, rawGoal);
+            boolean isDepotTarget = parkingApproach && vehicle.level().isLoaded(rawGoal)
+                    && vehicle.level().getBlockState(rawGoal).is(SemcsRegistries.VEHICLE_DEPOT.get());
+            BlockPos safeGoal = isDepotTarget ? rawGoal : snapGoalToSafeCell(vehicle, driver, region, eval, rawGoal);
             Path direct = finder.findPath(region, driver, Set.of(safeGoal), PATH_RANGE, 2, 1.0F);
             if (isUsefulPath(vehicle, direct, safeGoal)) {
                 return direct;

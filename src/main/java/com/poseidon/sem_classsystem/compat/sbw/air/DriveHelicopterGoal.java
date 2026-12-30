@@ -1438,8 +1438,8 @@ public class DriveHelicopterGoal extends Goal {
                     if (wasAirlift) {
                         clearAirliftTags(tag);
                         tag.putBoolean(NBT_HELI_PARKED, false);
-                        tag.putBoolean(NBT_HELI_TAKEOFF, true);
                         if (!tryPostAirliftAutoRtb(heli)) {
+                            tag.putBoolean(NBT_HELI_TAKEOFF, true);
                             notifyOwner(heli, String.format("Airlift troops deployed at [%d, %d]",
                                     heli.getBlockX(), heli.getBlockZ()), net.minecraft.ChatFormatting.GREEN);
                         }
@@ -1536,6 +1536,7 @@ public class DriveHelicopterGoal extends Goal {
                     BoardVehicleGoal.markRtbCooldown(this.unit, sl.getGameTime() + 20L * 45L);
                     BoardVehicleGoal.clearParkDepot(this.unit);
                     resetDepotProgress();
+                    UnitCrewAdapter.data(this.unit).remove(NBT_HELI_TAKEOFF);
                     boolean onDuty = this.unit instanceof PmcUnitEntity pmc && UnitChunkDutyGoal.dutyOf(pmc) != 0;
                     if (onDuty) {
                         UnitCrewAdapter.data(this.unit).putBoolean(NBT_HELI_PARKED, false);

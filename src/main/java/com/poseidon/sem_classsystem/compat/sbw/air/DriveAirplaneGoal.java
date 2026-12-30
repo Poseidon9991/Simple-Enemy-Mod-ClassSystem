@@ -121,6 +121,7 @@ public class DriveAirplaneGoal extends Goal {
     private PlaneTerrainScanner.TakeoffPlan takeoffPlan = null;
     private PlaneTerrainScanner.ApproachPlan approachPlan = null;
     private BlockPos approachTargetPos = null;
+    private boolean approachPlanLoaded = false;
     private boolean passedIaf = false;
 
     private double orbitAngleRad = Double.NaN;
@@ -1654,9 +1655,10 @@ public class DriveAirplaneGoal extends Goal {
         }
         UnitCrewAdapter.setInCombat(this.unit, false);
 
-        Vec3 padCenter = Vec3.atBottomCenterOf(runwayPos).add(0.0D, 1.0D, 0.0D);
+        // RunwayBlock extends VehicleDepotBlock (empty collision shape) -> real wheel deck is runwayPos.getY()!
+        Vec3 padCenter = Vec3.atBottomCenterOf(runwayPos);
         double dHorizSq = horizDistSq(plane.position(), padCenter);
-        boolean landed = isSafelyGroundedAt(plane, padCenter.y, 0.85D) && dHorizSq <= 7.5D * 7.5D;
+        boolean landed = isSafelyGroundedAt(plane, padCenter.y, 1.0D) && dHorizSq <= 8.5D * 8.5D;
 
         if (landed) {
             AircraftCountermeasures.refillCountermeasures(plane);
@@ -1684,23 +1686,34 @@ public class DriveAirplaneGoal extends Goal {
                     || plane.getMaxEnergy() <= 0
                     || energy >= Math.min(plane.getMaxEnergy() - 500, (int) (plane.getMaxEnergy() * 0.35D));
             boolean needAmmo = VehicleWeapons.isVehicleLowAmmo(plane);
-            if (this.depotTotalTicks >= 360
-                    || this.parkDwellTicks >= 100
-                    || (this.parkDwellTicks >= 30 && fullHp && enoughPower && !needAmmo)) {
-                boolean wasRtb = BoardVehicleGoal.isDepotRtb(this.unit);
+            boolean wasRtb = BoardVehicleGoal.isDepotRtb(this.unit);
+            int idleFinishTicks = wasRtb ? 90 : 25;
+            if (this.depotTotalTicks >= (wasRtb ? 360 : 200)
+                    || this.parkDwellTicks >= idleFinishTicks
+                    || (this.parkDwellTicks >= 20 && fullHp && enoughPower && !needAmmo)) {
                 if (wasRtb) {
                     BoardVehicleGoal.markRtbCooldown(this.unit, sl.getGameTime() + 20L * 60L);
-                }
-                BoardVehicleGoal.clearParkDepot(this.unit);
-                resetDepotProgress();
-                this.rtbAlertSent = false;
-                boolean onDuty = this.unit instanceof PmcUnitEntity pmc && UnitChunkDutyGoal.dutyOf(pmc) != 0;
-                if (wasRtb && onDuty) {
-                    UnitCrewAdapter.data(this.unit).putBoolean(NBT_PLANE_PARKED, false);
-                    UnitCrewAdapter.data(this.unit).putBoolean(NBT_PLANE_TAKEOFF, true);
+                    BoardVehicleGoal.clearParkDepot(this.unit);
+                    resetDepotProgress();
+                    this.rtbAlertSent = false;
+                    boolean onDuty = this.unit instanceof PmcUnitEntity pmc && UnitChunkDutyGoal.dutyOf(pmc) != 0;
+                    if (onDuty) {
+                        UnitCrewAdapter.data(this.unit).putBoolean(NBT_PLANE_PARKED, false);
+                        UnitCrewAdapter.data(this.unit).putBoolean(NBT_PLANE_TAKEOFF, true);
+                        return;
+                    }
+                    UnitCrewAdapter.data(this.unit).putBoolean(NBT_PLANE_PARKED, true);
                     return;
                 }
-                UnitCrewAdapter.data(this.unit).putBoolean(NBT_PLANE_PARKED, true);
+                // Explicit "Park at Runway" order: shut down and dismount crew neatly beside the aircraft!
+                if (HeliTransportSupport.hasPlayerPassenger(plane)) {
+                    BoardVehicleGoal.clearParkDepot(this.unit);
+                    resetDepotProgress();
+                    this.rtbAlertSent = false;
+                    UnitCrewAdapter.data(this.unit).putBoolean(NBT_PLANE_PARKED, true);
+                } else {
+                    parkAndDismountCrew(plane);
+                }
             }
             return;
         }
@@ -1709,9 +1722,32 @@ public class DriveAirplaneGoal extends Goal {
         flyLandingApproach(plane, runwayPos, sl.isLoaded(runwayPos) ? sl.getBlockState(runwayPos) : null, cruiseAgl);
     }
 
+    private void parkAndDismountCrew(VehicleEntity plane) {
+        BoardVehicleGoal.clearParkDepot(this.unit);
+        resetDepotProgress();
+        this.rtbAlertSent = false;
+        UnitCrewAdapter.data(this.unit).putBoolean(NBT_PLANE_PARKED, true);
+        UnitCrewAdapter.data(this.unit).remove(NBT_PLANE_TAKEOFF);
+        VehicleCrewCoordinator.setVehicleStatus(plane, "PARKED");
+        submit(plane, PlaneFlightController.FlightMode.PARKED, plane.position(),
+                plane.getYRot(), false, 0.0F, 0.0D, 0.0F, true, true);
+        java.util.List<Entity> passengers = new java.util.ArrayList<>(plane.getPassengers());
+        for (Entity p : passengers) {
+            if (p instanceof Mob mob && UnitCrewAdapter.isCrewCapable(mob)) {
+                BoardVehicleGoal.clearVehicle(mob);
+                BoardVehicleGoal.rememberParkedVehicle(mob, plane);
+                mob.stopRiding();
+                if (mob instanceof PmcUnitEntity pmc && pmc.getOrder() != OrderType.CEASE_FIRE) {
+                    pmc.setOrder(OrderType.HOLD_POSITION);
+                }
+            }
+        }
+    }
+
     private void tickControlledLanding(VehicleEntity plane, BlockPos landPos, double cruiseAgl) {
         UnitCrewAdapter.setInCombat(this.unit, false);
-        double groundY = PlaneTerrainScanner.surfaceAtLoaded(plane.level(), landPos.getX(), landPos.getZ());
+        int surfY = PlaneTerrainScanner.surfaceAtLoaded(plane.level(), landPos.getX(), landPos.getZ());
+        double groundY = surfY != Integer.MIN_VALUE ? surfY : (landPos.getY() + 1.0D);
         Vec3 touch = new Vec3(landPos.getX() + 0.5D, groundY, landPos.getZ() + 0.5D);
         double dHorizSq = horizDistSq(plane.position(), touch);
         if (isSafelyGroundedAt(plane, touch.y, 0.85D) && dHorizSq <= 7.0D * 7.0D) {
@@ -1730,8 +1766,11 @@ public class DriveAirplaneGoal extends Goal {
     }
 
     private void flyLandingApproach(VehicleEntity plane, BlockPos targetPos, @Nullable BlockState state, double cruiseAgl) {
-        if (this.approachPlan == null || !targetPos.equals(this.approachTargetPos)) {
+        boolean loadedNow = plane.level().isLoaded(targetPos);
+        if (this.approachPlan == null || !targetPos.equals(this.approachTargetPos)
+                || (loadedNow && !this.approachPlanLoaded)) {
             this.approachTargetPos = targetPos;
+            this.approachPlanLoaded = loadedNow;
             this.approachPlan = PlaneTerrainScanner.planLandingApproach(plane.level(), targetPos, state);
             this.passedIaf = false;
         }
